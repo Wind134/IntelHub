@@ -32,7 +32,13 @@ jobs:
           VER="${TAG#v}"
           BASE="${VER%%-*}"
           IFS='.' read -r MAJ MIN PAT <<< "$BASE"
-          BUILD_NUM=$(( ${MAJ:-1} * 10000 + ${MIN:-0} * 100 + ${PAT:-0} ))
+          BUILD_NUM=$(( ${MAJ:-1} * 100000 + ${MIN:-0} * 1000 + ${PAT:-0} * 10 ))
+          if [[ "$VER" == *-* ]]; then
+            # Pre-release (e.g. v1.5.5-rc.1) stays below the matching final build.
+            BUILD_NUM=$(( BUILD_NUM + 1 ))
+          else
+            BUILD_NUM=$(( BUILD_NUM + 9 ))
+          fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "build_number=$BUILD_NUM" >> "$GITHUB_OUTPUT"

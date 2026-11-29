@@ -229,10 +229,11 @@ func runMaintenanceLoop(ctx context.Context, cfg *config.Config, st *store.Store
 			if now.Hour() == 21 && lastDigestDay != today {
 				policy := srv.GetNotificationPolicy()
 				if policy.EnableDailyDigest {
-					lastDigestDay = today
 					dctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 					if _, err := srv.GenerateTodayDigest(dctx); err != nil {
 						log.Printf("[maint] daily digest skipped/error: %v", err)
+					} else {
+						lastDigestDay = today
 					}
 					cancel()
 				}

@@ -42,6 +42,7 @@ func (l *authRateLimiter) allow(ip string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
+	l.sweepLocked(now)
 	b, ok := l.buckets[ip]
 	if !ok {
 		return true, 0
@@ -55,10 +56,36 @@ func (l *authRateLimiter) allow(ip string) (bool, time.Duration) {
 	return true, 0
 }
 
+func (l *authRateLimiter) sweepLocked(now time.Time) {
+	if len(l.buckets) <= 1024 {
+		return
+	}
+	for ip, b := range l.buckets {
+		if now.After(b.lockedUntil) && (b.windowStart.IsZero() || now.Sub(b.windowStart) > 15*time.Minute) {
+			delete(l.buckets, ip)
+		}
+	}
+	for len(l.buckets) > 1024 {
+		var oldestIP string
+		var oldest time.Time
+		for ip, b := range l.buckets {
+			if oldestIP == "" || b.windowStart.Before(oldest) {
+				oldestIP = ip
+				oldest = b.windowStart
+			}
+		}
+		if oldestIP == "" {
+			break
+		}
+		delete(l.buckets, oldestIP)
+	}
+}
+
 func (l *authRateLimiter) recordFail(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
+	l.sweepLocked(now)
 	b, ok := l.buckets[ip]
 	if !ok || now.Sub(b.windowStart) > 15*time.Minute {
 		b = &ipRateBucket{windowStart: now}
@@ -76,18 +103,32 @@ func (l *authRateLimiter) reset(ip string) {
 	l.mu.Unlock()
 }
 
-func clientIP(r *http.Request) string {
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if first, _, ok := strings.Cut(xff, ","); ok {
-			return strings.TrimSpace(first)
-		}
-		return xff
-	}
+func remoteHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
 	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func isLoopbackRemote(r *http.Request) bool {
+	ip := net.ParseIP(remoteHost(r))
+	return ip != nil && ip.IsLoopback()
+}
+
+func clientIP(r *http.Request) string {
+	if isLoopbackRemote(r) {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			return cf
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if first, _, ok := strings.Cut(xff, ","); ok {
+				return strings.TrimSpace(first)
+			}
+			return xff
+		}
+	}
+	if host := remoteHost(r); host != "" {
 		return host
 	}
 	return r.RemoteAddr
@@ -134,12 +175,23 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Require server setup key (INTEL_API_TOKEN) so strangers on the internet can never register on this private server.
+	// Require server setup key (INTEL_API_TOKEN). If the key is unset but accounts already exist, refuse open registration.
 	expectedKey := strings.TrimSpace(s.cfg.Server.APIToken)
 	if expectedKey != "" {
 		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.SetupKey)), []byte(expectedKey)) != 1 {
 			s.authLimiter.recordFail(ip)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "服务器授权密钥（Setup Key / API Token）校验失败"})
+			return
+		}
+	} else {
+		n, err := s.store.CountUsers(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法校验注册状态"})
+			return
+		}
+		if n > 0 {
+			s.authLimiter.recordFail(ip)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "未配置 INTEL_API_TOKEN，已有账号时禁止无密钥注册"})
 			return
 		}
 	}

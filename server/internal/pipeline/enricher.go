@@ -125,12 +125,11 @@ func (e *Enricher) searchBrave(ctx context.Context, query string) ([]SearchResul
 	}
 	out := make([]SearchResult, 0, len(payload.Results))
 	for _, r := range payload.Results {
-		u, _ := url.Parse(r.URL)
 		out = append(out, SearchResult{
 			Title:   r.Title,
 			URL:     r.URL,
 			Snippet: r.Description,
-			Domain:  u.Hostname(),
+			Domain:  extractHostname(r.URL),
 		})
 	}
 	return out, nil
@@ -169,13 +168,19 @@ func (e *Enricher) searchTavily(ctx context.Context, query string) ([]SearchResu
 	}
 	out := make([]SearchResult, 0, len(payload.Results))
 	for _, r := range payload.Results {
-		u, _ := url.Parse(r.URL)
 		out = append(out, SearchResult{
 			Title:   r.Title,
 			URL:     r.URL,
 			Snippet: r.Content,
-			Domain:  u.Hostname(),
+			Domain:  extractHostname(r.URL),
 		})
 	}
 	return out, nil
+}
+
+func extractHostname(rawURL string) string {
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u != nil {
+		return u.Hostname()
+	}
+	return ""
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -345,13 +346,15 @@ func (p *FeedPoller) fetchCISAKEV(ctx context.Context, feed config.FeedConfig) (
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&payload); err != nil {
 		return nil, err
 	}
-	// Only inspect the latest 25 entries to stay fast.
-	start := 0
-	if len(payload.Vulnerabilities) > 25 {
-		start = len(payload.Vulnerabilities) - 25
+	sort.SliceStable(payload.Vulnerabilities, func(i, j int) bool {
+		return payload.Vulnerabilities[i].DateAdded > payload.Vulnerabilities[j].DateAdded
+	})
+	vulns := payload.Vulnerabilities
+	if len(vulns) > 25 {
+		vulns = vulns[:25]
 	}
 	var out []model.RawItem
-	for _, v := range payload.Vulnerabilities[start:] {
+	for _, v := range vulns {
 		nowCisa := time.Now().Unix()
 		pubTS := nowCisa
 		if t, err := time.Parse("2006-01-02", v.DateAdded); err == nil {

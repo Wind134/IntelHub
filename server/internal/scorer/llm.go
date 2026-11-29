@@ -25,6 +25,7 @@ type Client struct {
 	mu           sync.RWMutex
 	cfg          config.LLMConfig
 	httpClient   *http.Client
+	streamClient *http.Client
 	usageHook    func(model.LLMUsageRecord)
 	quotaMu      sync.Mutex
 	quotaCache   *model.SubscriptionQuota
@@ -42,6 +43,17 @@ func NewClient(cfg config.LLMConfig) *Client {
 	return &Client{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: timeout},
+		streamClient: &http.Client{
+			Timeout: 0,
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyFromEnvironment,
+				TLSHandshakeTimeout:   15 * time.Second,
+				ResponseHeaderTimeout: 45 * time.Second,
+				ExpectContinueTimeout: 2 * time.Second,
+				IdleConnTimeout:       90 * time.Second,
+				ForceAttemptHTTP2:     true,
+			},
+		},
 	}
 }
 
@@ -232,13 +244,11 @@ func (c *Client) UpdateSelection(sel model.ModelSelection) {
 				if p.BaseURL != "" {
 					c.cfg.BaseURL = p.BaseURL
 				}
-				if p.APIKey != "" {
-					c.cfg.APIKey = p.APIKey
-				} else if p.APIKeyEnv != "" {
-					if v := strings.TrimSpace(os.Getenv(p.APIKeyEnv)); v != "" {
-						c.cfg.APIKey = v
-					}
+				key := strings.TrimSpace(p.APIKey)
+				if key == "" && p.APIKeyEnv != "" {
+					key = strings.TrimSpace(os.Getenv(p.APIKeyEnv))
 				}
+				c.cfg.APIKey = key
 				break
 			}
 		}
@@ -484,16 +494,9 @@ func (c *Client) StreamAskWithScene(ctx context.Context, scene, systemPrompt, us
 	}
 	msgs = append(msgs, chatMsg{Role: "user", Content: userPrompt})
 
-	// Dedicated streaming client: 45s cap waiting for response headers, unlimited total stream duration once flowing.
-	streamClient := &http.Client{
-		Timeout: 0,
-		Transport: &http.Transport{
-			Proxy:                 http.ProxyFromEnvironment,
-			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: 45 * time.Second,
-			ExpectContinueTimeout: 2 * time.Second,
-			ForceAttemptHTTP2:     true,
-		},
+	streamClient := c.streamClient
+	if streamClient == nil {
+		streamClient = c.httpClient
 	}
 
 	recordStreamUsage := func(mdl, output string, u usageStats) {
@@ -604,9 +607,38 @@ func (c *Client) streamOnce(ctx context.Context, streamClient *http.Client, base
 
 	var full strings.Builder
 	var usage usageStats
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	defer watchCancel()
+	activity := make(chan struct{}, 1)
+	go func() {
+		timer := time.NewTimer(90 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-watchCtx.Done():
+				return
+			case <-activity:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(90 * time.Second)
+			case <-timer.C:
+				watchCancel()
+				_ = resp.Body.Close()
+				return
+			}
+		}
+	}()
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
+		select {
+		case activity <- struct{}{}:
+		default:
+		}
 		line := strings.TrimSpace(sc.Text())
 		if !strings.HasPrefix(line, "data:") {
 			continue

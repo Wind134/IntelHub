@@ -313,9 +313,23 @@ func (f *FeishuNotifier) sendWebhook(ctx context.Context, card map[string]any) e
 		return err
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
 		return fmt.Errorf("feishu webhook http %d: %s", resp.StatusCode, string(raw))
+	}
+	var parsed struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		// Some webhook endpoints return an empty body on success.
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return nil
+		}
+		return fmt.Errorf("feishu webhook decode: %w", err)
+	}
+	if parsed.Code != 0 {
+		return fmt.Errorf("feishu webhook code %d: %s", parsed.Code, parsed.Msg)
 	}
 	return nil
 }
@@ -457,16 +471,21 @@ func (f *FeishuNotifier) getTenantToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("feishu token http %d: %s", resp.StatusCode, string(raw))
+	}
 	var parsed struct {
+		Code              int    `json:"code"`
 		TenantAccessToken string `json:"tenant_access_token"`
 		Expire            int    `json:"expire"`
 		Msg               string `json:"msg"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return "", err
 	}
-	if parsed.TenantAccessToken == "" {
-		return "", fmt.Errorf("feishu token failed: %s", parsed.Msg)
+	if parsed.Code != 0 || parsed.TenantAccessToken == "" {
+		return "", fmt.Errorf("feishu token failed code=%d: %s", parsed.Code, parsed.Msg)
 	}
 	f.mu.Lock()
 	f.tenantToken = parsed.TenantAccessToken

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   Activity,
@@ -22,12 +22,13 @@ import { EChartBox } from '../components/EChartBox';
 import { MobileSortBar, SortDir, SortOption, SortTh, toggleSort } from '../components/SortControl';
 
 type WindowKey = '1d' | '5d' | '20d' | '60d';
-type CNSortKey = 'total_aum_yi' | 'gov_mtm_value_yi' | 'flow_1d_yi' | 'flow_5d_yi' | 'flow_20d_yi' | 'vol_ratio_20';
+type CNSortKey = 'total_aum_yi' | 'gov_mtm_value_yi' | 'flow_1d_yi' | 'flow_5d_yi' | 'flow_20d_yi' | 'flow_60d_yi' | 'vol_ratio_20';
 
 const CN_SORT_OPTIONS: SortOption<CNSortKey>[] = [
   { key: 'flow_5d_yi', label: '5日净申赎' },
   { key: 'flow_1d_yi', label: '当日净申赎' },
   { key: 'flow_20d_yi', label: '20日净申赎' },
+  { key: 'flow_60d_yi', label: '60日净申赎' },
   { key: 'total_aum_yi', label: '总规模' },
   { key: 'gov_mtm_value_yi', label: '机构持仓' },
   { key: 'vol_ratio_20', label: '量比' },
@@ -134,6 +135,7 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
   const [detailSeries, setDetailSeries] = useState<CNETFDaily[]>([]);
   const [detailHolders, setDetailHolders] = useState<CNETFHolder[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  const detailReqRef = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -157,18 +159,23 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
   }, [refreshTick]);
 
   const openDetail = (etf: CNETFSummary) => {
+    const reqId = ++detailReqRef.current;
     setSelected(etf);
     setDetailLoading(true);
     apiFetch<{ series: CNETFDaily[]; holders: CNETFHolder[] }>(`/api/capital/cn/etfs/${etf.code}`)
       .then((res) => {
+        if (reqId !== detailReqRef.current) return;
         setDetailSeries(res.series ?? []);
         setDetailHolders(res.holders ?? []);
       })
       .catch(() => {
+        if (reqId !== detailReqRef.current) return;
         setDetailSeries([]);
         setDetailHolders([]);
       })
-      .finally(() => setDetailLoading(false));
+      .finally(() => {
+        if (reqId === detailReqRef.current) setDetailLoading(false);
+      });
   };
 
   const categories = useMemo(() => {
@@ -188,8 +195,18 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
   const filtered = useMemo(() => {
     const list = category === '全部' ? items : items.filter((it) => it.category === category);
     const factor = sortDir === 'desc' ? -1 : 1;
-    return [...list].sort((a, b) => (a[sortKey] - b[sortKey]) * factor);
-  }, [items, category, sortKey, sortDir]);
+    return [...list].sort((a, b) => {
+      const av = sortKey === 'flow_60d_yi' || (sortKey.startsWith('flow_') && sortKey.endsWith('_yi'))
+        ? (sortKey === 'flow_1d_yi' || sortKey === 'flow_5d_yi' || sortKey === 'flow_20d_yi' || sortKey === 'flow_60d_yi'
+            ? (a[sortKey] as number)
+            : getWindowFlow(a, win))
+        : (a[sortKey] as number);
+      const bv = sortKey === 'flow_1d_yi' || sortKey === 'flow_5d_yi' || sortKey === 'flow_20d_yi' || sortKey === 'flow_60d_yi'
+        ? (b[sortKey] as number)
+        : (b[sortKey] as number);
+      return (av - bv) * factor;
+    });
+  }, [items, category, sortKey, sortDir, win]);
 
   const kpi = useMemo(() => {
     let govTotal = 0;
@@ -210,9 +227,12 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
   }, [items, win]);
 
   const barOption = useMemo<EChartsOption>(() => {
-    const top = [...filtered]
-      .sort((a, b) => getWindowFlow(b, win) - getWindowFlow(a, win))
-      .slice(0, 12);
+    const scored = filtered
+      .map((e) => ({ e, v: getWindowFlow(e, win) }))
+      .filter((x) => Math.abs(x.v) >= 0.01);
+    const inflow = scored.filter((x) => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 8);
+    const outflow = scored.filter((x) => x.v < 0).sort((a, b) => a.v - b.v).slice(0, 8);
+    const top = [...inflow, ...outflow].sort((a, b) => b.v - a.v).map((x) => x.e);
     const names = top.map((e) => e.name.replace('ETF', ''));
     const vals = top.map((e) => Number(getWindowFlow(e, win).toFixed(2)));
     const textColor = dark ? '#cbd5e1' : '#334155';
@@ -489,6 +509,8 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
               key={w}
               onClick={() => {
                 setWin(w);
+                const flowKey = ({ '1d': 'flow_1d_yi', '5d': 'flow_5d_yi', '20d': 'flow_20d_yi', '60d': 'flow_60d_yi' } as const)[w];
+                if (sortKey.startsWith('flow_')) setSortKey(flowKey);
                 if (w === '1d') { setSortKey('flow_1d_yi'); setSortDir('desc'); }
                 else if (w === '5d') { setSortKey('flow_5d_yi'); setSortDir('desc'); }
                 else if (w === '20d') { setSortKey('flow_20d_yi'); setSortDir('desc'); }
@@ -579,6 +601,7 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
                 <SortTh colKey="flow_1d_yi" label="当日净申赎" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
                 <SortTh colKey="flow_5d_yi" label="5日净申赎" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
                 <SortTh colKey="flow_20d_yi" label="20日净申赎" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
+                <SortTh colKey="flow_60d_yi" label="60日净申赎" activeKey={sortKey} dir={sortDir} onSort={handleSort} />
                 <SortTh colKey="vol_ratio_20" label="量比信号" activeKey={sortKey} dir={sortDir} align="center" onSort={handleSort} />
                 <th className="py-3 px-4 font-medium text-right">核验</th>
               </tr>

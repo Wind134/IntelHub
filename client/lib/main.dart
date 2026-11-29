@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -150,8 +151,13 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   bool _isMaximized = false;
   int _navIndex = 0; // 0: 实时流, 1: 历史库, 2: 每日内参, 3: 系统设置
   bool _wsConnected = false;
+  int _wsGen = 0;
+  int _askGen = 0;
   bool _bootstrapped = false;
   bool _authenticated = false;
+  bool _sessionReady = false;
+  String? _pendingEventCode;
+  bool _mobileDetailOpen = false;
   bool _isLegacyAuth = false;
   String _loggedInUser = '';
   bool _syncingCloudPrefs = false;
@@ -264,10 +270,13 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     if (Platform.isWindows) {
       windowManager.removeListener(this);
     }
+    ++_wsGen;
+    ++_askGen;
     _wsSub?.cancel();
     _ws?.sink.close();
     _reconnectTimer?.cancel();
     _fallbackPollTimer?.cancel();
+    _api.close();
     _liveScrollCtrl.dispose();
     _archiveScrollCtrl.dispose();
     _detailScrollCtrl.dispose();
@@ -309,6 +318,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
 
   @override
   void onWindowClose() async {
+    if (WindowsTrayController.instance.isQuitting) return;
     if (Platform.isWindows && _winMinimizeToTray) {
       await WindowsTrayController.instance.hideToTray();
     } else {
@@ -439,6 +449,10 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
               publishedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
               createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
             ));
+            return;
+          }
+          if (!_wsConnected) {
+            _pollMissedAlerts();
           }
         },
       );
@@ -537,6 +551,47 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     }
   }
 
+  static String _normUrl(String u) => u.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase();
+
+  static ({int? fromTs, int? toTs}) _dateRangeBounds(DateTimeRange? range) {
+    if (range == null) return (fromTs: null, toTs: null);
+    final start = DateTime(range.start.year, range.start.month, range.start.day);
+    final end = DateTime(range.end.year, range.end.month, range.end.day, 23, 59, 59);
+    return (
+      fromTs: start.millisecondsSinceEpoch ~/ 1000,
+      toTs: end.millisecondsSinceEpoch ~/ 1000,
+    );
+  }
+
+  void _resetAskState() {
+    ++_askGen;
+    _askingNotifier.value = false;
+    _askStatusNotifier.value = '';
+    _streamNotifier.value = '';
+  }
+
+  Future<void> _clearSessionData(SharedPreferences prefs) async {
+    _resetAskState();
+    _liveEvents = [];
+    _archiveEvents = [];
+    _digests = [];
+    _selectedDigest = null;
+    _overview = null;
+    _selectedEvent = null;
+    _selectedThreads = [];
+    _selectedRelated = [];
+    _notifiedIds.clear();
+    _lastEventId = 0;
+    _loadedArchiveOnce = false;
+    _loadedDigestsOnce = false;
+    _hasMoreLive = true;
+    _hasMoreArchive = true;
+    _loadError = null;
+    await prefs.remove('last_seen_event_id');
+    await prefs.remove('cached_live_events_v1');
+    _bumpDetail();
+  }
+
   Future<void> _startAuthenticatedSession({required bool pullCloudPrefs}) async {
     if (pullCloudPrefs) {
       try {
@@ -559,6 +614,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       }
     }
 
+    _sessionReady = true;
     await _refreshLiveEvents(silent: _liveEvents.isNotEmpty);
     _connectWebSocket();
     _startFallbackPoller();
@@ -568,10 +624,19 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     if (Platform.isAndroid && _androidKeepAlive) {
       await NativeNotifier.instance.startAndroidKeepAlive('实时在线 · 突发秒级监测中');
     }
+    final pending = _pendingEventCode;
+    if (pending != null && pending.isNotEmpty) {
+      _pendingEventCode = null;
+      unawaited(_openEventByCode(pending));
+    }
   }
 
   Future<void> _onAuthCompleted(AuthResult res) async {
     final prefs = await SharedPreferences.getInstance();
+    final prevUrl = _normUrl(prefs.getString('server_url') ?? _api.baseUrl);
+    if (prevUrl != _normUrl(res.serverUrl)) {
+      await _clearSessionData(prefs);
+    }
     await prefs.setString('server_url', res.serverUrl);
     await prefs.setString('auth_username', res.username);
     await SecureVault.instance.write('auth_token', res.sessionToken);
@@ -591,7 +656,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     if (res.preferences.isNotEmpty) {
       await _applyCloudPreferences(res.preferences);
     } else if (!res.isLegacy) {
-      // First login on new account: upload initial encrypted preferences snapshot
       await _pushCloudPreferences();
     }
     await _startAuthenticatedSession(pullCloudPrefs: false);
@@ -601,17 +665,29 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     if (remote && !_isLegacyAuth) {
       await _api.logoutAccount();
     }
-    _wsSub?.cancel();
+    ++_wsGen;
+    _sessionReady = false;
+    _pendingEventCode = null;
+    await _wsSub?.cancel();
+    _wsSub = null;
     _ws?.sink.close();
+    _ws = null;
     _reconnectTimer?.cancel();
     _fallbackPollTimer?.cancel();
+    if (Platform.isAndroid) {
+      await NativeNotifier.instance.stopAndroidKeepAlive();
+    }
     await SecureVault.instance.delete('auth_token');
     final prefs = await SharedPreferences.getInstance();
+    await _clearSessionData(prefs);
     await prefs.remove('api_token');
     await prefs.remove('auth_username');
     _api.apiToken = '';
     _tokenCtrl.clear();
     if (mounted) {
+      if (_mobileDetailOpen) {
+        Navigator.of(context).popUntil((r) => r.isFirst);
+      }
       setState(() {
         _authenticated = false;
         _wsConnected = false;
@@ -627,7 +703,8 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     final oldCtrl = TextEditingController();
     final newCtrl = TextEditingController();
     String? err;
-    bool saving = false;
+    var saving = false;
+    var dialogClosed = false;
 
     await showDialog(
       context: context,
@@ -681,10 +758,12 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                           );
                         }
                       } catch (e) {
-                        setDlg(() {
-                          saving = false;
-                          err = e.toString().replaceFirst('HttpException: ', '');
-                        });
+                        if (!dialogClosed) {
+                          setDlg(() {
+                            saving = false;
+                            err = e.toString().replaceFirst('HttpException: ', '');
+                          });
+                        }
                       }
                     },
               child: Text(saving ? '提交中…' : '确认修改'),
@@ -693,6 +772,8 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         ),
       ),
     );
+    dialogClosed = true;
+    await Future<void>.delayed(const Duration(milliseconds: 280));
     oldCtrl.dispose();
     newCtrl.dispose();
   }
@@ -801,33 +882,51 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   void _connectWebSocket() {
     _wsSub?.cancel();
     _ws?.sink.close();
+    _ws = null;
     _reconnectTimer?.cancel();
-    if (_api.baseUrl.trim().isEmpty) return;
-
-    try {
-      _ws = _api.connectStream(afterId: _lastEventId);
-      if (mounted) setState(() => _wsConnected = true);
-      _wsSub = _ws!.stream.listen(
-        (raw) {
-          try {
-            final msg = jsonDecode(raw as String) as Map<String, dynamic>;
-            final type = msg['type'] as String? ?? '';
-            if (msg['event'] is Map<String, dynamic>) {
-              final ev = IntelEvent.fromJson(msg['event'] as Map<String, dynamic>);
-              _handleStreamEvent(type, ev);
-            }
-          } catch (_) {}
-        },
-        onError: (_) => _scheduleReconnect(),
-        onDone: () => _scheduleReconnect(),
-      );
-    } catch (_) {
-      _scheduleReconnect();
-    }
+    if (!_sessionReady || _api.baseUrl.trim().isEmpty) return;
+    final gen = ++_wsGen;
+    if (mounted) setState(() => _wsConnected = false);
+    () async {
+      try {
+        final ws = _api.connectStream(afterId: _lastEventId);
+        await ws.ready;
+        if (!mounted || gen != _wsGen) {
+          await ws.sink.close();
+          return;
+        }
+        _ws = ws;
+        setState(() => _wsConnected = true);
+        _wsSub = _ws!.stream.listen(
+          (raw) {
+            if (gen != _wsGen) return;
+            try {
+              final msg = jsonDecode(raw as String) as Map<String, dynamic>;
+              final type = msg['type'] as String? ?? '';
+              if (msg['event'] is Map<String, dynamic>) {
+                final ev = IntelEvent.fromJson(msg['event'] as Map<String, dynamic>);
+                _handleStreamEvent(type, ev);
+              }
+            } catch (_) {}
+          },
+          onError: (_) {
+            if (gen == _wsGen) _scheduleReconnect();
+          },
+          onDone: () {
+            if (gen == _wsGen) _scheduleReconnect();
+          },
+        );
+      } catch (_) {
+        if (mounted && gen == _wsGen) {
+          setState(() => _wsConnected = false);
+          _scheduleReconnect();
+        }
+      }
+    }();
   }
 
   void _scheduleReconnect() {
-    if (!mounted) return;
+    if (!mounted || !_sessionReady) return;
     if (_wsConnected) setState(() => _wsConnected = false);
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(const Duration(seconds: 5), _connectWebSocket);
@@ -960,14 +1059,13 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     });
     try {
       final q = _searchCtrl.text.trim();
+      final bounds = _dateRangeBounds(_dateRange);
       final list = await _api.fetchEvents(
         query: q.isEmpty ? null : q,
         categories: _archiveCategory == 'all' ? null : [_archiveCategory],
         minScore: _archiveMinScore > 1 ? _archiveMinScore : null,
-        fromTs: _dateRange != null ? _dateRange!.start.millisecondsSinceEpoch ~/ 1000 : null,
-        toTs: _dateRange != null
-            ? _dateRange!.end.add(const Duration(hours: 23, minutes: 59, seconds: 59)).millisecondsSinceEpoch ~/ 1000
-            : null,
+        fromTs: bounds.fromTs,
+        toTs: bounds.toTs,
         entity: _activeEntity,
         bookmarkedOnly: _bookmarkedOnly,
         sort: (q.isNotEmpty && _sortMode == 'time_desc') ? 'relevance' : _sortMode,
@@ -989,25 +1087,28 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     if (_archiveEvents.isEmpty || _searchCtrl.text.trim().isNotEmpty) return;
     setState(() => _loadingMoreArchive = true);
     try {
+      final bounds = _dateRangeBounds(_dateRange);
+      final existing = _archiveEvents.map((e) => e.id).toSet();
       final oldestId = _archiveEvents.map((e) => e.id).reduce((a, b) => a < b ? a : b);
+      final newestId = _archiveEvents.map((e) => e.id).reduce((a, b) => a > b ? a : b);
+      final requestLimit = _sortMode == 'score_desc' ? existing.length + 40 : 40;
       final more = await _api.fetchEvents(
         categories: _archiveCategory == 'all' ? null : [_archiveCategory],
         minScore: _archiveMinScore > 1 ? _archiveMinScore : null,
-        fromTs: _dateRange != null ? _dateRange!.start.millisecondsSinceEpoch ~/ 1000 : null,
-        toTs: _dateRange != null
-            ? _dateRange!.end.add(const Duration(hours: 23, minutes: 59, seconds: 59)).millisecondsSinceEpoch ~/ 1000
-            : null,
+        fromTs: bounds.fromTs,
+        toTs: bounds.toTs,
         entity: _activeEntity,
         bookmarkedOnly: _bookmarkedOnly,
-        beforeId: oldestId,
+        beforeId: _sortMode == 'time_desc' ? oldestId : null,
+        afterId: _sortMode == 'time_asc' ? newestId : null,
         sort: _sortMode,
-        limit: 40,
+        limit: requestLimit,
       );
       if (!mounted) return;
-      final existing = _archiveEvents.map((e) => e.id).toSet();
+      final added = more.where((e) => !existing.contains(e.id)).toList();
       setState(() {
-        _archiveEvents.addAll(more.where((e) => !existing.contains(e.id)));
-        _hasMoreArchive = more.length >= 40;
+        _archiveEvents.addAll(added);
+        _hasMoreArchive = added.isNotEmpty && more.length >= requestLimit;
       });
     } catch (_) {
     } finally {
@@ -1016,19 +1117,24 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   }
 
   void _pushMobileDetailPage(IntelEvent fallbackEv) {
+    if (_mobileDetailOpen) {
+      _bumpDetail();
+      return;
+    }
+    _mobileDetailOpen = true;
     Navigator.push(
       context,
       FluidPageRoute(
         fluid: widget.highFpsMotion,
-        builder: (_) => ValueListenableBuilder<int>(
-          valueListenable: _detailTick,
-          builder: (ctx, __, ___) => Scaffold(
-            appBar: AppBar(title: Text(_selectedEvent?.eventCode ?? fallbackEv.eventCode)),
-            body: SafeArea(child: _buildDetailPane()),
-          ),
+        builder: (_) => _OwnedScrollScaffold(
+          titleOf: () => _selectedEvent?.eventCode ?? fallbackEv.eventCode,
+          resetTick: _detailTick,
+          bodyBuilder: (ctrl) => _buildDetailPane(controller: ctrl),
         ),
       ),
-    );
+    ).whenComplete(() {
+      _mobileDetailOpen = false;
+    });
   }
 
   Future<void> _openEventByCode(String code) async {
@@ -1053,13 +1159,21 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     } catch (_) {}
   }
 
+  void _jumpDetailScroll() {
+    if (_detailScrollCtrl.hasClients) {
+      _detailScrollCtrl.jumpTo(0);
+    }
+  }
+
   Future<void> _selectEvent(IntelEvent ev) async {
+    _resetAskState();
     _streamNotifier.value = '';
     setState(() {
       _selectedEvent = ev;
       _selectedThreads = [];
       _selectedRelated = [];
     });
+    _jumpDetailScroll();
     _bumpDetail();
     try {
       final detail = await _api.fetchEventDetail(ev.eventCode);
@@ -1094,6 +1208,8 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     FocusManager.instance.primaryFocus?.unfocus();
     _askCtrl.clear();
 
+    final askGen = ++_askGen;
+    final askedEventCode = ev.eventCode;
     _askingNotifier.value = true;
     _askStatusNotifier.value = _webSearchInAsk ? '正在建立连接并联网检索…' : '正在连接模型深度研判…';
     _streamNotifier.value = '';
@@ -1117,10 +1233,12 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         endpointPath: '/api/v1/events/${ev.eventCode}/ask',
         payload: {'question': question.trim(), 'web_search': _webSearchInAsk},
         onStatus: (st) {
-          if (mounted) _askStatusNotifier.value = st;
+          if (mounted && askGen == _askGen && _selectedEvent?.eventCode == askedEventCode) {
+            _askStatusNotifier.value = st;
+          }
         },
       )) {
-        if (!mounted) break;
+        if (!mounted || askGen != _askGen || _selectedEvent?.eventCode != askedEventCode) break;
         buf.write(delta);
         final now = DateTime.now();
         if (now.difference(lastFlush).inMilliseconds >= 65) {
@@ -1129,7 +1247,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         }
       }
       final finalText = buf.toString();
-      if (mounted && finalText.isNotEmpty) {
+      if (mounted && finalText.isNotEmpty && askGen == _askGen && _selectedEvent?.eventCode == askedEventCode) {
         _streamNotifier.value = '';
         _selectedThreads = [
           ..._selectedThreads,
@@ -1159,6 +1277,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     final qCtrl = TextEditingController(text: _searchCtrl.text.trim());
     final ragNotifier = ValueNotifier<String>('');
     bool running = false;
+    var dialogClosed = false;
     final cs = Theme.of(context).colorScheme;
 
     await showDialog(
@@ -1228,22 +1347,22 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                           payload: {
                             'question': qCtrl.text.trim(),
                             'entity': _activeEntity ?? '',
-                            'from_ts': _dateRange != null ? _dateRange!.start.millisecondsSinceEpoch ~/ 1000 : 0,
-                            'to_ts': _dateRange != null ? _dateRange!.end.millisecondsSinceEpoch ~/ 1000 : 0,
+                            'from_ts': _dateRangeBounds(_dateRange).fromTs ?? 0,
+                            'to_ts': _dateRangeBounds(_dateRange).toTs ?? 0,
                           },
                         )) {
                           buf.write(delta);
                           final now = DateTime.now();
                           if (now.difference(lastFlush).inMilliseconds >= 65) {
                             lastFlush = now;
-                            ragNotifier.value = buf.toString();
+                            if (!dialogClosed) ragNotifier.value = buf.toString();
                           }
                         }
-                        ragNotifier.value = buf.toString();
+                        if (!dialogClosed) ragNotifier.value = buf.toString();
                       } catch (e) {
-                        ragNotifier.value = '⚠️ 检索失败：$e';
+                        if (!dialogClosed) ragNotifier.value = '⚠️ 检索失败：$e';
                       } finally {
-                        setDlg(() => running = false);
+                        if (!dialogClosed) setDlg(() => running = false);
                       }
                     },
               icon: const Icon(Icons.play_arrow_rounded),
@@ -1253,7 +1372,10 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         ),
       ),
     );
+    dialogClosed = true;
+    await Future<void>.delayed(const Duration(milliseconds: 280));
     ragNotifier.dispose();
+    qCtrl.dispose();
   }
 
   Future<void> _loadDigests() async {
@@ -1488,6 +1610,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     double? downloadProgress;
     String? downloadedPath;
     String? dlError;
+    var dialogClosed = false;
 
     await showDialog(
       context: context,
@@ -1565,7 +1688,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
             if (Platform.isWindows && downloadedPath != null)
               FilledButton.icon(
                 onPressed: () async {
-                  await Process.start(downloadedPath!, [], mode: ProcessStartMode.detached);
+                  await Process.start('cmd', ['/c', 'start', '', downloadedPath!], mode: ProcessStartMode.detached);
                   if (ctx.mounted) Navigator.pop(ctx);
                   await WindowsTrayController.instance.forceQuit();
                 },
@@ -1578,6 +1701,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                     ? null
                     : () async {
                         if (Platform.isWindows) {
+                          if (dialogClosed) return;
                           setDlg(() {
                             downloadProgress = 0.01;
                             dlError = null;
@@ -1585,11 +1709,13 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                           try {
                             final saved = await AppUpdater.downloadWindowsInstaller(
                               release: info,
-                              onProgress: (p) => setDlg(() => downloadProgress = p),
+                              onProgress: (p) {
+                                if (!dialogClosed) setDlg(() => downloadProgress = p);
+                              },
                             );
-                            setDlg(() => downloadedPath = saved);
+                            if (!dialogClosed) setDlg(() => downloadedPath = saved);
                           } catch (e) {
-                            setDlg(() {
+                            if (!dialogClosed) setDlg(() {
                               downloadProgress = null;
                               dlError = '下载失败：$e';
                             });
@@ -1605,6 +1731,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         ),
       ),
     );
+    dialogClosed = true;
   }
 
   void _cycleThemeMode() {
@@ -2203,7 +2330,8 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     );
   }
 
-  Widget _buildDetailPane() {
+  Widget _buildDetailPane({ScrollController? controller}) {
+    final scrollCtrl = controller ?? _detailScrollCtrl;
     final cs = Theme.of(context).colorScheme;
     final ev = _selectedEvent;
     if (ev == null) {
@@ -2217,9 +2345,9 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       children: [
         Expanded(
           child: FluidScrollArea(
-            controller: _detailScrollCtrl,
+            controller: scrollCtrl,
             child: ListView(
-              controller: _detailScrollCtrl,
+              controller: scrollCtrl,
               physics: fluidScrollPhysics(widget.highFpsMotion),
               padding: const EdgeInsets.all(22),
             children: [
@@ -2227,16 +2355,20 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                 children: [
                   _ScoreBadge(score: ev.score),
                   const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: cs.surfaceContainer,
-                      borderRadius: BorderRadius.circular(999),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainer,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(ev.categoryLabel, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.labelMedium),
                     ),
-                    child: Text(ev.categoryLabel, style: Theme.of(context).textTheme.labelMedium),
                   ),
                   const SizedBox(width: 10),
-                  Text(ev.eventCode, style: Theme.of(context).textTheme.labelSmall),
+                  Flexible(
+                    child: Text(ev.eventCode, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.labelSmall),
+                  ),
                   const Spacer(),
                   IconButton(
                     tooltip: '收藏 / 星标',
@@ -2323,6 +2455,9 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                                 _activeEntity = ent;
                               });
                               _refreshArchiveEvents();
+                              if (_mobileDetailOpen && Navigator.of(context).canPop()) {
+                                Navigator.of(context).pop();
+                              }
                             },
                           ))
                       .toList(),
@@ -2723,7 +2858,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                   secondary: Icon(Icons.speed_rounded, color: cs.primary),
                   title: Row(
                     children: [
-                      const Text('高帧率与丝滑滚动动画'),
+                      const Expanded(child: Text('高帧率与丝滑滚动动画')),
                       if (Platform.isAndroid && widget.highFpsMotion && _detectedRefreshHz > 61) ...[
                         const SizedBox(width: 8),
                         Container(
@@ -2947,12 +3082,14 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                     hintText: 'https://intel.example.com',
                   ),
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _tokenCtrl,
-                  obscureText: true,
-                  decoration: const InputDecoration(labelText: 'API Bearer Token (INTEL_API_TOKEN)'),
-                ),
+                if (_isLegacyAuth || !_authenticated) ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _tokenCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(labelText: 'API Bearer Token (INTEL_API_TOKEN)'),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Row(
                   children: [
@@ -3335,6 +3472,66 @@ class _RailItem extends StatelessWidget {
   }
 }
 
+
+class _OwnedScrollScaffold extends StatefulWidget {
+  final String Function() titleOf;
+  final ValueListenable<int> resetTick;
+  final Widget Function(ScrollController controller) bodyBuilder;
+
+  const _OwnedScrollScaffold({
+    required this.titleOf,
+    required this.resetTick,
+    required this.bodyBuilder,
+  });
+
+  @override
+  State<_OwnedScrollScaffold> createState() => _OwnedScrollScaffoldState();
+}
+
+class _OwnedScrollScaffoldState extends State<_OwnedScrollScaffold> {
+  late final ScrollController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = ScrollController();
+    widget.resetTick.addListener(_onReset);
+  }
+
+  @override
+  void didUpdateWidget(covariant _OwnedScrollScaffold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.resetTick != widget.resetTick) {
+      oldWidget.resetTick.removeListener(_onReset);
+      widget.resetTick.addListener(_onReset);
+    }
+  }
+
+  void _onReset() {
+    if (_controller.hasClients) {
+      _controller.jumpTo(0);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.resetTick.removeListener(_onReset);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: widget.resetTick,
+      builder: (ctx, __, ___) => Scaffold(
+        appBar: AppBar(title: Text(widget.titleOf())),
+        body: SafeArea(child: widget.bodyBuilder(_controller)),
+      ),
+    );
+  }
+}
+
 class _CompactPill extends StatelessWidget {
   final String label;
   final IconData? icon;
@@ -3358,22 +3555,29 @@ class _CompactPill extends StatelessWidget {
           borderRadius: BorderRadius.circular(999),
           border: Border.all(color: selected ? cs.primary : cs.outline, width: 1),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 14, color: selected ? cs.primary : cs.onSurface.withValues(alpha: 0.7)),
-              const SizedBox(width: 5),
-            ],
-            Text(
-              label,
-              style: (Theme.of(context).textTheme.labelMedium ?? const TextStyle()).copyWith(
-                fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w600 : (Platform.isWindows ? FontWeight.w400 : FontWeight.w500),
-                color: selected ? cs.primary : cs.onSurface,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width - 48),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 14, color: selected ? cs.primary : cs.onSurface.withValues(alpha: 0.7)),
+                const SizedBox(width: 5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: (Theme.of(context).textTheme.labelMedium ?? const TextStyle()).copyWith(
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w600 : (Platform.isWindows ? FontWeight.w400 : FontWeight.w500),
+                    color: selected ? cs.primary : cs.onSurface,
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -3392,6 +3596,7 @@ class _ModelDropdown extends StatelessWidget {
   Widget build(BuildContext context) {
     final safeValue = items.contains(value) ? value : (items.isNotEmpty ? items.first : null);
     return DropdownButtonFormField<String>(
+      key: ValueKey('$label|$safeValue|${items.join("|")}'),
       initialValue: safeValue,
       isExpanded: true,
       decoration: InputDecoration(labelText: label),

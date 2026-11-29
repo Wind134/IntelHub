@@ -1,4 +1,4 @@
-; Inno Setup 6 script for IntelHub Windows Desktop Installer (.exe)
+﻿; Inno Setup 6 script for IntelHub Windows Desktop Installer (.exe)
 ; Build locally or in GitHub Actions:
 ;   iscc /DMyAppVersion=1.0.0 deploy\windows-installer.iss
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"intel-hub/internal/config"
@@ -22,22 +23,25 @@ type EventSink interface {
 
 // Engine executes the 5-layer intelligence funnel (Normalize -> Dedup -> Rules -> Score/Enrich -> Route/Verify).
 type Engine struct {
-	cfg      *config.Config
-	store    *store.Store
-	rules    *RuleFilter
-	scorer   *scorer.Client
-	enricher *Enricher
-	sink     EventSink
+	cfg            *config.Config
+	store          *store.Store
+	rules          *RuleFilter
+	scorer         *scorer.Client
+	enricher       *Enricher
+	sink           EventSink
+	ingestMu       sync.Mutex
+	factCheckDelay time.Duration
 }
 
 func NewEngine(cfg *config.Config, st *store.Store, sc *scorer.Client, en *Enricher, sink EventSink) *Engine {
 	return &Engine{
-		cfg:      cfg,
-		store:    st,
-		rules:    NewRuleFilter(cfg.Filters),
-		scorer:   sc,
-		enricher: en,
-		sink:     sink,
+		cfg:            cfg,
+		store:          st,
+		rules:          NewRuleFilter(cfg.Filters),
+		scorer:         sc,
+		enricher:       en,
+		sink:           sink,
+		factCheckDelay: 35 * time.Second,
 	}
 }
 
@@ -126,47 +130,55 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 		return nil
 	}
 
-	// Cross-source semantic corroboration: merge similar news within 12h into the existing event without pushing again
+	// Cross-source semantic corroboration + insert + cooldown serialized under ingestMu.
+	e.ingestMu.Lock()
 	if recent, err := e.store.ListRecentEventsForDedup(ctx, 12*time.Hour, 150); err == nil && len(recent) > 0 {
 		if dup := findSimilarEvent(recent, scored, raw); dup != nil {
 			log.Printf("[pipeline] corroborated duplicate story (%s -> %s) from %s: %s",
 				scored.ZhTitle, dup.EventCode, raw.SourceName, raw.Title)
+			var corroborated *model.IntelEvent
 			if raw.SourceName != dup.SourceName {
 				if note, changed := mergeCorroborationNote(dup.VerificationNote, raw.SourceName); changed {
 					status := dup.VerificationStatus
-					if status == "none" || status == "" || status == "pending" {
+					if status == "none" || status == "" || status == "pending" || status == "unverified" {
 						status = "confirmed"
 					}
 					if updated, uerr := e.store.UpdateEventVerification(ctx, dup.ID, status, note); uerr == nil && updated != nil {
-						if e.sink != nil {
-							e.sink.OnEventCorroborated(ctx, updated)
-						}
-						return updated
+						corroborated = updated
 					}
 				}
+			}
+			e.ingestMu.Unlock()
+			if corroborated != nil {
+				if e.sink != nil {
+					e.sink.OnEventCorroborated(ctx, corroborated)
+				}
+				return corroborated
 			}
 			return dup
 		}
 	}
 
-	// L5: Severity tiering & cooldown routing
+	// L5: Severity tiering, stale-item archiving (>48h), & cooldown routing
+	nowTS := time.Now().Unix()
+	isStale := raw.PublishedAt > 0 && nowTS-raw.PublishedAt > 48*3600
+	if raw.PublishedAt <= 0 || raw.PublishedAt > nowTS+300 {
+		raw.PublishedAt = nowTS
+	}
+
 	tier := model.TierFromScore(scored.Score)
 	pushStatus := "archived"
-	if scored.Score >= 8 {
-		pushStatus = "pushed"
-	} else if scored.Score >= 5 {
-		pushStatus = "digested"
+	if !isStale {
+		if scored.Score >= 8 {
+			pushStatus = "pushed"
+		} else if scored.Score >= 5 {
+			pushStatus = "digested"
+		}
 	}
 
 	verificationStatus := "none"
-	if scored.Score >= 9 && raw.SourceType != "status_atom" && raw.SourceType != "cisa_kev" && raw.SourceType != "sec_atom" {
+	if !isStale && scored.Score >= 9 && raw.SourceType != "status_atom" && raw.SourceType != "cisa_kev" && raw.SourceType != "sec_atom" {
 		verificationStatus = "pending"
-	}
-
-	// Defensive guard: never allow future-dated published_at (> now + 5m) to hijack the live feed.
-	nowTS := time.Now().Unix()
-	if raw.PublishedAt <= 0 || raw.PublishedAt > nowTS+300 {
-		raw.PublishedAt = nowTS
 	}
 
 	ev, err := e.store.InsertEvent(ctx, &model.IntelEvent{
@@ -187,48 +199,89 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 		PublishedAt:        raw.PublishedAt,
 	})
 	if err != nil {
+		e.ingestMu.Unlock()
 		log.Printf("[pipeline] insert event failed: %v", err)
 		return nil
 	}
 
-	// Apply 30-minute per-entity cooldown for P1 push notifications
-	if ev.Score >= 8 && scored.PrimaryTopicKey != "" {
-		cooled, _ := e.store.CheckAndSetCooldown(ctx, scored.PrimaryTopicKey, ev.ID, ev.Score, time.Duration(e.cfg.Filters.CooldownMinutes)*time.Minute)
+	// Apply 30-minute per-entity cooldown for live P1 push notifications
+	cooled := false
+	if pushStatus == "pushed" && ev.Score >= 8 && scored.PrimaryTopicKey != "" {
+		cooled, _ = e.store.CheckAndSetCooldown(ctx, scored.PrimaryTopicKey, ev.ID, ev.Score, time.Duration(e.cfg.Filters.CooldownMinutes)*time.Minute)
 		if cooled {
 			ev.PushStatus = "cooled_down"
+			_ = e.store.UpdateEventPushStatus(ctx, ev.ID, "cooled_down")
+			if ev.VerificationStatus == "pending" {
+				ev.VerificationStatus = "none"
+				if u, uerr := e.store.UpdateEventVerification(ctx, ev.ID, "none", ""); uerr == nil && u != nil {
+					ev = u
+				}
+			}
 		}
 	}
+	e.ingestMu.Unlock()
 
 	if e.sink != nil {
 		e.sink.OnEventCreated(ctx, ev)
 	}
 
 	// Async multi-source cross-verification for 9-10 score breaking news
-	if verificationStatus == "pending" && e.enricher != nil && e.enricher.Enabled() {
+	if !cooled && verificationStatus == "pending" && e.enricher != nil && e.enricher.Enabled() {
 		evCopy := *ev
-		go e.asyncFactCheck(evCopy)
+		go e.asyncFactCheck(ctx, evCopy)
 	}
 
 	return ev
 }
 
-func (e *Engine) asyncFactCheck(ev model.IntelEvent) {
-	// Brief wait so second authoritative wire can publish
-	time.Sleep(35 * time.Second)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+func (e *Engine) asyncFactCheck(ctx context.Context, ev model.IntelEvent) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[pipeline] factcheck panic: %v", r)
+		}
+	}()
+
+	if e.factCheckDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(e.factCheckDelay):
+		}
+	} else if ctx.Err() != nil {
+		return
+	}
+
+	vctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
 	query := ev.RawTitle
 	if len(ev.Entities) > 0 {
 		query = strings.Join(ev.Entities, " ") + " " + ev.RawTitle
 	}
-	status, note := e.enricher.VerifyBreaking(ctx, truncateStr(query, 120))
-	updated, err := e.store.UpdateEventVerification(ctx, ev.ID, status, note)
+	rawStatus, rawNote := e.enricher.VerifyBreaking(vctx, truncateStr(query, 120))
+	status, note := rawStatus, rawNote
+
+	e.ingestMu.Lock()
+	if cur, err := e.store.GetEventByID(vctx, ev.ID); err == nil && cur != nil {
+		if cur.VerificationStatus == "confirmed" {
+			status = "confirmed"
+			switch {
+			case strings.TrimSpace(cur.VerificationNote) == "":
+				note = rawNote
+			case rawStatus == "confirmed" && strings.TrimSpace(rawNote) != "" && !strings.Contains(cur.VerificationNote, rawNote):
+				note = strings.TrimRight(strings.TrimSpace(cur.VerificationNote), "；;。") + "；" + rawNote
+			default:
+				note = cur.VerificationNote
+			}
+		}
+	}
+	updated, err := e.store.UpdateEventVerification(vctx, ev.ID, status, note)
+	e.ingestMu.Unlock()
 	if err != nil || updated == nil {
 		return
 	}
 	if e.sink != nil {
-		e.sink.OnEventVerified(ctx, updated)
+		e.sink.OnEventVerified(vctx, updated)
 	}
 }
 

@@ -36,6 +36,7 @@ type Server struct {
 	policyMu    sync.RWMutex
 	policy      model.NotificationPolicy
 	authLimiter *authRateLimiter
+	digestMu    sync.Mutex
 }
 
 func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client, en *pipeline.Enricher, feishu *notifier.FeishuNotifier, fcm *notifier.FCMNotifier) *Server {
@@ -87,10 +88,14 @@ func (s *Server) SetNotificationPolicy(p model.NotificationPolicy) {
 
 // GenerateTodayDigest compiles today's P1 + pending P2 items into daily_digests and notifies Feishu.
 func (s *Server) GenerateTodayDigest(ctx context.Context) (model.DailyDigest, error) {
+	s.digestMu.Lock()
+	defer s.digestMu.Unlock()
+
 	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
 	nowBJ := time.Now().In(shanghai)
 	dateStr := nowBJ.Format("2006-01-02")
-	sinceTS := time.Now().Add(-24 * time.Hour).Unix()
+	ackUntil := time.Now().Unix()
+	sinceTS := ackUntil - 24*3600
 
 	p1Events, _ := s.store.ListEvents(ctx, model.EventFilter{
 		MinScore: 8,
@@ -126,7 +131,7 @@ func (s *Server) GenerateTodayDigest(ctx context.Context) (model.DailyDigest, er
 	if err := s.store.SaveDailyDigest(ctx, digest); err != nil {
 		return model.DailyDigest{}, err
 	}
-	_, _ = s.store.AckDigestItems(ctx, time.Now().Unix())
+	_, _ = s.store.AckDigestItems(ctx, ackUntil)
 	log.Printf("[digest] generated %s (%d items) via %s", dateStr, digest.EventCount, modelUsed)
 
 	policy := s.GetNotificationPolicy()
@@ -185,7 +190,10 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 				if e.Score < dev.MinPushScore {
 					continue
 				}
-				if !categoryAllowed(dev.Categories, e.Category) {
+				if !categoryAllowed(policy.Categories, e.Category) || !categoryAllowed(dev.Categories, e.Category) {
+					continue
+				}
+				if inQuietHours(dev.QuietHours, time.Now()) && e.Score < 9 {
 					continue
 				}
 				if err := s.fcm.SendToDevice(nctx, dev, &e); err != nil {
@@ -212,7 +220,13 @@ func (s *Server) OnEventVerified(ctx context.Context, ev *model.IntelEvent) {
 		SeqID: ev.ID,
 		Event: ev,
 	})
+	if ev.PushStatus == "cooled_down" || ev.PushStatus == "archived" || ev.PushStatus == "silent_baseline" {
+		return
+	}
 	policy := s.GetNotificationPolicy()
+	if !categoryAllowed(policy.Categories, ev.Category) {
+		return
+	}
 	if policy.EnableFeishu && policy.EnableVerificationPush && s.feishu != nil && s.feishu.Enabled() && ev.Score >= policy.MinPushScore {
 		go func(e model.IntelEvent) {
 			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -250,7 +264,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/settings/notifications", s.auth(s.handleUpdateNotificationPolicy))
 	mux.HandleFunc("GET /api/v1/stream", s.auth(s.handleStream))
 
-	return withCORS(mux)
+	return withMaxBody(withCORS(mux), 1<<20)
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
@@ -278,8 +292,18 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
-		// 2. Fallback: legacy static INTEL_API_TOKEN (keeps Hermes CLI, sentinel, and old clients working)
+		// 2. Fallback: legacy static INTEL_API_TOKEN (keeps Hermes CLI, sentinel, and old clients working).
+		// Once any account exists, an empty INTEL_API_TOKEN no longer grants anonymous access.
 		if expected == "" {
+			n, err := s.store.CountUsers(r.Context())
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "鉴权状态校验失败"})
+				return
+			}
+			if n > 0 {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
 			ctx := context.WithValue(r.Context(), authContextKey{}, authPrincipal{IsLegacy: true})
 			next(w, r.WithContext(ctx))
 			return
@@ -827,11 +851,56 @@ func categoryAllowed(cats []string, target string) bool {
 	return false
 }
 
+func inQuietHours(spec string, now time.Time) bool {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return false
+	}
+	parts := strings.SplitN(spec, "-", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	start, ok1 := parseHourMinute(parts[0])
+	end, ok2 := parseHourMinute(parts[1])
+	if !ok1 || !ok2 || start == end {
+		return false
+	}
+	mins := now.Hour()*60 + now.Minute()
+	if start < end {
+		return mins >= start && mins < end
+	}
+	return mins >= start || mins < end
+}
+
+func parseHourMinute(s string) (int, bool) {
+	s = strings.TrimSpace(s)
+	var h, m int
+	if _, err := fmt.Sscanf(s, "%d:%d", &h, &m); err != nil {
+		return 0, false
+	}
+	if h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
+func withMaxBody(next http.Handler, n int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, n)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

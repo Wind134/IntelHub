@@ -202,19 +202,32 @@ func generateRandomSaltB64(n int) (string, error) {
 // EnsureAuthMasterSecret returns a persistent 32-byte server encryption key (derived from configured secret or generated once).
 func (s *Store) EnsureAuthMasterSecret(ctx context.Context, configured string) (string, error) {
 	if strings.TrimSpace(configured) != "" {
-		return configured, nil
+		return strings.TrimSpace(configured), nil
 	}
-	if saved, err := s.GetSetting(ctx, "auth_master_secret"); err == nil && saved != "" {
+	saved, err := s.GetSetting(ctx, "auth_master_secret")
+	if err != nil {
+		return "", err
+	}
+	if saved != "" {
 		return saved, nil
 	}
 	gen, err := generateRandomSaltB64(32)
 	if err != nil {
 		return "", err
 	}
-	if err := s.SetSetting(ctx, "auth_master_secret", gen); err != nil {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if _, err := s.writeDB.ExecContext(ctx, `
+		INSERT OR IGNORE INTO app_settings (key, value, updated_at)
+		VALUES ('auth_master_secret', ?, ?)
+	`, gen, time.Now().Unix()); err != nil {
 		return "", err
 	}
-	return gen, nil
+	var actual string
+	if err := s.writeDB.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key = 'auth_master_secret'`).Scan(&actual); err != nil {
+		return "", err
+	}
+	return actual, nil
 }
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
@@ -230,6 +243,9 @@ func (s *Store) CreateUser(ctx context.Context, username, displayName, password 
 	}
 	if len(password) < 8 {
 		return nil, fmt.Errorf("密码长度不能少于 8 位")
+	}
+	if len(password) > 128 {
+		return nil, fmt.Errorf("密码长度不能超过 128 位")
 	}
 	if strings.TrimSpace(displayName) == "" {
 		displayName = username
@@ -304,6 +320,9 @@ func (s *Store) UpdateUserPreferencesEnc(ctx context.Context, userID int64, pref
 func (s *Store) UpdateUserPassword(ctx context.Context, userID int64, newPassword string) error {
 	if len(newPassword) < 8 {
 		return fmt.Errorf("新密码长度不能少于 8 位")
+	}
+	if len(newPassword) > 128 {
+		return fmt.Errorf("新密码长度不能超过 128 位")
 	}
 	pwHash, err := HashPassword(newPassword)
 	if err != nil {

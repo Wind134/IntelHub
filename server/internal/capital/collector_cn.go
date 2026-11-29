@@ -140,7 +140,10 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 	}
 
 	// 1. 批量拉取东财精确总份额 f38 + 实时价 f2 + 成交额 f6（盘中仅发这 1 次批量请求；失败自动降级腾讯全球 CDN）
-	c.report(5, 100, "拉取实时行情与官方份额...")
+	// 盘中轻量轮询不得写入全局 SyncProgress，否则 Running 会卡死至收盘。
+	if !intradayOnly {
+		c.report(5, 100, "拉取实时行情与官方份额...")
+	}
 	emMap, err := c.fetchEastmoneyQuotes(ctx, watches)
 	if (err != nil || len(emMap) == 0) && intradayOnly {
 		if txMap, txErr := c.fetchTencentQuotes(ctx, watches); txErr == nil && len(txMap) > 0 {
@@ -150,7 +153,7 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 				if tq.Close > 0 && tq.MktCapYi > 0 {
 					sh = (tq.MktCapYi * 1e8) / tq.Close
 				}
-				emMap[code] = emQuote{Close: tq.Close, TurnoverRMB: tq.TurnoverRMB, Shares: sh}
+				emMap[code] = emQuote{Close: tq.Close, TurnoverRMB: tq.TurnoverRMB, Shares: sh, QuoteDate: tq.QuoteDate}
 			}
 			err = nil
 		}
@@ -170,6 +173,10 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		for _, w := range watches {
 			em, ok := emMap[w.Code]
 			if !ok || em.TurnoverRMB <= 0 {
+				continue
+			}
+			if em.QuoteDate != "" && em.QuoteDate != todayBJ {
+				// 节假日/休市时行情源仍返回上一交易日全天成交额，跳过以免算出极端假放量
 				continue
 			}
 			existing, _ := c.repo.GetCNETFSeries(ctx, w.Code, 25)
@@ -259,27 +266,7 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		sourceNote := "东财官方总份额(f38)"
 
 		if w.Exchange == "SH" {
-			if sseSh, ok := sseMap[w.Code]; ok && sseSh > 0 {
-				primaryShares = sseSh
-				backupShares = em.Shares
-				diffEM := math.Abs(sseSh-em.Shares) / sseSh
-				diffTX := 1.0
-				if tx, ok := txMap[w.Code]; ok && tx.Close > 0 && tx.MktCapYi > 0 {
-					txSh := (tx.MktCapYi * 1e8) / tx.Close
-					diffTX = math.Abs(sseSh-txSh) / sseSh
-					if diffTX < diffEM {
-						backupShares = txSh
-					}
-				}
-				switch {
-				case diffEM <= 0.005 || diffTX <= 0.01:
-					verifyStatus = "VERIFIED"
-					sourceNote = "上交所官方 + 备源双源核验通过"
-				default:
-					verifyStatus = "SINGLE_SOURCE"
-					sourceNote = "上交所官方披露份额（以交易所终值为准）"
-				}
-			}
+			// 上交所份额暂存，待 tradeDate 与 sseDate 对齐后再采用（见下方）
 		} else {
 			if tx, ok := txMap[w.Code]; ok && tx.Close > 0 && tx.MktCapYi > 0 {
 				backupShares = (tx.MktCapYi * 1e8) / tx.Close
@@ -302,11 +289,48 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		tradeDate := navDate
 		if isIntraday {
 			tradeDate = todayBJ
+		} else if w.Exchange == "SH" && sseDate != "" {
+			// 沪市以官方份额日为准，避免份额日与净值日错位串写
+			tradeDate = sseDate
+			if navDate != "" && navDate != sseDate {
+				// 净值尚未更新到份额日时，沿用上一已公布净值，不把今日份额写入昨日
+				nav = c.fetchHistoricalNAVOnOrBefore(ctx, w.Code, w.Exchange, sseDate)
+				if nav <= 0 {
+					nav = em.Close
+				}
+			}
 		} else if tradeDate == "" {
 			tradeDate = latestDate
 		}
+		if tradeDate == "" {
+			tradeDate = todayBJ
+		}
 		if tradeDate > latestDate {
 			latestDate = tradeDate
+		}
+
+		if w.Exchange == "SH" {
+			if sseSh, ok := sseMap[w.Code]; ok && sseSh > 0 && sseDate == tradeDate {
+				primaryShares = sseSh
+				backupShares = em.Shares
+				diffEM := math.Abs(sseSh-em.Shares) / sseSh
+				diffTX := 1.0
+				if tx, ok := txMap[w.Code]; ok && tx.Close > 0 && tx.MktCapYi > 0 {
+					txSh := (tx.MktCapYi * 1e8) / tx.Close
+					diffTX = math.Abs(sseSh-txSh) / sseSh
+					if diffTX < diffEM {
+						backupShares = txSh
+					}
+				}
+				switch {
+				case diffEM <= 0.005 || diffTX <= 0.01:
+					verifyStatus = "VERIFIED"
+					sourceNote = "上交所官方 + 备源双源核验通过"
+				default:
+					verifyStatus = "SINGLE_SOURCE"
+					sourceNote = "上交所官方披露份额（以交易所终值为准）"
+				}
+			}
 		}
 
 		// 提取前 20 日成交额与前一日份额/净值计算真实 ΔS(t) 与两阶段量比
@@ -369,7 +393,8 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 
 	if !intradayOnly {
 		c.report(42, 100, "检查上交所近月官方份额...")
-		c.backfillSSEHistoricalShares(ctx, watches, "2026-11-01")
+		sinceSSE := time.Now().In(shanghaiTZ).AddDate(0, 0, -145).Format("2006-01-02")
+		c.backfillSSEHistoricalShares(ctx, watches, sinceSSE)
 		if c.ts.Enabled() {
 			since90 := time.Now().In(shanghaiTZ).AddDate(0, 0, -145).Format("2006-01-02")
 			c.report(55, 100, "Tushare Pro fund_share 回填近90交易日沪深官方份额...")
@@ -400,6 +425,7 @@ type emQuote struct {
 	Close       float64
 	TurnoverRMB float64
 	Shares      float64
+	QuoteDate   string // 行情日期（北京时间 YYYY-MM-DD），休市时为上一交易日
 }
 
 func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchItem) (map[string]emQuote, error) {
@@ -411,7 +437,7 @@ func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchI
 		}
 		secids = append(secids, prefix+"."+w.Code)
 	}
-	u := "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f6,f12,f20,f38&secids=" + url.QueryEscape(strings.Join(secids, ","))
+	u := "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f6,f12,f20,f38,f124&secids=" + url.QueryEscape(strings.Join(secids, ","))
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 	resp, err := c.http.Do(req)
@@ -423,10 +449,11 @@ func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchI
 	var payload struct {
 		Data struct {
 			Diff []struct {
-				Code     string  `json:"f12"`
-				Close    float64 `json:"f2"`
-				Turnover float64 `json:"f6"`
-				Shares   float64 `json:"f38"`
+				Code     string `json:"f12"`
+				Close    any    `json:"f2"`
+				Turnover any    `json:"f6"`
+				Shares   any    `json:"f38"`
+				TS       any    `json:"f124"`
 			} `json:"diff"`
 		} `json:"data"`
 	}
@@ -435,7 +462,12 @@ func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchI
 	}
 	out := make(map[string]emQuote, len(payload.Data.Diff))
 	for _, d := range payload.Data.Diff {
-		out[d.Code] = emQuote{Close: d.Close, TurnoverRMB: d.Turnover, Shares: d.Shares}
+		out[d.Code] = emQuote{
+			Close:       toFloat(d.Close),
+			TurnoverRMB: toFloat(d.Turnover),
+			Shares:      toFloat(d.Shares),
+			QuoteDate:   eastmoneyQuoteDate(d.TS),
+		}
 	}
 	return out, nil
 }
@@ -444,6 +476,7 @@ type txQuote struct {
 	Close       float64
 	TurnoverRMB float64
 	MktCapYi    float64
+	QuoteDate   string
 }
 
 func (c *CNCollector) fetchTencentQuotes(ctx context.Context, watches []WatchItem) (map[string]txQuote, error) {
@@ -473,8 +506,12 @@ func (c *CNCollector) fetchTencentQuotes(ctx context.Context, watches []WatchIte
 		cl, _ := strconv.ParseFloat(parts[3], 64)
 		toWan, _ := strconv.ParseFloat(parts[37], 64)
 		mc, _ := strconv.ParseFloat(parts[45], 64)
+		qDate := ""
+		if len(parts) > 30 {
+			qDate = normalizeQuoteDate(parts[30])
+		}
 		if code != "" && cl > 0 {
-			out[code] = txQuote{Close: cl, TurnoverRMB: toWan * 10000.0, MktCapYi: mc}
+			out[code] = txQuote{Close: cl, TurnoverRMB: toWan * 10000.0, MktCapYi: mc, QuoteDate: qDate}
 		}
 	}
 	return out, nil
@@ -529,29 +566,27 @@ func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches [
 		return
 	}
 
-	// 取代表性沪市 ETF 的历史交易日序列，找出待补齐官方份额的交易日（含 sinceDate 前一日作基准）
-	refSeries, _ := c.repo.GetCNETFSeries(ctx, shWatches[0].Code, 65)
-	if len(refSeries) < 2 {
-		return
-	}
-	startIdx := len(refSeries)
-	for i, d := range refSeries {
-		if d.TradeDate >= sinceDate {
-			startIdx = i
-			break
+	// 汇总全部沪市 ETF 缺失官方份额的交易日，避免只盯一只样本漏补
+	needSet := map[string]bool{}
+	for _, w := range shWatches {
+		series, err := c.repo.GetCNETFSeries(ctx, w.Code, 95)
+		if err != nil {
+			continue
+		}
+		for _, d := range series {
+			if sinceDate != "" && d.TradeDate < sinceDate {
+				continue
+			}
+			if !strings.Contains(d.SourceNote, "上交所官方") {
+				needSet[d.TradeDate] = true
+			}
 		}
 	}
-	if startIdx >= len(refSeries) {
-		return
+	needDates := make([]string, 0, len(needSet))
+	for dt := range needSet {
+		needDates = append(needDates, dt)
 	}
-	baseIdx := maxInt(0, startIdx-1)
-
-	var needDates []string
-	for i := baseIdx; i < len(refSeries); i++ {
-		if !strings.Contains(refSeries[i].SourceNote, "上交所官方") {
-			needDates = append(needDates, refSeries[i].TradeDate)
-		}
-	}
+	sort.Strings(needDates)
 	if len(needDates) == 0 {
 		return
 	}
@@ -728,12 +763,6 @@ func (c *CNCollector) backfillHistory(ctx context.Context, w WatchItem) error {
 		return nil
 	}
 
-	// 3. 拉取 pingzhongdata 历史规模变动点（用于填补最近季报份额基准，日度流向将由每日持续采集逐步累积精确值）
-	var latestScaleShares float64
-	emQ, err := c.fetchEastmoneyQuotes(ctx, []WatchItem{w})
-	if err == nil {
-		latestScaleShares = emQ[w.Code].Shares
-	}
 	sort.Slice(klines, func(i, j int) bool { return klines[i].Date < klines[j].Date })
 
 	var batch []CNETFDaily
@@ -753,7 +782,7 @@ func (c *CNCollector) backfillHistory(ctx context.Context, w WatchItem) error {
 		batch = append(batch, CNETFDaily{
 			Code:          w.Code,
 			TradeDate:     k.Date,
-			TotalShares:   latestScaleShares,
+			TotalShares:   0,
 			ShareDelta:    0,
 			NAV:           nav,
 			ClosePrice:    k.Close,
@@ -763,8 +792,8 @@ func (c *CNCollector) backfillHistory(ctx context.Context, w WatchItem) error {
 			VolumeSignal:  ClassifyVolumeSignal(vr, 0, false),
 			IsIntraday:    false,
 			VerifyStatus:  "SINGLE_SOURCE",
-			SourceNote:    "历史净值与成交额基线（份额净流向自采集日起逐日精确累算）",
-			PrimaryShares: latestScaleShares,
+			SourceNote:    "历史净值与成交额基线（份额待官方披露后精确回填，占位不写入今日规模）",
+			PrimaryShares: 0,
 		})
 	}
 	return c.repo.UpsertCNETFDailyBatch(ctx, batch)
@@ -1070,4 +1099,27 @@ func (c *CNCollector) fetchHistoricalNAVOnOrBefore(ctx context.Context, code, ex
 		}
 	}
 	return 0
+}
+
+func eastmoneyQuoteDate(v any) string {
+	ts := int64(toFloat(v))
+	if ts <= 0 {
+		return ""
+	}
+	if ts > 1e12 {
+		ts = ts / 1000
+	}
+	return time.Unix(ts, 0).In(shanghaiTZ).Format("2006-01-02")
+}
+
+func normalizeQuoteDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.ReplaceAll(s, "/", "-")
+	if len(s) == 8 && !strings.Contains(s, "-") {
+		return s[:4] + "-" + s[4:6] + "-" + s[6:8]
+	}
+	if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+		return s[:10]
+	}
+	return ""
 }

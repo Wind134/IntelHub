@@ -45,6 +45,13 @@ class NativeNotifier {
             }
           },
         );
+        final launchDetails = await _androidPlugin.getNotificationAppLaunchDetails();
+        if (launchDetails?.didNotificationLaunchApp == true) {
+          final launchCode = launchDetails?.notificationResponse?.payload;
+          if (launchCode != null && launchCode.isNotEmpty) {
+            onNotificationTap?.call(launchCode);
+          }
+        }
         final androidImpl = _androidPlugin
             .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
         if (androidImpl != null) {
@@ -215,7 +222,7 @@ class NativeNotifier {
           ),
         );
         await _androidPlugin.show(
-          ev.id.remainder(100000),
+          20000 + (ev.id.abs() % 80000),
           title,
           body,
           details,

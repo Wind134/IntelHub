@@ -7,6 +7,9 @@
   --bg-surface: #ffffff;
   --bg-subtle: #ebf0f7;
   --border-color: #e1e8f2;
+  --bg-page: var(--bg-canvas);
+  --bg-card: var(--bg-surface);
+  --border-subtle: var(--border-color);
   --text-primary: #0f172a;
   --text-secondary: #526077;
   --accent: #0066ff;
@@ -17,6 +20,9 @@
   --bg-surface: #111827;
   --bg-subtle: #1a2335;
   --border-color: #232f46;
+  --bg-page: var(--bg-canvas);
+  --bg-card: var(--bg-surface);
+  --border-subtle: var(--border-color);
   --text-primary: #f1f5f9;
   --text-secondary: #94a3b8;
   --accent: #3b82f6;

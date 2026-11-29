@@ -13,6 +13,7 @@ import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -30,11 +31,7 @@ class MainActivity : FlutterActivity() {
         applyHighRefreshRate(true)
     }
 
-    private fun getOrCreateKeystoreKey(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
-        if (existing != null) return existing.secretKey
-
+    private fun generateKeystoreKey(): SecretKey {
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         val spec = KeyGenParameterSpec.Builder(
             keyAlias,
@@ -48,9 +45,34 @@ class MainActivity : FlutterActivity() {
         return gen.generateKey()
     }
 
+    private fun resetKeystoreKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        if (ks.containsAlias(keyAlias)) {
+            ks.deleteEntry(keyAlias)
+        }
+        return generateKeystoreKey()
+    }
+
+    private fun getOrCreateKeystoreKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return try {
+            val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
+            existing?.secretKey ?: generateKeystoreKey()
+        } catch (_: GeneralSecurityException) {
+            if (ks.containsAlias(keyAlias)) {
+                ks.deleteEntry(keyAlias)
+            }
+            generateKeystoreKey()
+        }
+    }
+
     private fun keystoreEncrypt(plain: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey())
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey())
+        } catch (_: GeneralSecurityException) {
+            cipher.init(Cipher.ENCRYPT_MODE, resetKeystoreKey())
+        }
         val iv = cipher.iv
         val enc = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
         return Base64.encodeToString(iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(enc, Base64.NO_WRAP)
@@ -134,60 +156,64 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "setHighRefreshRate" -> {
-                        val enabled = call.argument<Boolean>("enabled") ?: true
-                        val hz = applyHighRefreshRate(enabled)
-                        result.success(hz)
-                    }
-                    "startKeepAlive" -> {
-                        val text = call.argument<String>("text") ?: "正在实时监测突发情报"
-                        val intent = Intent(this, IntelKeepAliveService::class.java).apply {
-                            action = IntelKeepAliveService.ACTION_START
-                            putExtra(IntelKeepAliveService.EXTRA_TEXT, text)
+                try {
+                    when (call.method) {
+                        "setHighRefreshRate" -> {
+                            val enabled = call.argument<Boolean>("enabled") ?: true
+                            val hz = applyHighRefreshRate(enabled)
+                            result.success(hz)
                         }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            ContextCompat.startForegroundService(this, intent)
-                        } else {
-                            startService(intent)
-                        }
-                        result.success(true)
-                    }
-                    "stopKeepAlive" -> {
-                        val intent = Intent(this, IntelKeepAliveService::class.java)
-                        stopService(intent)
-                        result.success(true)
-                    }
-                    "openNotificationSettings" -> {
-                        val intent = Intent().apply {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                action = Settings.ACTION_APP_NOTIFICATION_SETTINGS
-                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-                            } else {
-                                action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
-                                data = Uri.fromParts("package", packageName, null)
+                        "startKeepAlive" -> {
+                            val text = call.argument<String>("text") ?: "正在实时监测突发情报"
+                            val intent = Intent(this, IntelKeepAliveService::class.java).apply {
+                                action = IntelKeepAliveService.ACTION_START
+                                putExtra(IntelKeepAliveService.EXTRA_TEXT, text)
                             }
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                ContextCompat.startForegroundService(this, intent)
+                            } else {
+                                startService(intent)
+                            }
+                            result.success(true)
                         }
-                        startActivity(intent)
-                        result.success(true)
-                    }
-                    "openBatterySettings" -> {
-                        try {
-                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                                data = Uri.parse("package:$packageName")
+                        "stopKeepAlive" -> {
+                            val intent = Intent(this, IntelKeepAliveService::class.java)
+                            stopService(intent)
+                            result.success(true)
+                        }
+                        "openNotificationSettings" -> {
+                            val intent = Intent().apply {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    action = Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                                    putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                } else {
+                                    action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                                    data = Uri.fromParts("package", packageName, null)
+                                }
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(intent)
-                        } catch (_: Exception) {
-                            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(fallback)
+                            result.success(true)
                         }
-                        result.success(true)
+                        "openBatterySettings" -> {
+                            try {
+                                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                    data = Uri.parse("package:$packageName")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                            } catch (_: Exception) {
+                                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(fallback)
+                            }
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
                     }
-                    else -> result.notImplemented()
+                } catch (e: Exception) {
+                    result.error("NATIVE_ERROR", e.message, null)
                 }
             }
     }

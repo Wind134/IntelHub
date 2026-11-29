@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,7 +19,31 @@ import (
 	"intel-hub/internal/model"
 )
 
-var shanghaiLoc = time.FixedZone("Asia/Shanghai", 8*3600)
+var (
+	shanghaiLoc = time.FixedZone("Asia/Shanghai", 8*3600)
+	memDBSeq    atomic.Uint64
+)
+
+const sqliteConnPragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)"
+
+func buildSQLiteDSN(dbPath string, memID uint64, writePool bool) string {
+	params := sqliteConnPragmas
+	if writePool {
+		params += "&_txlock=immediate"
+	}
+	if dbPath == ":memory:" {
+		return fmt.Sprintf("file:intel_hub_mem_%d?mode=memory&cache=shared&%s", memID, params)
+	}
+	if strings.HasPrefix(dbPath, "file:") {
+		sep := "?"
+		if strings.Contains(dbPath, "?") {
+			sep = "&"
+		}
+		return dbPath + sep + params
+	}
+	slash := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(dbPath))
+	return "file:" + slash + "?" + params
+}
 
 // Store manages WAL-mode SQLite persistence with separated write/read pools.
 type Store struct {
@@ -30,25 +55,25 @@ type Store struct {
 
 // Open initializes the SQLite database in WAL mode and runs schema migrations.
 func Open(dbPath string) (*Store, error) {
-	if dbPath != ":memory:" {
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 			return nil, fmt.Errorf("create db dir: %w", err)
 		}
 	}
 
-	dsn := dbPath
+	var memID uint64
 	if dbPath == ":memory:" {
-		dsn = "file:intel_hub_mem?mode=memory&cache=shared"
+		memID = memDBSeq.Add(1)
 	}
 
-	writeDB, err := sql.Open("sqlite", dsn)
+	writeDB, err := sql.Open("sqlite", buildSQLiteDSN(dbPath, memID, true))
 	if err != nil {
 		return nil, fmt.Errorf("open write sqlite: %w", err)
 	}
 	writeDB.SetMaxOpenConns(1)
 	writeDB.SetMaxIdleConns(1)
 
-	readDB, err := sql.Open("sqlite", dsn)
+	readDB, err := sql.Open("sqlite", buildSQLiteDSN(dbPath, memID, false))
 	if err != nil {
 		_ = writeDB.Close()
 		return nil, fmt.Errorf("open read sqlite: %w", err)
@@ -313,15 +338,23 @@ func (s *Store) CheckAndRecordFingerprint(ctx context.Context, sourceUID, urlHas
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	var exists int
-	if err := s.writeDB.QueryRowContext(ctx, `SELECT 1 FROM dedup_fingerprints WHERE source_uid = ? LIMIT 1`, sourceUID).Scan(&exists); err == nil {
+	now := time.Now().Unix()
+	var seenAt int64
+	if err := s.writeDB.QueryRowContext(ctx, `SELECT first_seen_at FROM dedup_fingerprints WHERE source_uid = ? LIMIT 1`, sourceUID).Scan(&seenAt); err == nil {
+		if now-seenAt > 86400 {
+			_, _ = s.writeDB.ExecContext(ctx, `UPDATE dedup_fingerprints SET first_seen_at = ? WHERE source_uid = ?`, now, sourceUID)
+		}
 		return true, "source_uid", nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return false, "", err
 	}
 
 	if urlHash != "" {
-		if err := s.writeDB.QueryRowContext(ctx, `SELECT 1 FROM dedup_fingerprints WHERE url_hash = ? LIMIT 1`, urlHash).Scan(&exists); err == nil {
+		var id int64
+		if err := s.writeDB.QueryRowContext(ctx, `SELECT id, first_seen_at FROM dedup_fingerprints WHERE url_hash = ? LIMIT 1`, urlHash).Scan(&id, &seenAt); err == nil {
+			if now-seenAt > 86400 {
+				_, _ = s.writeDB.ExecContext(ctx, `UPDATE dedup_fingerprints SET first_seen_at = ? WHERE id = ?`, now, id)
+			}
 			return true, "url_hash", nil
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return false, "", err
@@ -355,10 +388,7 @@ func (s *Store) CheckAndRecordFingerprint(ctx context.Context, sourceUID, urlHas
 		}
 	}
 
-	now := time.Now().Unix()
-	if len(titlePreview) > 120 {
-		titlePreview = titlePreview[:120]
-	}
+	titlePreview = limitRunes(titlePreview, 120)
 	_, err := s.writeDB.ExecContext(ctx, `
 		INSERT OR IGNORE INTO dedup_fingerprints
 		(source_uid, url_hash, simhash, band0, band1, band2, band3, title_preview, first_seen_at)
@@ -376,7 +406,7 @@ func (s *Store) RecordFingerprintOnly(ctx context.Context, sourceUID, urlHash st
 		INSERT OR IGNORE INTO dedup_fingerprints
 		(source_uid, url_hash, simhash, band0, band1, band2, band3, title_preview, first_seen_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sourceUID, urlHash, int64(simhash), b0, b1, b2, b3, titlePreview, time.Now().Unix())
+	`, sourceUID, urlHash, int64(simhash), b0, b1, b2, b3, limitRunes(titlePreview, 120), time.Now().Unix())
 	return err
 }
 
@@ -476,7 +506,7 @@ func (s *Store) InsertEvent(ctx context.Context, ev *model.IntelEvent) (*model.I
 		}
 	}
 
-	if ev.Score >= 5 && ev.Score <= 7 {
+	if ev.Score >= 5 && ev.Score <= 7 && ev.PushStatus != "archived" {
 		bullet := ev.ZhTitle
 		if ev.ImpactAnalysis != "" {
 			bullet = ev.ZhTitle + " — " + ev.ImpactAnalysis
@@ -493,6 +523,16 @@ func (s *Store) InsertEvent(ctx context.Context, ev *model.IntelEvent) (*model.I
 		return nil, err
 	}
 	return ev, nil
+}
+
+// UpdateEventPushStatus updates push_status on a persisted event (e.g. cooled_down).
+func (s *Store) UpdateEventPushStatus(ctx context.Context, eventID int64, pushStatus string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, `
+		UPDATE intel_events SET push_status = ?, updated_at = ? WHERE id = ?
+	`, pushStatus, time.Now().Unix(), eventID)
+	return err
 }
 
 // UpdateEventVerification updates the multi-source fact-check status on an event.
@@ -967,9 +1007,7 @@ func (s *Store) UpsertSourceError(ctx context.Context, name, sourceType, errMsg 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	now := time.Now().Unix()
-	if len(errMsg) > 300 {
-		errMsg = errMsg[:300]
-	}
+	errMsg = limitRunes(errMsg, 300)
 	_, err := s.writeDB.ExecContext(ctx, `
 		INSERT INTO source_states (source_name, source_type, last_error_at, last_error_msg, consecutive_fails)
 		VALUES (?, ?, ?, ?, 1)
@@ -1267,17 +1305,35 @@ func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	return err
 }
 
-// BackupToFile creates a consistent hot snapshot using SQLite VACUUM INTO.
+// BackupToFile creates a consistent hot snapshot using SQLite VACUUM INTO via a .tmp file and atomic rename.
 func (s *Store) BackupToFile(ctx context.Context, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
-	_ = os.Remove(destPath)
+	tmpPath := destPath + ".tmp"
+	_ = os.Remove(tmpPath)
+
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	escaped := strings.ReplaceAll(destPath, "'", "''")
+	escaped := strings.ReplaceAll(tmpPath, "'", "''")
 	_, err := s.writeDB.ExecContext(ctx, fmt.Sprintf("VACUUM INTO '%s'", escaped))
-	return err
+	s.writeMu.Unlock()
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func limitRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
 }
 
 type rowScanner interface {

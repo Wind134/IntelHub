@@ -21,18 +21,22 @@ class SecureVault {
       await prefs.remove('vault_$key');
       return;
     }
-    try {
-      if (Platform.isWindows || Platform.isAndroid) {
+    if (Platform.isWindows || Platform.isAndroid) {
+      try {
         final encrypted = await _channel.invokeMethod<String>('encrypt', {'plain': value});
         if (encrypted != null && encrypted.isNotEmpty) {
           await prefs.setString('vault_$key', '$_prefix$encrypted');
-          return;
+        } else {
+          debugPrint('[SecureVault] native encrypt returned empty ($key)');
         }
+        return;
+      } on MissingPluginException {
+        // Widget test environment without native channel
+      } catch (e) {
+        debugPrint('[SecureVault] native encrypt failed ($key): $e');
+        return;
       }
-    } catch (e) {
-      debugPrint('[SecureVault] native encrypt fallback ($key): $e');
     }
-    // Safe fallback for widget tests / non-native environments
     await prefs.setString('vault_$key', value);
   }
 

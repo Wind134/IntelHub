@@ -351,12 +351,8 @@ func (r *Repo) UpsertWatchItem(ctx context.Context, w WatchItem) error {
 	} else if w.Market == "hk_stock" {
 		w.Code = padHKCode(w.Code)
 		w.Exchange = "HK"
-	} else if w.Market == "cn_etf" && w.Exchange == "" {
-		if strings.HasPrefix(w.Code, "5") {
-			w.Exchange = "SH"
-		} else {
-			w.Exchange = "SZ"
-		}
+	} else if w.Market == "cn_etf" {
+		w.Exchange = inferCNETFExchange(w.Code)
 	}
 	if w.Name == "" {
 		w.Name = w.Code
@@ -755,6 +751,7 @@ func (r *Repo) ListLatestUSFilings(ctx context.Context) ([]US13FFiling, error) {
 		FROM cap_us_13f_filings f
 		JOIN (SELECT cik, MAX(report_date) AS max_dt FROM cap_us_13f_filings GROUP BY cik) m
 		  ON f.cik = m.cik AND f.report_date = m.max_dt
+		JOIN cap_watchlist w ON w.market = 'us_inst' AND w.code = f.cik AND w.enabled = 1
 		ORDER BY f.total_value_usd DESC
 	`)
 	if err != nil {
@@ -836,8 +833,8 @@ func (r *Repo) ListUSConsensusStocks(ctx context.Context, limit int) ([]USStockC
 		WITH latest_f AS (
 			SELECT cik, MAX(report_date) AS max_dt FROM cap_us_13f_filings GROUP BY cik
 		)
-		SELECT COALESCE(NULLIF(h.ticker,''), h.cusip) AS sym,
-		       MAX(h.cusip),
+		SELECT COALESCE(NULLIF(MAX(h.ticker),''), h.cusip) AS sym,
+		       h.cusip,
 		       MAX(h.issuer_name),
 		       MAX(h.report_date),
 		       COUNT(DISTINCT CASE WHEN h.shares > 0 THEN h.cik END) AS holder_cnt,
@@ -849,8 +846,9 @@ func (r *Repo) ListUSConsensusStocks(ctx context.Context, limit int) ([]USStockC
 		       SUM(h.share_delta) AS net_delta
 		FROM cap_us_13f_holdings h
 		JOIN latest_f lf ON h.cik = lf.cik AND h.report_date = lf.max_dt
-		WHERE h.asset_class = 'EQUITY'
-		GROUP BY sym
+		JOIN cap_watchlist w ON w.market = 'us_inst' AND w.code = h.cik AND w.enabled = 1
+		WHERE h.asset_class = 'EQUITY' AND h.cusip != ''
+		GROUP BY h.cusip
 		ORDER BY ABS(agg_flow) DESC, tot_val DESC
 		LIMIT ?
 	`, limit)
@@ -1107,6 +1105,23 @@ func (r *Repo) GetHKStockDetail(ctx context.Context, code string) ([]HKSouthboun
 	return sb, snaps, brokers, nil
 }
 
+func (r *Repo) GetPrevHKCCASSSnapshot(ctx context.Context, code, beforeDate string) (*HKCCASSSnapshot, error) {
+	code = padHKCode(code)
+	row := r.st.ReadDB().QueryRowContext(ctx, `
+		SELECT code, settlement_date, trade_date, total_ccass_shares, southbound_shares, foreign_shares,
+		       cn_inst_shares, internet_shares, southbound_flow_yi, foreign_clean_flow_yi, foreign_raw_flow_yi,
+		       cn_inst_flow_yi, internet_flow_yi, anomaly_flag, anomaly_note, source_url, updated_at
+		FROM cap_hk_ccass_snapshots WHERE code = ? AND settlement_date < ? ORDER BY settlement_date DESC LIMIT 1
+	`, code, beforeDate)
+	var s HKCCASSSnapshot
+	if err := row.Scan(&s.Code, &s.SettlementDate, &s.TradeDate, &s.TotalCCASSShares, &s.SouthboundShares, &s.ForeignShares,
+		&s.CNInstShares, &s.InternetShares, &s.SouthboundFlowYi, &s.ForeignCleanFlowYi, &s.ForeignRawFlowYi,
+		&s.CNInstFlowYi, &s.InternetFlowYi, &s.AnomalyFlag, &s.AnomalyNote, &s.SourceURL, &s.UpdatedAt); err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
 func (r *Repo) GetPrevHKSouthboundShares(ctx context.Context, code, beforeDate string) (float64, error) {
 	var sh float64
 	err := r.st.ReadDB().QueryRowContext(ctx, `
@@ -1150,6 +1165,25 @@ func (r *Repo) GetPrevHKBrokers(ctx context.Context, code, beforeDate string) (m
 		}
 	}
 	return m, prevTotal, nil
+}
+
+func inferCNETFExchange(code string) string {
+	code = strings.TrimSpace(code)
+	switch {
+	case strings.HasPrefix(code, "15"), strings.HasPrefix(code, "16"):
+		return "SZ"
+	case strings.HasPrefix(code, "5"):
+		return "SH"
+	case len(code) == 6 && (strings.HasPrefix(code, "0") || strings.HasPrefix(code, "1") || strings.HasPrefix(code, "3")):
+		return "SZ"
+	case len(code) == 6 && (strings.HasPrefix(code, "6") || strings.HasPrefix(code, "9")):
+		return "SH"
+	default:
+		if strings.HasPrefix(code, "5") {
+			return "SH"
+		}
+		return "SZ"
+	}
 }
 
 func padCIK(s string) string {

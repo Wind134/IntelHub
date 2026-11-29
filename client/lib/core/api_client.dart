@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'models.dart';
@@ -14,12 +15,41 @@ class IntelApiClient {
 
   IntelApiClient({required this.baseUrl, required this.apiToken});
 
+  void close() => _http.close();
+
   String get _cleanBase => baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
 
   Map<String, String> get _headers => {
         'Content-Type': 'application/json',
         if (apiToken.trim().isNotEmpty) 'Authorization': 'Bearer ${apiToken.trim()}',
       };
+
+  String _extractErrorMessage(http.Response resp) {
+    final raw = resp.body.trim();
+    if (raw.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic> && decoded['error'] != null) {
+          final err = decoded['error'].toString().trim();
+          if (err.isNotEmpty) return err;
+        }
+      } catch (_) {}
+      if (raw.startsWith('<') || raw.toLowerCase().contains('<html')) {
+        return '网关或服务端暂时不可用 (HTTP ${resp.statusCode})';
+      }
+      final clean = raw.replaceAll(RegExp(r'\s+'), ' ');
+      return 'HTTP ${resp.statusCode}: ${clean.length > 120 ? "${clean.substring(0, 120)}…" : clean}';
+    }
+    return 'HTTP ${resp.statusCode}';
+  }
+
+  Map<String, dynamic> _decodeJsonObject(http.Response resp) {
+    try {
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    throw HttpException(_extractErrorMessage(resp));
+  }
 
   Future<bool> checkHealth() async {
     if (_cleanBase.isEmpty) return false;
@@ -33,9 +63,9 @@ class IntelApiClient {
         .get(Uri.parse('$clean/api/v1/auth/status'))
         .timeout(const Duration(seconds: 8));
     if (resp.statusCode != 200) {
-      throw HttpException('连接服务器失败（HTTP ${resp.statusCode}）');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    return jsonDecode(resp.body) as Map<String, dynamic>;
+    return _decodeJsonObject(resp);
   }
 
   Future<Map<String, dynamic>> registerAccount({
@@ -61,11 +91,10 @@ class IntelApiClient {
           }),
         )
         .timeout(const Duration(seconds: 15));
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
     if (resp.statusCode != 200) {
-      throw HttpException(data['error']?.toString() ?? 'HTTP ${resp.statusCode}');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    return data;
+    return _decodeJsonObject(resp);
   }
 
   Future<Map<String, dynamic>> loginAccount({
@@ -88,11 +117,10 @@ class IntelApiClient {
           }),
         )
         .timeout(const Duration(seconds: 15));
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
     if (resp.statusCode != 200) {
-      throw HttpException(data['error']?.toString() ?? 'HTTP ${resp.statusCode}');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    return data;
+    return _decodeJsonObject(resp);
   }
 
   Future<void> logoutAccount() async {
@@ -112,9 +140,9 @@ class IntelApiClient {
       throw const HttpException('401');
     }
     if (resp.statusCode != 200) {
-      throw HttpException('HTTP ${resp.statusCode}');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    return jsonDecode(resp.body) as Map<String, dynamic>;
+    return _decodeJsonObject(resp);
   }
 
   Future<void> updateEncryptedPreferences(Map<String, dynamic> prefs) async {
@@ -127,8 +155,7 @@ class IntelApiClient {
         )
         .timeout(const Duration(seconds: 10));
     if (resp.statusCode != 200) {
-      final data = jsonDecode(resp.body) as Map<String, dynamic>;
-      throw HttpException(data['error']?.toString() ?? 'HTTP ${resp.statusCode}');
+      throw HttpException(_extractErrorMessage(resp));
     }
   }
 
@@ -146,9 +173,8 @@ class IntelApiClient {
           }),
         )
         .timeout(const Duration(seconds: 12));
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
     if (resp.statusCode != 200) {
-      throw HttpException(data['error']?.toString() ?? 'HTTP ${resp.statusCode}');
+      throw HttpException(_extractErrorMessage(resp));
     }
   }
 
@@ -185,9 +211,9 @@ class IntelApiClient {
     final uri = Uri.parse('$_cleanBase$path').replace(queryParameters: params);
     final resp = await _http.get(uri, headers: _headers).timeout(const Duration(seconds: 12));
     if (resp.statusCode != 200) {
-      throw HttpException('HTTP ${resp.statusCode}: ${resp.body}');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final data = _decodeJsonObject(resp);
     final list = (data['items'] as List?) ?? const [];
     return list.map((e) => IntelEvent.fromJson(e as Map<String, dynamic>)).toList();
   }
@@ -198,9 +224,9 @@ class IntelApiClient {
         .get(Uri.parse('$_cleanBase/api/v1/events/$code'), headers: _headers)
         .timeout(const Duration(seconds: 12));
     if (resp.statusCode != 200) {
-      throw HttpException('HTTP ${resp.statusCode}');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final data = _decodeJsonObject(resp);
     return (
       event: IntelEvent.fromJson(data['event'] as Map<String, dynamic>),
       threads: ((data['threads'] as List?) ?? const [])
@@ -219,8 +245,8 @@ class IntelApiClient {
     final uri = Uri.parse('$_cleanBase/api/v1/entities/${Uri.encodeComponent(entity)}/timeline')
         .replace(queryParameters: params);
     final resp = await _http.get(uri, headers: _headers).timeout(const Duration(seconds: 12));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}');
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    final data = _decodeJsonObject(resp);
     return ((data['items'] as List?) ?? const [])
         .map((e) => IntelEvent.fromJson(e as Map<String, dynamic>))
         .toList();
@@ -232,8 +258,8 @@ class IntelApiClient {
     final resp = await _http
         .patch(Uri.parse('$_cleanBase/api/v1/events/$code/bookmark'), headers: _headers, body: jsonEncode(body))
         .timeout(const Duration(seconds: 10));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}');
-    return IntelEvent.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return IntelEvent.fromJson(_decodeJsonObject(resp));
   }
 
   Future<List<DailyDigest>> fetchDigests({String? month}) async {
@@ -241,8 +267,8 @@ class IntelApiClient {
     if (month != null && month.isNotEmpty) params['month'] = month;
     final uri = Uri.parse('$_cleanBase/api/v1/digests').replace(queryParameters: params);
     final resp = await _http.get(uri, headers: _headers).timeout(const Duration(seconds: 12));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}');
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    final data = _decodeJsonObject(resp);
     return ((data['items'] as List?) ?? const [])
         .map((e) => DailyDigest.fromJson(e as Map<String, dynamic>))
         .toList();
@@ -252,16 +278,16 @@ class IntelApiClient {
     final resp = await _http
         .post(Uri.parse('$_cleanBase/api/v1/digests/generate'), headers: _headers)
         .timeout(const Duration(seconds: 120));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}: ${resp.body}');
-    return DailyDigest.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return DailyDigest.fromJson(_decodeJsonObject(resp));
   }
 
   Future<NotificationPolicy> fetchNotificationPolicy() async {
     final resp = await _http
         .get(Uri.parse('$_cleanBase/api/v1/settings/notifications'), headers: _headers)
         .timeout(const Duration(seconds: 10));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}');
-    return NotificationPolicy.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return NotificationPolicy.fromJson(_decodeJsonObject(resp));
   }
 
   Future<NotificationPolicy> updateNotificationPolicy(NotificationPolicy policy) async {
@@ -272,8 +298,8 @@ class IntelApiClient {
           body: jsonEncode(policy.toJson()),
         )
         .timeout(const Duration(seconds: 10));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}: ${resp.body}');
-    return NotificationPolicy.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return NotificationPolicy.fromJson(_decodeJsonObject(resp));
   }
 
   Future<SystemOverview> fetchOverview({bool refreshQuota = false}) async {
@@ -281,16 +307,16 @@ class IntelApiClient {
       queryParameters: refreshQuota ? const {'refresh_quota': '1'} : null,
     );
     final resp = await _http.get(uri, headers: _headers).timeout(const Duration(seconds: 12));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}');
-    return SystemOverview.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return SystemOverview.fromJson(_decodeJsonObject(resp));
   }
 
   Future<ModelSettingsResponse> fetchModelSettings() async {
     final resp = await _http
         .get(Uri.parse('$_cleanBase/api/v1/settings/models'), headers: _headers)
         .timeout(const Duration(seconds: 10));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}');
-    return ModelSettingsResponse.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return ModelSettingsResponse.fromJson(_decodeJsonObject(resp));
   }
 
   Future<ModelSettingsResponse> updateModelSettings(ModelSelection sel) async {
@@ -301,8 +327,8 @@ class IntelApiClient {
           body: jsonEncode(sel.toJson()),
         )
         .timeout(const Duration(seconds: 10));
-    if (resp.statusCode != 200) throw HttpException('HTTP ${resp.statusCode}: ${resp.body}');
-    return ModelSettingsResponse.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return ModelSettingsResponse.fromJson(_decodeJsonObject(resp));
   }
 
   Future<bool> syncDevice({
@@ -330,9 +356,9 @@ class IntelApiClient {
         )
         .timeout(const Duration(seconds: 10));
     if (resp.statusCode != 200) {
-      throw HttpException('HTTP ${resp.statusCode}: ${resp.body}');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    final data = _decodeJsonObject(resp);
     return data['fcm_enabled'] == true;
   }
 
@@ -347,11 +373,10 @@ class IntelApiClient {
           }),
         )
         .timeout(const Duration(seconds: 15));
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
     if (resp.statusCode != 200) {
-      throw HttpException(data['error']?.toString() ?? 'HTTP ${resp.statusCode}');
+      throw HttpException(_extractErrorMessage(resp));
     }
-    return data;
+    return _decodeJsonObject(resp);
   }
 
   /// Streams SSE token deltas using a dedicated fresh HTTP client per request (eliminates
@@ -378,7 +403,7 @@ class IntelApiClient {
         final resp = await streamClient.send(req).timeout(const Duration(seconds: 30));
         if (resp.statusCode != 200) {
           final errBody = await resp.stream.bytesToString().timeout(const Duration(seconds: 5), onTimeout: () => '');
-          throw HttpException('SSE HTTP ${resp.statusCode}${errBody.isNotEmpty ? ": $errBody" : ""}');
+          throw HttpException(_extractErrorMessage(http.Response(errBody, resp.statusCode)));
         }
         await for (final line in resp.stream.transform(utf8.decoder).transform(const LineSplitter())) {
           if (!line.startsWith('data:')) continue;
@@ -425,6 +450,6 @@ class IntelApiClient {
       if (apiToken.trim().isNotEmpty) 'token': apiToken.trim(),
     };
     final uri = Uri.parse('$wsBase/api/v1/stream').replace(queryParameters: params);
-    return WebSocketChannel.connect(uri);
+    return IOWebSocketChannel.connect(uri, pingInterval: const Duration(seconds: 25));
   }
 }
