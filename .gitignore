@@ -4,6 +4,9 @@
 !*.env.example
 *service-account*.json
 google-services.json
+*.jks
+*.keystore
+client/android/key.properties
 configs/config.yaml
 
 # SQLite databases & backups
