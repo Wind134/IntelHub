@@ -192,6 +192,12 @@ export interface HKBrokerPosition {
   transfer_flag: string;
 }
 
+let unauthorizedHandler: (() => void) | undefined;
+
+export function setUnauthorizedHandler(handler?: () => void) {
+  unauthorizedHandler = handler;
+}
+
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(path, {
     credentials: 'include',
@@ -202,8 +208,11 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     ...init,
   });
   const data = await resp.json().catch(() => ({}));
+  if (resp.status === 401 && !path.includes('/api/auth/login') && !path.includes('/api/auth/status') && !path.includes('/api/auth/register')) {
+    unauthorizedHandler?.();
+  }
   if (!resp.ok) {
-    const err = new Error(data.error || `HTTP ${resp.status}`) as Error & { status?: number };
+    const err = new Error((data as { error?: string }).error || `HTTP ${resp.status}`) as Error & { status?: number };
     err.status = resp.status;
     throw err;
   }
@@ -212,10 +221,11 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
 // 统一三地货币与数量格式化（严格原生本币：RMB / USD / HKD）
 export function fmtRMBYi(yi: number, signed = false): string {
-  const sign = signed && yi > 0 ? '+' : '';
-  if (Math.abs(yi) >= 1) return `${sign}¥${yi.toFixed(2)}亿`;
-  const wan = yi * 10000;
-  return `${sign}¥${wan.toFixed(0)}万`;
+  if (!Number.isFinite(yi) || Math.abs(yi) < 5e-7) return '¥0万';
+  const sign = yi < 0 ? '-' : signed ? '+' : '';
+  const abs = Math.abs(yi);
+  if (abs >= 1) return `${sign}¥${abs.toFixed(2)}亿`;
+  return `${sign}¥${(abs * 10000).toFixed(0)}万`;
 }
 
 export function fmtUSD(usd: number, signed = false): string {
@@ -228,10 +238,11 @@ export function fmtUSD(usd: number, signed = false): string {
 }
 
 export function fmtHKDYi(yi: number, signed = false): string {
-  const sign = signed && yi > 0 ? '+' : '';
-  if (Math.abs(yi) >= 1) return `${sign}HK$${yi.toFixed(2)}亿`;
-  const wan = yi * 10000;
-  return `${sign}HK$${wan.toFixed(0)}万`;
+  if (!Number.isFinite(yi) || Math.abs(yi) < 5e-7) return 'HK$0万';
+  const sign = yi < 0 ? '-' : signed ? '+' : '';
+  const abs = Math.abs(yi);
+  if (abs >= 1) return `${sign}HK$${abs.toFixed(2)}亿`;
+  return `${sign}HK$${(abs * 10000).toFixed(0)}万`;
 }
 
 export function fmtSharesCN(shares: number): string {

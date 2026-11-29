@@ -100,14 +100,26 @@ func (c *CNCollector) maybeEmitEODSummaryAlert(ctx context.Context, todayBJ stri
 		return
 	}
 
+	var corePool, settled []CNETFSummary
+	for _, s := range summaries {
+		if !IsCoreBroadIndexETF(s.Category) {
+			continue
+		}
+		corePool = append(corePool, s)
+		if !s.IsIntraday && s.LatestDate == todayBJ {
+			settled = append(settled, s)
+		}
+	}
+	// 仅部分宽基完成清算时不提前出盘后汇总，避免把未结算标的当成 0 净流
+	if len(corePool) > 0 && len(settled)*100 < len(corePool)*80 {
+		return
+	}
+
 	var core []CNETFSummary
 	totalFlowYi := 0.0
 	maxAbsYi := 0.0
 	var confirmedNames []string
-	for _, s := range summaries {
-		if !IsCoreBroadIndexETF(s.Category) || s.IsIntraday || s.LatestDate != todayBJ {
-			continue
-		}
+	for _, s := range settled {
 		if math.Abs(s.Flow1DYi) < 0.0001 {
 			continue
 		}
@@ -145,28 +157,32 @@ func (c *CNCollector) maybeEmitEODSummaryAlert(ctx context.Context, todayBJ stri
 	sign := "+"
 	if totalFlowYi < 0 {
 		dirLabel = "净赎回"
+		sign = "-"
+	} else if totalFlowYi == 0 {
 		sign = ""
 	}
-	title := fmt.Sprintf("【A股核心宽基盘后简报】%s合计%s %s¥%.1f亿", todayBJ, dirLabel, sign, totalFlowYi)
+	title := fmt.Sprintf("【A股核心宽基盘后简报】%s合计%s %s¥%.1f亿", todayBJ, dirLabel, sign, math.Abs(totalFlowYi))
 
 	var lines []string
 	var briefParts []string
 	for _, s := range core[:topN] {
 		sSign := "+"
 		if s.Flow1DYi < 0 {
+			sSign = "-"
+		} else if s.Flow1DYi == 0 {
 			sSign = ""
 		}
-		lines = append(lines, fmt.Sprintf("- **%s（%s）**：%s¥%.2f亿（量比 %.2fx）", s.Name, s.Code, sSign, s.Flow1DYi, s.VolRatio20))
+		lines = append(lines, fmt.Sprintf("- **%s（%s）**：%s¥%.2f亿（量比 %.2fx）", s.Name, s.Code, sSign, math.Abs(s.Flow1DYi), s.VolRatio20))
 		if len(briefParts) < 3 {
-			briefParts = append(briefParts, fmt.Sprintf("%s %s¥%.1f亿", s.Name, sSign, s.Flow1DYi))
+			briefParts = append(briefParts, fmt.Sprintf("%s %s¥%.1f亿", s.Name, sSign, math.Abs(s.Flow1DYi)))
 		}
 	}
-	summary := fmt.Sprintf("国家队核心宽基池当日合计%s %s¥%.2f亿；主力前排：%s。", dirLabel, sign, totalFlowYi, strings.Join(briefParts, "、"))
+	summary := fmt.Sprintf("国家队核心宽基池当日合计%s %s¥%.2f亿；主力前排：%s。", dirLabel, sign, math.Abs(totalFlowYi), strings.Join(briefParts, "、"))
 	if len(confirmedNames) > 0 {
 		summary += " 盘后确认放量净申购：" + strings.Join(confirmedNames, "、") + "。"
 	}
 
-	rawMD := fmt.Sprintf("### %s 国家队核心宽基盘后份额定性（三源核验）\n- **核心宽基池日净申赎**：**%s¥%.2f 亿元**\n", todayBJ, sign, totalFlowYi)
+	rawMD := fmt.Sprintf("### %s 国家队核心宽基盘后份额定性（三源核验）\n- **核心宽基池日净申赎**：**%s¥%.2f 亿元**\n", todayBJ, sign, math.Abs(totalFlowYi))
 	if len(confirmedNames) > 0 {
 		rawMD += fmt.Sprintf("- **确认放量净申购**：%s\n", strings.Join(confirmedNames, "、"))
 	}

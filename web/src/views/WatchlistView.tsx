@@ -14,6 +14,13 @@ interface Props {
   onSynced: () => void;
 }
 
+function inferCNETFExchange(code: string): 'SH' | 'SZ' {
+  const c = code.trim();
+  if (c.startsWith('15') || c.startsWith('16')) return 'SZ';
+  if (c.startsWith('5')) return 'SH';
+  return 'SH';
+}
+
 const MARKET_LABELS: Record<string, string> = {
   cn_etf: 'A股 ETF（6位代码，如 510300）',
   us_inst: '美股 13F 机构（10位 CIK，如 0001067983）',
@@ -138,7 +145,7 @@ export const WatchlistView: React.FC<Props> = ({ onSynced }) => {
           code: code.trim(),
           name: name.trim(),
           category: category.trim() || '自定义',
-          exchange: market === 'cn_etf' ? exchange : market === 'hk_stock' ? 'HK' : 'US',
+          exchange: market === 'cn_etf' ? inferCNETFExchange(code) : market === 'hk_stock' ? 'HK' : 'US',
           enabled: true,
         }),
       });
@@ -331,7 +338,11 @@ export const WatchlistView: React.FC<Props> = ({ onSynced }) => {
         <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
           <input
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setCode(next);
+              if (market === 'cn_etf') setExchange(inferCNETFExchange(next));
+            }}
             placeholder={MARKET_LABELS[market]}
             className="sm:col-span-4 px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-slate-900/60 border border-[var(--border-subtle)] outline-none focus:border-blue-500"
             required

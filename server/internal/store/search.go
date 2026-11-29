@@ -142,38 +142,55 @@ func BuildFTSQuery(raw string) string {
 	if len(clauses) == 0 {
 		return ""
 	}
-	// Strip leading/trailing operators if user typed them accidentally.
-	for len(clauses) > 0 && (clauses[0] == "OR" || clauses[0] == "AND" || clauses[0] == "NOT") {
-		clauses = clauses[1:]
-	}
-	for len(clauses) > 0 && (clauses[len(clauses)-1] == "OR" || clauses[len(clauses)-1] == "AND" || clauses[len(clauses)-1] == "NOT") {
-		clauses = clauses[:len(clauses)-1]
-	}
-	if len(clauses) == 0 {
-		return ""
-	}
-	// Explicitly join adjacent non-operator terms with AND (required by FTS5 when parenthesized groups are adjacent).
 	var out []string
 	for _, c := range clauses {
-		isOp := c == "OR" || c == "AND" || c == "NOT"
-		if len(out) > 0 {
-			prev := out[len(out)-1]
-			prevIsOp := prev == "OR" || prev == "AND" || prev == "NOT"
-			if !isOp && !prevIsOp {
-				out = append(out, "AND")
+		isOp := isFTSOperator(c)
+		if len(out) == 0 {
+			if !isOp {
+				out = append(out, c)
 			}
+			continue
+		}
+		prevIsOp := isFTSOperator(out[len(out)-1])
+		if isOp {
+			if prevIsOp {
+				out[len(out)-1] = c
+			} else {
+				out = append(out, c)
+			}
+			continue
+		}
+		if !prevIsOp {
+			out = append(out, "AND")
 		}
 		out = append(out, c)
+	}
+	for len(out) > 0 && isFTSOperator(out[len(out)-1]) {
+		out = out[:len(out)-1]
+	}
+	if len(out) == 0 {
+		return ""
 	}
 	return strings.Join(out, " ")
 }
 
+func isFTSOperator(s string) bool {
+	return s == "OR" || s == "AND" || s == "NOT"
+}
+
 func sanitizeFTSTerm(s string) string {
 	var b strings.Builder
+	hasAlnum := false
 	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' || r == '.' {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			hasAlnum = true
+			b.WriteRune(r)
+		} else if r == '-' || r == '_' || r == '.' {
 			b.WriteRune(r)
 		}
+	}
+	if !hasAlnum {
+		return ""
 	}
 	return b.String()
 }

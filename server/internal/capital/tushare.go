@@ -76,6 +76,9 @@ func (t *TushareClient) Query(ctx context.Context, apiName string, params map[st
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("tushare %s http %d", apiName, resp.StatusCode)
+	}
 
 	var tr tushareResp
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&tr); err != nil {
@@ -171,8 +174,15 @@ func toFloat(v any) float64 {
 		return float64(x)
 	case int64:
 		return float64(x)
+	case json.Number:
+		f, _ := x.Float64()
+		return f
 	case string:
-		f, _ := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		s := strings.TrimSpace(x)
+		if s == "" || s == "-" {
+			return 0
+		}
+		f, _ := strconv.ParseFloat(s, 64)
 		return f
 	default:
 		return 0

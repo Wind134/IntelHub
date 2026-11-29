@@ -184,26 +184,29 @@ func (c *HKCollector) fetchHKQuotes(ctx context.Context, codes []string) map[str
 		var payload struct {
 			Data struct {
 				Diff []struct {
-					Code     string  `json:"f12"`
-					Close    float64 `json:"f2"`
-					Vol      float64 `json:"f5"`
-					Turnover float64 `json:"f6"`
+					Code     string `json:"f12"`
+					Close    any    `json:"f2"`
+					Vol      any    `json:"f5"`
+					Turnover any    `json:"f6"`
 				} `json:"diff"`
 			} `json:"data"`
 		}
 		if json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&payload) == nil {
 			for _, d := range payload.Data.Diff {
-				vwap := d.Close
-				if d.Vol > 0 && d.Turnover > 0 {
-					v := d.Turnover / d.Vol
-					if v > 0 && d.Close > 0 && math.Abs(v-d.Close)/d.Close < 0.25 {
+				closePx := toFloat(d.Close)
+				vol := toFloat(d.Vol)
+				turnover := toFloat(d.Turnover)
+				vwap := closePx
+				if vol > 0 && turnover > 0 {
+					v := turnover / vol
+					if v > 0 && closePx > 0 && math.Abs(v-closePx)/closePx < 0.25 {
 						vwap = v
 					}
 				}
 				out[padHKCode(d.Code)] = hkQuote{
-					Close:    d.Close,
-					Turnover: d.Turnover,
-					Volume:   d.Vol,
+					Close:    closePx,
+					Turnover: turnover,
+					Volume:   vol,
 					VWAP:     vwap,
 				}
 			}
@@ -255,7 +258,7 @@ func (c *HKCollector) SyncAll(ctx context.Context) error {
 			}
 			code := padHKCode(watches[i].Code)
 			c.report(30+((i+1)*68)/maxInt(1, len(watches)), 100, fmt.Sprintf("抓取 CCASS %s %s (%d/%d)", code, watches[i].Name, i+1, len(watches)))
-			if _, snaps, _, err := c.repo.GetHKStockDetail(ctx, code); err == nil && len(snaps) > 0 && snaps[0].SettlementDate == settleDate {
+			if _, snaps, _, err := c.repo.GetHKStockDetail(ctx, code); err == nil && len(snaps) > 0 && snaps[len(snaps)-1].SettlementDate == settleDate {
 				continue
 			}
 			if err := c.syncOneCCASS(ctx, watches[i], settleDate, quotes[code], baseFields); err != nil {
@@ -379,26 +382,38 @@ func (c *HKCollector) syncOneCCASS(ctx context.Context, w WatchItem, settleDate 
 		AnomalyNote:      anomNote,
 		SourceURL:        ccURL,
 	}
+	transferShares := 0.0
 	for i := range brokers {
 		if transferIDs[brokers[i].ParticipantID] {
 			brokers[i].TransferFlag = "CUSTODIAN_TRANSFER"
+			transferShares += math.Abs(brokers[i].ShareDelta)
 		}
 		switch brokers[i].Cohort {
 		case "southbound":
 			snap.SouthboundShares += brokers[i].Shares
-			snap.SouthboundFlowYi += brokers[i].FlowHKDYi
 		case "foreign_inst":
 			snap.ForeignShares += brokers[i].Shares
-			snap.ForeignRawFlowYi += brokers[i].FlowHKDYi
-			if brokers[i].TransferFlag == "" && anomFlag != "ADR_CONVERSION" {
-				snap.ForeignCleanFlowYi += brokers[i].FlowHKDYi
-			}
 		case "cn_inst":
 			snap.CNInstShares += brokers[i].Shares
-			snap.CNInstFlowYi += brokers[i].FlowHKDYi
 		case "internet_retail":
 			snap.InternetShares += brokers[i].Shares
-			snap.InternetFlowYi += brokers[i].FlowHKDYi
+		}
+	}
+	// 四类资金净流按全市场该类总持仓股数日环比计算，再扣除异常转仓量（避免只加总 Top25 席位漏掉清仓退出席位）
+	if prev, err := c.repo.GetPrevHKCCASSSnapshot(ctx, padHKCode(w.Code), settleDate); err == nil && prev != nil {
+		unit := px / 1e8
+		snap.SouthboundFlowYi = (snap.SouthboundShares - prev.SouthboundShares) * unit
+		snap.ForeignRawFlowYi = (snap.ForeignShares - prev.ForeignShares) * unit
+		snap.CNInstFlowYi = (snap.CNInstShares - prev.CNInstShares) * unit
+		snap.InternetFlowYi = (snap.InternetShares - prev.InternetShares) * unit
+		transferYi := transferShares * unit
+		snap.ForeignCleanFlowYi = snap.ForeignRawFlowYi
+		if anomFlag != "ADR_CONVERSION" && transferYi > 0 {
+			if snap.ForeignCleanFlowYi > 0 {
+				snap.ForeignCleanFlowYi = math.Max(0, snap.ForeignCleanFlowYi-transferYi)
+			} else if snap.ForeignCleanFlowYi < 0 {
+				snap.ForeignCleanFlowYi = math.Min(0, snap.ForeignCleanFlowYi+transferYi)
+			}
 		}
 	}
 

@@ -11,6 +11,7 @@ class WindowsTrayController with TrayListener {
   static final WindowsTrayController instance = WindowsTrayController._();
 
   bool _initialized = false;
+  bool isQuitting = false;
   VoidCallback? onTestNotification;
   VoidCallback? onForceQuit;
 
@@ -18,9 +19,10 @@ class WindowsTrayController with TrayListener {
     VoidCallback? onTest,
     VoidCallback? onQuit,
   }) async {
-    if (!Platform.isWindows || _initialized) return;
+    if (!Platform.isWindows) return;
     onTestNotification = onTest;
     onForceQuit = onQuit;
+    if (_initialized) return;
     try {
       await windowManager.setPreventClose(true);
       trayManager.addListener(this);
@@ -68,6 +70,7 @@ class WindowsTrayController with TrayListener {
 
   Future<void> forceQuit() async {
     if (!Platform.isWindows) return;
+    isQuitting = true;
     await windowManager.setPreventClose(false);
     await trayManager.destroy();
     await windowManager.close();

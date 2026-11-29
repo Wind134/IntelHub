@@ -87,24 +87,47 @@ class AppUpdater {
     String? downloadUrl;
     int assetSize = 0;
 
-    for (final a in assets) {
-      if (a is! Map<String, dynamic>) continue;
-      final name = (a['name'] as String?) ?? '';
-      final lower = name.toLowerCase();
-      final matched = Platform.isWindows
-          ? (lower.endsWith('.exe') && lower.contains('setup')) || lower.endsWith('.exe')
-          : Platform.isAndroid
-              ? lower.endsWith('.apk')
-              : false;
-      if (matched) {
-        assetName = name;
-        // Private repos require downloading via API asset URL with Accept: application/octet-stream
-        downloadUrl = githubToken.trim().isNotEmpty
-            ? (a['url'] as String?) ?? (a['browser_download_url'] as String?)
-            : (a['browser_download_url'] as String?);
-        assetSize = (a['size'] as num?)?.toInt() ?? 0;
-        break;
+    Map<String, dynamic>? matchedAsset;
+    if (Platform.isWindows) {
+      for (final a in assets) {
+        if (a is! Map<String, dynamic>) continue;
+        final lower = ((a['name'] as String?) ?? '').toLowerCase();
+        if (lower.endsWith('.exe') && lower.contains('setup')) {
+          matchedAsset = a;
+          break;
+        }
       }
+      if (matchedAsset == null) {
+        for (final a in assets) {
+          if (a is! Map<String, dynamic>) continue;
+          final lower = ((a['name'] as String?) ?? '').toLowerCase();
+          if (lower.endsWith('.exe')) {
+            matchedAsset = a;
+            break;
+          }
+        }
+      }
+    } else if (Platform.isAndroid) {
+      for (final a in assets) {
+        if (a is! Map<String, dynamic>) continue;
+        final lower = ((a['name'] as String?) ?? '').toLowerCase();
+        if (lower.endsWith('.apk')) {
+          matchedAsset = a;
+          break;
+        }
+      }
+    }
+
+    if (matchedAsset != null) {
+      assetName = (matchedAsset['name'] as String?) ?? '';
+      if (Platform.isAndroid) {
+        downloadUrl = (matchedAsset['browser_download_url'] as String?) ?? (matchedAsset['url'] as String?);
+      } else {
+        downloadUrl = githubToken.trim().isNotEmpty
+            ? (matchedAsset['url'] as String?) ?? (matchedAsset['browser_download_url'] as String?)
+            : (matchedAsset['browser_download_url'] as String?);
+      }
+      assetSize = (matchedAsset['size'] as num?)?.toInt() ?? 0;
     }
 
     return ReleaseInfo(
@@ -136,9 +159,13 @@ class AppUpdater {
       downloadsDir.createSync(recursive: true);
     }
     final fileName = release.assetName ?? 'informationHub-Setup-${release.tagName}-win64.exe';
-    final destFile = File('${downloadsDir.path}${Platform.pathSeparator}$fileName');
+    final destPath = '${downloadsDir.path}${Platform.pathSeparator}$fileName';
+    final destFile = File(destPath);
+    final partFile = File('$destPath.part');
 
     final client = http.Client();
+    IOSink? sink;
+    var completed = false;
     try {
       final req = http.Request('GET', Uri.parse(url));
       req.headers['User-Agent'] = 'informationHub-Client/$kAppVersion';
@@ -146,24 +173,41 @@ class AppUpdater {
         req.headers['Authorization'] = 'Bearer ${githubToken.trim()}';
         req.headers['Accept'] = 'application/octet-stream';
       }
-      final resp = await client.send(req);
+      final resp = await client.send(req).timeout(const Duration(seconds: 20));
       if (resp.statusCode >= 300) {
         throw HttpException('下载失败：HTTP ${resp.statusCode}');
       }
       final total = resp.contentLength ?? release.assetSizeBytes;
       var received = 0;
-      final sink = destFile.openWrite();
-      await for (final chunk in resp.stream) {
+      sink = partFile.openWrite();
+      await for (final chunk in resp.stream.timeout(const Duration(seconds: 30))) {
         sink.add(chunk);
         received += chunk.length;
         if (total > 0) {
           onProgress((received / total).clamp(0.0, 1.0));
         }
       }
+      await sink.flush();
       await sink.close();
+      sink = null;
+      if (destFile.existsSync()) {
+        destFile.deleteSync();
+      }
+      partFile.renameSync(destPath);
+      completed = true;
       onProgress(1.0);
-      return destFile.path;
+      return destPath;
     } finally {
+      if (sink != null) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      if (!completed && partFile.existsSync()) {
+        try {
+          partFile.deleteSync();
+        } catch (_) {}
+      }
       client.close();
     }
   }

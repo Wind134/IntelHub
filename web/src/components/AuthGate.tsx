@@ -15,13 +15,21 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
+  const [setupKeyNeeded, setSetupKeyNeeded] = useState(true);
+  const [hasUsers, setHasUsers] = useState(true);
 
   useEffect(() => {
-    apiFetch<{ has_users: boolean; requires_setup: boolean }>('/api/auth/status')
+    apiFetch<{ has_users: boolean; requires_setup: boolean; setup_key_needed: boolean }>('/api/auth/status')
       .then((st) => {
+        setHasUsers(!!st.has_users);
+        setSetupKeyNeeded(!!st.setup_key_needed);
         if (st.requires_setup) {
           setMode('register');
-          setHint('首次部署尚未建号，请使用服务器密钥（INTEL_API_TOKEN）创建管理员账号');
+          setHint(
+            st.setup_key_needed
+              ? '首次部署尚未建号，请使用服务器密钥（INTEL_API_TOKEN）创建管理员账号'
+              : '首次部署尚未建号，可直接创建管理员账号',
+          );
         } else {
           setHint('与 informationHub 共用加密账号体系，未登录请求一律拒绝');
         }
@@ -34,7 +42,7 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
     setError('');
     if (username.trim().length < 2) return setError('用户名至少需要 2 个字符');
     if (password.length < 8) return setError('密码长度不能少于 8 位');
-    if (mode === 'register' && !setupKey.trim()) return setError('注册新账号需要提供服务器邀请密钥');
+    if (mode === 'register' && setupKeyNeeded && !setupKey.trim()) return setError('注册新账号需要提供服务器邀请密钥');
 
     setLoading(true);
     try {
@@ -66,7 +74,7 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 p-1 rounded-xl bg-[var(--bg-subtle)] mb-5">
+        <div className={`grid ${hasUsers && !setupKeyNeeded ? 'grid-cols-1' : 'grid-cols-2'} p-1 rounded-xl bg-[var(--bg-subtle)] mb-5`}>
           <button
             type="button"
             onClick={() => {
@@ -81,6 +89,7 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
           >
             账号登录
           </button>
+          {(!hasUsers || setupKeyNeeded) && (
           <button
             type="button"
             onClick={() => {
@@ -95,6 +104,7 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
           >
             受控注册
           </button>
+          )}
         </div>
 
         <form onSubmit={submit} className="space-y-3.5">
@@ -135,7 +145,7 @@ export function AuthGate({ onSuccess }: AuthGateProps) {
             </div>
           </div>
 
-          {mode === 'register' && (
+          {mode === 'register' && setupKeyNeeded && (
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
                 服务器注册密钥（INTEL_API_TOKEN）

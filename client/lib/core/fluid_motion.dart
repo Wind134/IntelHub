@@ -72,7 +72,7 @@ class _FluidScrollAreaState extends State<FluidScrollArea> with SingleTickerProv
   }
 
   void _onTick(Duration elapsed) {
-    if (!mounted || !widget.controller.hasClients) {
+    if (!mounted || widget.controller.positions.length != 1) {
       _stopMomentum();
       return;
     }
@@ -103,7 +103,7 @@ class _FluidScrollAreaState extends State<FluidScrollArea> with SingleTickerProv
   void _handlePointerSignal(PointerSignalEvent event, bool fluidEnabled) {
     if (!fluidEnabled || !Platform.isWindows) return;
     if (event is! PointerScrollEvent || event.kind != PointerDeviceKind.mouse) return;
-    if (!widget.controller.hasClients) return;
+    if (widget.controller.positions.length != 1) return;
 
     final pos = widget.controller.position;
     final now = DateTime.now();

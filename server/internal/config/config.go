@@ -279,9 +279,10 @@ func expandPath(p string) string {
 	if p == "" {
 		return ""
 	}
-	if strings.HasPrefix(p, "~/") || p == "~" {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, strings.TrimPrefix(p, "~"))
+			sub := strings.ReplaceAll(p[1:], `\`, `/`)
+			return filepath.Join(home, sub)
 		}
 	}
 	return p
@@ -299,6 +300,9 @@ func loadDotEnv(path string) error {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		if strings.HasPrefix(line, "export ") || strings.HasPrefix(line, "export\t") {
+			line = strings.TrimSpace(line[len("export"):])
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {

@@ -49,24 +49,52 @@ func newLoginLimiter() *loginLimiter {
 func (l *loginLimiter) allow(ip string) (bool, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	now := time.Now()
+	l.sweepLocked(now)
 	b, ok := l.buckets[ip]
 	if !ok {
 		return true, 0
 	}
-	now := time.Now()
 	if now.Before(b.lockedUntil) {
 		return false, time.Until(b.lockedUntil)
 	}
+	l.sweepLocked(now)
 	if now.Sub(b.windowStart) > 15*time.Minute {
 		delete(l.buckets, ip)
 	}
 	return true, 0
 }
 
+func (l *loginLimiter) sweepLocked(now time.Time) {
+	if len(l.buckets) <= 1024 {
+		return
+	}
+	for ip, b := range l.buckets {
+		if now.After(b.lockedUntil) && (b.windowStart.IsZero() || now.Sub(b.windowStart) > 15*time.Minute) {
+			delete(l.buckets, ip)
+		}
+	}
+	for len(l.buckets) > 1024 {
+		var oldestIP string
+		var oldest time.Time
+		for ip, b := range l.buckets {
+			if oldestIP == "" || b.windowStart.Before(oldest) {
+				oldestIP = ip
+				oldest = b.windowStart
+			}
+		}
+		if oldestIP == "" {
+			break
+		}
+		delete(l.buckets, oldestIP)
+	}
+}
+
 func (l *loginLimiter) fail(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
+	l.sweepLocked(now)
 	b, ok := l.buckets[ip]
 	if !ok || now.Sub(b.windowStart) > 15*time.Minute {
 		b = &struct {
@@ -95,6 +123,18 @@ func NewWebServer(cfg *config.Config, st *store.Store, engine *Engine) *WebServe
 		engine:  engine,
 		limiter: newLoginLimiter(),
 	}
+}
+
+func withMaxBody(next http.Handler, n int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, n)
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *WebServer) Handler() http.Handler {
@@ -153,7 +193,7 @@ func (s *WebServer) Handler() http.Handler {
 			_, _ = w.Write(idx)
 		})
 	}
-	return mux
+	return withMaxBody(mux, 1<<20)
 }
 
 type sessCtxKey struct{}
@@ -237,10 +277,23 @@ func (s *WebServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expected := strings.TrimSpace(s.cfg.Server.APIToken)
-	if expected != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.SetupKey)), []byte(expected)) != 1 {
-		s.limiter.fail(ip)
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "注册邀请密钥（服务器 INTEL_API_TOKEN）校验失败"})
-		return
+	if expected != "" {
+		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.SetupKey)), []byte(expected)) != 1 {
+			s.limiter.fail(ip)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "注册邀请密钥（服务器 INTEL_API_TOKEN）校验失败"})
+			return
+		}
+	} else {
+		n, err := s.store.CountUsers(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法校验注册状态"})
+			return
+		}
+		if n > 0 {
+			s.limiter.fail(ip)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "未配置 INTEL_API_TOKEN，已有账号时禁止无密钥注册"})
+			return
+		}
 	}
 	user, err := s.store.CreateUser(r.Context(), req.Username, req.Username, req.Password)
 	if err != nil {
@@ -496,18 +549,32 @@ func setSessionCookie(w http.ResponseWriter, r *http.Request, tok string, expUni
 	})
 }
 
-func reqIP(r *http.Request) string {
-	if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
-		return cf
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		if first, _, ok := strings.Cut(xff, ","); ok {
-			return strings.TrimSpace(first)
-		}
-		return xff
-	}
+func remoteHost(r *http.Request) string {
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
 	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func isLoopbackRemote(r *http.Request) bool {
+	ip := net.ParseIP(remoteHost(r))
+	return ip != nil && ip.IsLoopback()
+}
+
+func reqIP(r *http.Request) string {
+	if isLoopbackRemote(r) {
+		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
+			return cf
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if first, _, ok := strings.Cut(xff, ","); ok {
+				return strings.TrimSpace(first)
+			}
+			return xff
+		}
+	}
+	if host := remoteHost(r); host != "" {
 		return host
 	}
 	return r.RemoteAddr

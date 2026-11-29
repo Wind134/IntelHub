@@ -143,11 +143,7 @@ func (c *USCollector) lookupTicker(issuer string) string {
 			return tk
 		}
 	}
-	if len(parts) >= 1 {
-		if tk, ok := m[parts[0]]; ok {
-			return tk
-		}
-	}
+	// 不使用单词汇总盲配，避免 "APPLE HOSPITALITY REIT" 被误映射为 AAPL
 	return ""
 }
 
@@ -178,6 +174,7 @@ type raw13FRow struct {
 	Value      float64
 	Shares     float64
 	AssetClass string // EQUITY | CALL | PUT
+	ShareType  string // SH / PRN（面值债券不计入股数）
 }
 
 // Parse13FInfoTableXML 命名空间无关解析 SEC 13F-HR XML，严格隔离 CALL/PUT 期权并聚合相同 CUSIP。
@@ -224,6 +221,8 @@ func Parse13FInfoTableXML(raw []byte) ([]raw13FRow, error) {
 				if f, err := strconv.ParseFloat(strings.ReplaceAll(val, ",", ""), 64); err == nil {
 					cur.Shares = f
 				}
+			case "sshprnamttype":
+				cur.ShareType = strings.ToUpper(val)
 			case "putcall":
 				up := strings.ToUpper(val)
 				if strings.Contains(up, "CALL") {
@@ -235,7 +234,7 @@ func Parse13FInfoTableXML(raw []byte) ([]raw13FRow, error) {
 		case xml.EndElement:
 			lname := strings.ToLower(t.Name.Local)
 			if lname == "infotable" && cur != nil {
-				if cur.CUSIP != "" && (cur.Shares > 0 || cur.Value > 0) {
+				if cur.ShareType != "PRN" && cur.CUSIP != "" && (cur.Shares > 0 || cur.Value > 0) {
 					rows = append(rows, *cur)
 				}
 				cur = nil
@@ -289,7 +288,7 @@ func normalize13FValueScale(rows []raw13FRow) {
 }
 
 // Classify13FAction 判定 13F 调仓动作五分类及估算季度资金流（含拆股因子校准）。
-func Classify13FAction(prevShares, curShares, splitFactor, quarterVWAP float64) (prevAdj, delta, changePct, estFlow float64, action string) {
+func Classify13FAction(prevShares, curShares, splitFactor, quarterVWAP float64, hasBaseline bool) (prevAdj, delta, changePct, estFlow float64, action string) {
 	if splitFactor <= 0 {
 		splitFactor = 1.0
 	}
@@ -297,6 +296,13 @@ func Classify13FAction(prevShares, curShares, splitFactor, quarterVWAP float64) 
 	delta = curShares - prevAdj
 	switch {
 	case prevAdj <= 0 && curShares > 0:
+		if !hasBaseline {
+			action = "HOLD"
+			delta = 0
+			changePct = 0
+			estFlow = 0
+			return
+		}
 		action = "NEW"
 		changePct = 100.0
 	case prevAdj > 0 && curShares <= 0:
@@ -316,7 +322,7 @@ func Classify13FAction(prevShares, curShares, splitFactor, quarterVWAP float64) 
 	return
 }
 
-// SyncAll 同步全部跟踪美股 13F 机构最近 2 个季度申报，计算真实增减持流向。
+// SyncAll 同步全部跟踪美股 13F 机构最近 3 个季度申报，计算真实增减持流向。
 func (c *USCollector) SyncAll(ctx context.Context) error {
 	watches, err := c.repo.ListWatchlist(ctx, "us_inst")
 	if err != nil {
@@ -381,11 +387,11 @@ func (c *USCollector) syncOneInstitution(ctx context.Context, w WatchItem) (stri
 		return "", err
 	}
 
-	// 取最近 2 个不同报告期的 13F-HR（用于精确计算当季 vs 上季变动）
+	// 取最近 3 个不同报告期的 13F-HR，使上一季也能与再上一季真实对比，避免 100% 被标成 NEW
 	var targets []secFilingMeta
 	seenRep := map[string]bool{}
 	rec := sub.Filings.Recent
-	for i := 0; i < len(rec.Form) && len(targets) < 2; i++ {
+	for i := 0; i < len(rec.Form) && len(targets) < 3; i++ {
 		if rec.Form[i] != "13F-HR" {
 			continue
 		}
@@ -414,10 +420,14 @@ func (c *USCollector) syncOneInstitution(ctx context.Context, w WatchItem) (stri
 	if len(targets) >= 2 {
 		prevRows, prevURL, _ = c.fetchAndParse13F(ctx, cikNum, targets[1].Accession)
 	}
+	var olderRows []raw13FRow
+	if len(targets) >= 3 {
+		olderRows, _, _ = c.fetchAndParse13F(ctx, cikNum, targets[2].Accession)
+	}
 
-	// 先保存上一期基线（若有）
+	// 先保存上一期，并用再上一期做真实对比；若无更早基线则标 HOLD 而非假 NEW
 	if len(prevRows) > 0 {
-		prevFiling, prevHoldings := c.buildHoldings(w, targets[1], prevURL, prevRows, nil)
+		prevFiling, prevHoldings := c.buildHoldings(w, targets[1], prevURL, prevRows, olderRows)
 		_ = c.repo.SaveUS13FFiling(ctx, prevFiling, prevHoldings)
 	}
 
@@ -542,7 +552,7 @@ func (c *USCollector) buildHoldings(w WatchItem, meta secFilingMeta, srcURL stri
 			qVWAP = prevPrice
 		}
 
-		prevAdj, delta, chgPct, estFlow, action := Classify13FAction(prev.Shares, cur.Shares, splitFactor, qVWAP)
+		prevAdj, delta, chgPct, estFlow, action := Classify13FAction(prev.Shares, cur.Shares, splitFactor, qVWAP, len(prevRows) > 0)
 		wt := 0.0
 		if ref.AssetClass == "EQUITY" && totalEquityVal > 0 {
 			wt = (cur.Value / totalEquityVal) * 100.0

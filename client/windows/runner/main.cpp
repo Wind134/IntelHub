@@ -20,9 +20,12 @@ void FocusExistingInstance() {
         ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"intel_hub_client");
   }
   if (existing) {
-    ::ShowWindow(existing, SW_SHOW);
-    ::ShowWindow(existing, SW_RESTORE);
-    ::PostMessageW(existing, WM_SYSCOMMAND, SC_RESTORE, 0);
+    if (::IsIconic(existing)) {
+      ::ShowWindow(existing, SW_RESTORE);
+      ::PostMessageW(existing, WM_SYSCOMMAND, SC_RESTORE, 0);
+    } else {
+      ::ShowWindow(existing, SW_SHOW);
+    }
     ::SetForegroundWindow(existing);
   }
 }

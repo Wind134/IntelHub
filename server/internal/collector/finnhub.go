@@ -73,12 +73,16 @@ func (f *FinnhubCollector) runWebSocketLoop(ctx context.Context) {
 		default:
 		}
 
-		err := f.connectAndStream(ctx)
+		connected, err := f.connectAndStream(ctx)
+		if connected {
+			backoff = 3 * time.Second
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		log.Printf("[collector:finnhub_ws] disconnected: %v (reconnecting in %v)", err, backoff)
-		_, _ = f.store.UpsertSourceError(ctx, "finnhub_ws", "finnhub_ws", fmt.Sprintf("%v", err))
+		msg := redactSecret(fmt.Sprintf("%v", err), f.cfg.APIKey)
+		log.Printf("[collector:finnhub_ws] disconnected: %s (reconnecting in %v)", msg, backoff)
+		_, _ = f.store.UpsertSourceError(ctx, "finnhub_ws", "finnhub_ws", msg)
 
 		select {
 		case <-ctx.Done():
@@ -91,13 +95,42 @@ func (f *FinnhubCollector) runWebSocketLoop(ctx context.Context) {
 	}
 }
 
-func (f *FinnhubCollector) connectAndStream(ctx context.Context) error {
+func redactSecret(msg, secret string) string {
+	if msg == "" || strings.TrimSpace(secret) == "" {
+		return msg
+	}
+	return strings.ReplaceAll(msg, secret, "***")
+}
+
+func (f *FinnhubCollector) connectAndStream(ctx context.Context) (bool, error) {
 	wsURL := "wss://ws.finnhub.io?token=" + f.cfg.APIKey
 	conn, _, err := websocket.Dial(ctx, wsURL, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "shutdown")
+	conn.SetReadLimit(1 << 20)
+
+	pingCtx, pingCancel := context.WithCancel(ctx)
+	defer pingCancel()
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pingCtx.Done():
+				return
+			case <-ticker.C:
+				pctx, cancel := context.WithTimeout(pingCtx, 5*time.Second)
+				err := conn.Ping(pctx)
+				cancel()
+				if err != nil {
+					_ = conn.Close(websocket.StatusPolicyViolation, "ping timeout")
+					return
+				}
+			}
+		}
+	}()
 
 	for _, sym := range f.cfg.Symbols {
 		sym = strings.ToUpper(strings.TrimSpace(sym))
@@ -106,7 +139,7 @@ func (f *FinnhubCollector) connectAndStream(ctx context.Context) error {
 		}
 		sub, _ := json.Marshal(map[string]string{"type": "subscribe", "symbol": sym})
 		if err := conn.Write(ctx, websocket.MessageText, sub); err != nil {
-			return err
+			return true, err
 		}
 	}
 	_ = f.store.UpsertSourceSuccess(ctx, "finnhub_ws", "finnhub_ws", "", "", "")
@@ -115,7 +148,7 @@ func (f *FinnhubCollector) connectAndStream(ctx context.Context) error {
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {
-			return err
+			return true, err
 		}
 		var msg struct {
 			Type string `json:"type"`
@@ -246,14 +279,15 @@ func (f *FinnhubCollector) pollNews(ctx context.Context) {
 	st, _ := f.store.GetSourceState(ctx, "finnhub_news")
 	isFirstRun := st == nil || st.LastSuccessAt == 0
 
-	endpoint := "https://finnhub.io/api/v1/news?category=general&token=" + f.cfg.APIKey
+	endpoint := "https://finnhub.io/api/v1/news?category=general"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return
 	}
+	req.Header.Set("X-Finnhub-Token", f.cfg.APIKey)
 	resp, err := f.httpClient.Do(req)
 	if err != nil {
-		_, _ = f.store.UpsertSourceError(ctx, "finnhub_news", "json", err.Error())
+		_, _ = f.store.UpsertSourceError(ctx, "finnhub_news", "json", redactSecret(err.Error(), f.cfg.APIKey))
 		return
 	}
 	defer resp.Body.Close()

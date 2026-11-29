@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   AlertTriangle,
@@ -84,6 +84,7 @@ export const HKMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
   const [detailSnaps, setDetailSnaps] = useState<HKCCASSSnapshot[]>([]);
   const [detailBrokers, setDetailBrokers] = useState<HKBrokerPosition[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
+  const detailReqRef = useRef(0);
   const [useCleanForeign, setUseCleanForeign] = useState(true);
 
   useEffect(() => {
@@ -115,6 +116,7 @@ export const HKMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
   }, [refreshTick]);
 
   const openStockDetail = (code: string, name: string) => {
+    const reqId = ++detailReqRef.current;
     setSelectedCode(code);
     setSelectedName(name);
     setDetailLoading(true);
@@ -124,16 +126,20 @@ export const HKMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
       top_brokers: HKBrokerPosition[];
     }>(`/api/capital/hk/stocks/${code}`)
       .then((res) => {
+        if (reqId !== detailReqRef.current) return;
         setDetailSB(res.southbound ?? []);
         setDetailSnaps(res.ccass_snapshots ?? []);
         setDetailBrokers(res.top_brokers ?? []);
       })
       .catch(() => {
+        if (reqId !== detailReqRef.current) return;
         setDetailSB([]);
         setDetailSnaps([]);
         setDetailBrokers([]);
       })
-      .finally(() => setDetailLoading(false));
+      .finally(() => {
+        if (reqId === detailReqRef.current) setDetailLoading(false);
+      });
   };
 
   const kpi = useMemo(() => {
@@ -207,7 +213,7 @@ export const HKMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
     return [...items].sort((a, b) => (a[sortKey] - b[sortKey]) * factor);
   }, [items, sortKey, sortDir]);
 
-  const latestSnap = detailSnaps[0];
+  const latestSnap = detailSnaps.length > 0 ? detailSnaps[detailSnaps.length - 1] : undefined;
 
   const cohortBarOption = useMemo<EChartsOption | null>(() => {
     if (!latestSnap) return null;
@@ -617,7 +623,7 @@ export const HKMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
                 {detailSB.length > 0 && (
                   <div className="text-[11px] text-slate-400 pt-1">
                     已归档南向港股通连续 {detailSB.length} 个交易日记录，最新收盘价 HK$
-                    {detailSB[0].close_price_hkd.toFixed(2)}（VWAP HK${detailSB[0].vwap_hkd.toFixed(2)}）。
+                    {detailSB[detailSB.length - 1].close_price_hkd.toFixed(2)}（VWAP HK${detailSB[detailSB.length - 1].vwap_hkd.toFixed(2)}）。
                   </div>
                 )}
               </>

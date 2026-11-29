@@ -60,7 +60,7 @@ func TestUS13FXMLIsolationAndUnitScale(t *testing.T) {
 	}
 
 	// 测试 1拆10 拆股校准与五分类判定
-	prevAdj, delta, _, estFlow, act := Classify13FAction(1000, 12000, 10.0, 130.0)
+	prevAdj, delta, _, estFlow, act := Classify13FAction(1000, 12000, 10.0, 130.0, true)
 	if prevAdj != 10000 || delta != 2000 || act != "ADD" || estFlow != 260000 {
 		t.Fatalf("unexpected split-adjusted flow: prevAdj=%v delta=%v act=%s flow=%v", prevAdj, delta, act, estFlow)
 	}
@@ -135,5 +135,45 @@ func TestTushareHelpers(t *testing.T) {
 	}
 	if IsCoreBroadIndexETF("医药消费") || IsCoreBroadIndexETF("大金融") {
 		t.Fatalf("sector ETFs should not trigger core broad-index alerts")
+	}
+}
+
+func TestClassify13FActionWithoutBaselineIsHold(t *testing.T) {
+	_, delta, pct, flow, act := Classify13FAction(0, 1500, 1, 20, false)
+	if act != "HOLD" || delta != 0 || pct != 0 || flow != 0 {
+		t.Fatalf("first snapshot without baseline should be HOLD, got action=%s delta=%v pct=%v flow=%v", act, delta, pct, flow)
+	}
+	_, _, _, _, actNew := Classify13FAction(0, 1500, 1, 20, true)
+	if actNew != "NEW" {
+		t.Fatalf("first snapshot with baseline should be NEW, got %s", actNew)
+	}
+}
+
+func TestInferCNETFExchange(t *testing.T) {
+	cases := map[string]string{
+		"159915": "SZ",
+		"160706": "SZ",
+		"510300": "SH",
+		"588000": "SH",
+		"000001": "SZ",
+		"600519": "SH",
+	}
+	for code, want := range cases {
+		if got := inferCNETFExchange(code); got != want {
+			t.Fatalf("inferCNETFExchange(%s)=%s want %s", code, got, want)
+		}
+	}
+}
+
+func TestLookupTickerDoesNotBlindMatchFirstWord(t *testing.T) {
+	c := &USCollector{name2Ticker: map[string]string{
+		"APPLE":  "AAPL",
+		"NVIDIA": "NVDA",
+	}}
+	if tk := c.lookupTicker("APPLE HOSPITALITY REIT"); tk != "" {
+		t.Fatalf("must not map hospitality REIT to AAPL, got %q", tk)
+	}
+	if tk := c.lookupTicker("NVIDIA CORP"); tk != "NVDA" {
+		t.Fatalf("normalized NVIDIA CORP should map to NVDA, got %q", tk)
 	}
 }

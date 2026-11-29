@@ -70,11 +70,15 @@ func (e *Engine) SetAlertSink(fn AlertSink) {
 	}
 }
 
-func (e *Engine) MarkSyncQueued(market string) {
+func (e *Engine) MarkSyncQueued(market string) []string {
 	markets := expandMarkets(market)
 	now := time.Now().Unix()
+	var queued []string
 	e.progMu.Lock()
 	for _, m := range markets {
+		if p, ok := e.progress[m]; ok && p.Running {
+			continue
+		}
 		e.progress[m] = &SyncProgress{
 			Market:    m,
 			Running:   true,
@@ -82,18 +86,25 @@ func (e *Engine) MarkSyncQueued(market string) {
 			Percent:   2,
 			StartedAt: now,
 		}
+		queued = append(queued, m)
 	}
 	e.progMu.Unlock()
+	return queued
 }
 
 func (e *Engine) updateProgress(market string, cur, total int, stage string) {
 	e.progMu.Lock()
 	p, ok := e.progress[market]
 	if !ok {
-		p = &SyncProgress{Market: market, StartedAt: time.Now().Unix()}
+		p = &SyncProgress{Market: market}
 		e.progress[market] = p
 	}
-	p.Running = true
+	if !p.Running {
+		p.Running = true
+		p.StartedAt = time.Now().Unix()
+		p.FinishedAt = 0
+		p.Error = ""
+	}
 	p.Current = cur
 	p.Total = total
 	p.Stage = stage
@@ -145,11 +156,11 @@ func (e *Engine) SnapshotProgress() map[string]SyncProgress {
 
 func expandMarkets(market string) []string {
 	switch market {
-	case "cn":
+	case "cn", "cn_etf":
 		return []string{"cn_etf"}
-	case "us":
+	case "us", "us_13f":
 		return []string{"us_13f"}
-	case "hk":
+	case "hk", "hk_flow":
 		return []string{"hk_flow"}
 	default:
 		return []string{"cn_etf", "us_13f", "hk_flow"}
@@ -202,8 +213,10 @@ func (e *Engine) Start(ctx context.Context) {
 
 				// 1. A股（北京时间，周一至周五）：盘中 09:30-11:30 & 13:00-15:00 每 1 分钟轻量量比观测（仅 1 次批量请求，失败自动退避 5 分钟）
 				if _, intraday := ElapsedCNTradingMinutes(now); intraday {
-					if now.After(intradayCooldownUntil) {
-						if err := e.CN.SyncAll(ctx, true); err != nil {
+					if now.After(intradayCooldownUntil) && e.syncMu.TryLock() {
+						err := e.CN.SyncAll(ctx, true)
+						e.syncMu.Unlock()
+						if err != nil {
 							intradayFails++
 							if intradayFails >= 2 {
 								intradayCooldownUntil = now.Add(5 * time.Minute)
@@ -245,37 +258,60 @@ func (e *Engine) Start(ctx context.Context) {
 	}()
 }
 
+func (e *Engine) TriggerSyncAsync(market string) bool {
+	queued := e.MarkSyncQueued(market)
+	if len(queued) == 0 {
+		return false
+	}
+	go func(markets []string) {
+		_ = e.runMarkets(context.Background(), markets)
+	}(queued)
+	return true
+}
+
 func (e *Engine) TriggerSync(ctx context.Context, market string) error {
+	queued := e.MarkSyncQueued(market)
+	if len(queued) == 0 {
+		return nil
+	}
+	return e.runMarkets(ctx, queued)
+}
+
+func (e *Engine) runMarkets(ctx context.Context, markets []string) error {
 	e.syncMu.Lock()
 	defer e.syncMu.Unlock()
 
 	sctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
 
-	runOne := func(m string, fn func() error) error {
+	runOne := func(m string, fn func() error) (err error) {
 		e.updateProgress(m, 0, 100, "正在连接官方数据源...")
-		err := fn()
-		e.finishProgress(m, err)
+		defer func() {
+			e.finishProgress(m, err)
+		}()
+		err = fn()
 		return err
 	}
 
-	switch market {
-	case "cn":
-		log.Printf("[capital] syncing A-share National Team ETFs...")
-		return runOne("cn_etf", func() error { return e.CN.SyncAll(sctx, false) })
-	case "us":
-		log.Printf("[capital] syncing US SEC 13F institutions...")
-		return runOne("us_13f", func() error { return e.US.SyncAll(sctx) })
-	case "hk":
-		log.Printf("[capital] syncing HKEX Southbound & CCASS...")
-		return runOne("hk_flow", func() error { return e.HK.SyncAll(sctx) })
-	case "all":
-		_ = runOne("cn_etf", func() error { return e.CN.SyncAll(sctx, false) })
-		_ = runOne("us_13f", func() error { return e.US.SyncAll(sctx) })
-		_ = runOne("hk_flow", func() error { return e.HK.SyncAll(sctx) })
-		return nil
+	var firstErr error
+	for _, m := range markets {
+		var err error
+		switch m {
+		case "cn_etf":
+			log.Printf("[capital] syncing A-share National Team ETFs...")
+			err = runOne("cn_etf", func() error { return e.CN.SyncAll(sctx, false) })
+		case "us_13f":
+			log.Printf("[capital] syncing US SEC 13F institutions...")
+			err = runOne("us_13f", func() error { return e.US.SyncAll(sctx) })
+		case "hk_flow":
+			log.Printf("[capital] syncing HKEX Southbound & CCASS...")
+			err = runOne("hk_flow", func() error { return e.HK.SyncAll(sctx) })
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	return firstErr
 }
 
 func fmtSlot(day string, hour int) string {

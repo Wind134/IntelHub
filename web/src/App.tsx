@@ -11,7 +11,7 @@ import {
   SlidersHorizontal,
   Sun,
 } from 'lucide-react';
-import { apiFetch } from './api';
+import { apiFetch, setUnauthorizedHandler } from './api';
 import { AuthGate } from './components/AuthGate';
 import { MarketKind, ProvenanceDrawer } from './components/ProvenanceDrawer';
 import { CNMarketView } from './views/CNMarketView';
@@ -48,6 +48,11 @@ export default function App() {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('capital_theme', dark ? 'dark' : 'light');
   }, [dark]);
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => setUser(null));
+    return () => setUnauthorizedHandler(undefined);
+  }, []);
 
   useEffect(() => {
     apiFetch<{ authenticated: boolean; user: UserInfo }>('/api/auth/me')

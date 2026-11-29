@@ -140,13 +140,17 @@ func (t *TwitterAPICollector) pollOnce(ctx context.Context) {
 	_ = t.store.RecordAPIBudget(ctx, "twitterapi_io", 1, credits, float64(credits)*twitterUSDPerCredit)
 
 	maxID := sinceID
+	noCursor := strings.TrimSpace(sinceID) == ""
 	items := make([]model.RawItem, 0, len(payload.Tweets))
 	for _, tw := range payload.Tweets {
-		if tw.ID > maxID || len(tw.ID) > len(maxID) {
+		if snowflakeIDGreater(tw.ID, maxID) {
 			maxID = tw.ID
 		}
-		item, keep := buildTweetRawItem(tw, isFirstRun)
+		item, keep := buildTweetRawItem(tw, isFirstRun || noCursor)
 		if !keep {
+			continue
+		}
+		if noCursor && !isFirstRun && tweetOlderThan(item.PublishedAt, time.Hour) {
 			continue
 		}
 		items = append(items, item)
@@ -155,7 +159,32 @@ func (t *TwitterAPICollector) pollOnce(ctx context.Context) {
 	if len(items) > 0 {
 		t.handler(ctx, items)
 	}
+	// First run / empty cursor with zero results must not close baseline protection.
+	if isFirstRun && len(payload.Tweets) == 0 {
+		return
+	}
+	if noCursor && strings.TrimSpace(maxID) == "" {
+		return
+	}
 	_ = t.store.UpsertSourceSuccess(ctx, "twitterapi_io", "twitter_api", maxID, "", "")
+}
+
+func snowflakeIDGreater(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == b {
+		return false
+	}
+	if len(a) != len(b) {
+		return len(a) > len(b)
+	}
+	return a > b
+}
+
+func tweetOlderThan(publishedAt int64, d time.Duration) bool {
+	if publishedAt <= 0 {
+		return false
+	}
+	return time.Since(time.Unix(publishedAt, 0)) > d
 }
 
 func (t *TwitterAPICollector) buildQuery(sinceID string) string {

@@ -2,19 +2,89 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strings"
 	"time"
 )
 
 var (
-	articleFetchClient = &http.Client{Timeout: 5 * time.Second}
+	articleFetchClient = newSafeArticleClient()
 	reScriptStyle      = regexp.MustCompile(`(?is)<(script|style|noscript|svg|header|footer|nav|aside)[^>]*>.*?</(script|style|noscript|svg|header|footer|nav|aside)>`)
 	reArticleTag       = regexp.MustCompile(`(?is)<(article|main)[^>]*>(.*?)</(article|main)>`)
 	reParaTag          = regexp.MustCompile(`(?is)<p[^>]*>(.*?)</p>`)
 )
+
+func newSafeArticleClient() *http.Client {
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	return &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSHandshakeTimeout:   4 * time.Second,
+			ResponseHeaderTimeout: 4 * time.Second,
+			IdleConnTimeout:       30 * time.Second,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, port, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+				if err != nil || len(ips) == 0 {
+					if err != nil {
+						return nil, err
+					}
+					return nil, fmt.Errorf("no ip resolved for %s", host)
+				}
+				for _, ia := range ips {
+					if !isSafePublicIP(ia.IP) {
+						return nil, fmt.Errorf("blocked non-public address %s", ia.IP.String())
+					}
+				}
+				var lastErr error
+				for _, ia := range ips {
+					conn, derr := dialer.DialContext(ctx, network, net.JoinHostPort(ia.IP.String(), port))
+					if derr == nil {
+						return conn, nil
+					}
+					lastErr = derr
+				}
+				return nil, lastErr
+			},
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("stopped after 5 redirects")
+			}
+			scheme := strings.ToLower(req.URL.Scheme)
+			if scheme != "http" && scheme != "https" {
+				return fmt.Errorf("unsupported redirect scheme: %s", scheme)
+			}
+			return nil
+		},
+	}
+}
+
+func isSafePublicIP(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	if addr.Is4() {
+		b := addr.As4()
+		if b[0] == 0 || (b[0] == 100 && b[1]&0xc0 == 64) {
+			return false
+		}
+	}
+	return true
+}
 
 // shouldFetchArticleExcerpt triggers only for short RSS/web teasers that have a direct article URL.
 func shouldFetchArticleExcerpt(sourceType, rawURL, summary string) bool {
@@ -33,6 +103,14 @@ func shouldFetchArticleExcerpt(sourceType, rawURL, summary string) bool {
 
 // fetchArticleExcerpt performs a fast best-effort HTML paragraph extraction when an RSS feed only supplies a short teaser.
 func fetchArticleExcerpt(ctx context.Context, rawURL string, tradZh bool) string {
+	return fetchArticleExcerptWithClient(ctx, articleFetchClient, rawURL, tradZh)
+}
+
+func fetchArticleExcerptWithClient(ctx context.Context, client *http.Client, rawURL string, tradZh bool) string {
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return ""
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
@@ -42,7 +120,7 @@ func fetchArticleExcerpt(ctx context.Context, rawURL string, tradZh bool) string
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
 
-	resp, err := articleFetchClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return ""
 	}

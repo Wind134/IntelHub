@@ -86,7 +86,7 @@ class FcmService {
       final initialMsg = await messaging.getInitialMessage();
       final initialCode = initialMsg?.data['event_code']?.toString() ?? '';
       if (initialCode.isNotEmpty && initialCode != 'EVT-FCM-TEST') {
-        Future.delayed(const Duration(milliseconds: 500), () => onEventTap(initialCode));
+        onEventTap(initialCode);
       }
 
       _openSub = FirebaseMessaging.onMessageOpenedApp.listen((msg) {
