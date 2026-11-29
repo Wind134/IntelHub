@@ -20,6 +20,7 @@ jobs:
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
       version: ${{ steps.ver.outputs.version }}
+      build_number: ${{ steps.ver.outputs.build_number }}
     steps:
       - id: ver
         run: |
@@ -29,8 +30,12 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           VER="${TAG#v}"
+          BASE="${VER%%-*}"
+          IFS='.' read -r MAJ MIN PAT <<< "$BASE"
+          BUILD_NUM=$(( ${MAJ:-1} * 10000 + ${MIN:-0} * 100 + ${PAT:-0} ))
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "build_number=$BUILD_NUM" >> "$GITHUB_OUTPUT"
 
   build-server-linux:
     needs: meta
@@ -123,12 +128,28 @@ jobs:
           else
             echo "ANDROID_GOOGLE_SERVICES_JSON_B64 not set; building Android APK without FCM."
           fi
+      - name: Configure Persistent Release Keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ]; then
+            echo "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > client/android/app/upload-keystore.jks
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
+              "$STORE_PASS" "${KEY_PASS:-$STORE_PASS}" "${KEY_ALIAS:-intelhub-release}" > client/android/key.properties
+            echo "Persistent Android release keystore configured."
+          else
+            echo "ANDROID_KEYSTORE_B64 not set; falling back to debug signing."
+          fi
       - name: Build Android arm64 Release APK
         working-directory: client
         run: |
           flutter pub get
           flutter build apk --release --target-platform android-arm64 \
             --build-name="${{ needs.meta.outputs.version }}" \
+            --build-number="${{ needs.meta.outputs.build_number }}" \
             --dart-define="APP_VERSION=${{ needs.meta.outputs.version }}" \
             --dart-define="GITHUB_REPO=${{ github.repository }}" \
             --dart-define="DEFAULT_SERVER_URL=${{ secrets.DEFAULT_SERVER_URL }}"

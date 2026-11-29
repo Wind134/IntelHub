@@ -1578,6 +1578,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                 onPressed: () async {
                   await Process.start(downloadedPath!, [], mode: ProcessStartMode.detached);
                   if (ctx.mounted) Navigator.pop(ctx);
+                  await WindowsTrayController.instance.forceQuit();
                 },
                 icon: const Icon(Icons.install_desktop_rounded, size: 18),
                 label: const Text('立即运行安装'),
