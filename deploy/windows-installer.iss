@@ -59,8 +59,8 @@ procedure KillRunningApp;
 var
   ResultCode: Integer;
 begin
-  // Terminate tray-resident instance immediately to avoid the 25-30s Restart Manager wait.
-  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  // Terminate tray-resident instance immediately without /T so an installer launched by the app is never killed.
+  if Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
     Sleep(200);
 end;
 

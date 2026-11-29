@@ -242,8 +242,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   final TextEditingController _urlCtrl = TextEditingController();
   final TextEditingController _tokenCtrl = TextEditingController();
   final TextEditingController _quietCtrl = TextEditingController();
-  final TextEditingController _repoCtrl = TextEditingController();
-  final TextEditingController _ghTokenCtrl = TextEditingController();
   bool _checkingUpdate = false;
 
   void _bumpDetail() => _detailTick.value++;
@@ -286,8 +284,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     _urlCtrl.dispose();
     _tokenCtrl.dispose();
     _quietCtrl.dispose();
-    _repoCtrl.dispose();
-    _ghTokenCtrl.dispose();
     super.dispose();
   }
 
@@ -353,9 +349,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     _loggedInUser = prefs.getString('auth_username') ?? '';
     _isLegacyAuth = savedToken.isNotEmpty && !savedToken.startsWith('ihs_');
     _authenticated = savedUrl.isNotEmpty && savedToken.isNotEmpty;
-    final savedRepo = prefs.getString('github_repo');
-    final effectiveRepo = (savedRepo != null && savedRepo.trim().isNotEmpty) ? savedRepo : kDefaultGithubRepo;
-    final savedGhToken = prefs.getString('github_token') ?? '';
 
     _minPushScore = prefs.getInt('min_push_score') ?? 8;
     final savedLocalCats = prefs.getStringList('local_notify_categories');
@@ -381,8 +374,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     _urlCtrl.text = savedUrl;
     _tokenCtrl.text = savedToken;
     _quietCtrl.text = _quietHoursRange;
-    _repoCtrl.text = effectiveRepo;
-    _ghTokenCtrl.text = savedGhToken;
 
     // Instant cold-start render from cached live events JSON
     final cachedJson = prefs.getString('cached_live_events_v1');
@@ -459,22 +450,24 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     }
   }
 
-  Map<String, dynamic> _collectSyncablePreferences() => {
-        'theme_mode': switch (widget.themeMode) {
-          ThemeMode.light => 'light',
-          ThemeMode.dark => 'dark',
-          ThemeMode.system => 'system',
-        },
-        'high_fps_motion': widget.highFpsMotion,
-        'min_push_score': _minPushScore,
-        'local_notify_categories': _localNotifyCategories.toList(),
-        'quiet_hours_enabled': _quietHoursEnabled,
-        'quiet_hours_range': _quietHoursRange,
-        'critical_bypass_quiet': _criticalBypassQuiet,
-        'android_keep_alive': _androidKeepAlive,
-        'win_minimize_to_tray': _winMinimizeToTray,
-        'github_repo': _repoCtrl.text.trim(),
-      };
+  Map<String, dynamic> _collectSyncablePreferences({ThemeMode? themeOverride, bool? highFpsOverride}) {
+    final tm = themeOverride ?? widget.themeMode;
+    return {
+      'theme_mode': switch (tm) {
+        ThemeMode.light => 'light',
+        ThemeMode.dark => 'dark',
+        ThemeMode.system => 'system',
+      },
+      'high_fps_motion': highFpsOverride ?? widget.highFpsMotion,
+      'min_push_score': _minPushScore,
+      'local_notify_categories': _localNotifyCategories.toList(),
+      'quiet_hours_enabled': _quietHoursEnabled,
+      'quiet_hours_range': _quietHoursRange,
+      'critical_bypass_quiet': _criticalBypassQuiet,
+      'android_keep_alive': _androidKeepAlive,
+      'win_minimize_to_tray': _winMinimizeToTray,
+    };
+  }
 
   Future<void> _applyCloudPreferences(Map<String, dynamic> cloud) async {
     if (cloud.isEmpty) return;
@@ -528,18 +521,16 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       _winMinimizeToTray = cloud['win_minimize_to_tray'] as bool;
       await prefs.setBool('win_minimize_to_tray', _winMinimizeToTray);
     }
-    if (cloud['github_repo'] is String && (cloud['github_repo'] as String).trim().isNotEmpty) {
-      _repoCtrl.text = (cloud['github_repo'] as String).trim();
-      await prefs.setString('github_repo', _repoCtrl.text);
-    }
     if (mounted) setState(() {});
   }
 
-  Future<void> _pushCloudPreferences() async {
+  Future<void> _pushCloudPreferences({ThemeMode? themeOverride, bool? highFpsOverride}) async {
     if (!_authenticated || _isLegacyAuth) return;
     if (mounted) setState(() => _syncingCloudPrefs = true);
     try {
-      await _api.updateEncryptedPreferences(_collectSyncablePreferences());
+      await _api.updateEncryptedPreferences(
+        _collectSyncablePreferences(themeOverride: themeOverride, highFpsOverride: highFpsOverride),
+      );
     } catch (_) {
     } finally {
       if (mounted) setState(() => _syncingCloudPrefs = false);
@@ -1415,8 +1406,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     await prefs.setBool('quiet_hours_enabled', _quietHoursEnabled);
     await prefs.setString('quiet_hours_range', _quietHoursRange);
     await prefs.setBool('critical_bypass_quiet', _criticalBypassQuiet);
-    await prefs.setString('github_repo', _repoCtrl.text.trim());
-    await prefs.setString('github_token', _ghTokenCtrl.text.trim());
 
     _api.baseUrl = _urlCtrl.text.trim();
     _api.apiToken = _tokenCtrl.text.trim();
@@ -1475,17 +1464,17 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   }
 
   Future<void> _checkForUpdates() async {
-    final repo = _repoCtrl.text.trim().isNotEmpty ? _repoCtrl.text.trim() : kDefaultGithubRepo;
-    final ghToken = _ghTokenCtrl.text.trim();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('github_repo', repo);
-    await prefs.setString('github_token', ghToken);
-
     setState(() => _checkingUpdate = true);
     try {
-      final info = await AppUpdater.checkLatest(repoSlug: repo, githubToken: ghToken);
+      final info = await AppUpdater.checkLatest(repoSlug: kDefaultGithubRepo);
       if (!mounted) return;
-      await _showUpdateDialog(info, ghToken);
+      if (!info.hasUpdate) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('当前已是最新版本 (v$kAppVersion)，无需更新')),
+        );
+        return;
+      }
+      await _showUpdateDialog(info);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('检查更新失败：$e')));
@@ -1495,7 +1484,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     }
   }
 
-  Future<void> _showUpdateDialog(ReleaseInfo info, String ghToken) async {
+  Future<void> _showUpdateDialog(ReleaseInfo info) async {
     double? downloadProgress;
     String? downloadedPath;
     String? dlError;
@@ -1583,7 +1572,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                 icon: const Icon(Icons.install_desktop_rounded, size: 18),
                 label: const Text('立即运行安装'),
               )
-            else if (info.assetDownloadUrl != null)
+            else if (info.hasUpdate && info.assetDownloadUrl != null)
               FilledButton.icon(
                 onPressed: downloadProgress != null
                     ? null
@@ -1596,7 +1585,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                           try {
                             final saved = await AppUpdater.downloadWindowsInstaller(
                               release: info,
-                              githubToken: ghToken,
                               onProgress: (p) => setDlg(() => downloadProgress = p),
                             );
                             setDlg(() => downloadedPath = saved);
@@ -1626,6 +1614,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       ThemeMode.dark => ThemeMode.system,
     };
     widget.onThemeModeChanged(next);
+    _pushCloudPreferences(themeOverride: next);
   }
 
   IconData _themeIcon() => switch (widget.themeMode) {
@@ -2724,7 +2713,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                     selected: {widget.themeMode},
                     onSelectionChanged: (s) {
                       widget.onThemeModeChanged(s.first);
-                      _pushCloudPreferences();
+                      _pushCloudPreferences(themeOverride: s.first);
                     },
                   ),
                 ),
@@ -2763,7 +2752,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                       final hz = await NativeNotifier.instance.setAndroidHighRefreshRate(v);
                       if (mounted) setState(() => _detectedRefreshHz = hz);
                     }
-                    _pushCloudPreferences();
+                    _pushCloudPreferences(highFpsOverride: v);
                   },
                 ),
               ],
@@ -3139,51 +3128,27 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         Card(
           child: Padding(
             padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('当前版本：v$kAppVersion', style: Theme.of(context).textTheme.titleSmall),
-                          const SizedBox(height: 2),
-                          Text(
-                            '更新源：github.com/${_repoCtrl.text.trim().isNotEmpty ? _repoCtrl.text.trim() : kDefaultGithubRepo}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('当前版本：v$kAppVersion', style: Theme.of(context).textTheme.titleSmall),
+                      const SizedBox(height: 2),
+                      Text(
+                        '更新源：github.com/$kDefaultGithubRepo',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: _checkingUpdate ? null : _checkForUpdates,
-                      icon: _checkingUpdate
-                          ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Icon(Icons.system_update_alt_rounded, size: 18),
-                      label: Text(_checkingUpdate ? '检查中…' : '检查更新'),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 6),
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  shape: const Border(),
-                  title: Text('高级：自定义 Fork 仓库（默认无需修改）', style: Theme.of(context).textTheme.bodySmall),
-                  children: [
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _repoCtrl,
-                      decoration: const InputDecoration(labelText: 'GitHub 仓库 (owner/repo)', hintText: kDefaultGithubRepo),
-                    ),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: _ghTokenCtrl,
-                      obscureText: true,
-                      decoration: const InputDecoration(labelText: 'GitHub Token（公开仓库留空即可）'),
-                    ),
-                  ],
+                FilledButton.tonalIcon(
+                  onPressed: _checkingUpdate ? null : _checkForUpdates,
+                  icon: _checkingUpdate
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.system_update_alt_rounded, size: 18),
+                  label: Text(_checkingUpdate ? '检查中…' : '检查更新'),
                 ),
               ],
             ),

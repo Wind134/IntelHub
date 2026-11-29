@@ -60,15 +60,16 @@ class _IntelSummaryReaderState extends State<IntelSummaryReader> {
           color: cs.onSurface.withValues(alpha: isDark ? 0.92 : 0.88),
         );
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
-      decoration: BoxDecoration(
-        color: cs.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: cs.outline, width: 1),
-      ),
-      child: Column(
+    return RepaintBoundary(
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+        decoration: BoxDecoration(
+          color: cs.surface,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: cs.outline, width: 1),
+        ),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
@@ -190,6 +191,7 @@ class _IntelSummaryReaderState extends State<IntelSummaryReader> {
           ],
         ],
       ),
+    ),
     );
   }
 }

@@ -349,8 +349,13 @@ class _FluidIndexedStackState extends State<FluidIndexedStack> with SingleTicker
     return AnimatedBuilder(
       animation: _ctrl,
       builder: (_, __) {
+        // At rest, render active child directly without Opacity/Transform.scale saveLayers (prevents Windows GPU seam artifacts).
+        if (!_ctrl.isAnimating) {
+          return IndexedStack(index: _currentIndex, children: widget.children);
+        }
+
         final v = _ctrl.value;
-        final isExiting = _previousIndex != null && _ctrl.isAnimating && v < _exitEnd;
+        final isExiting = _previousIndex != null && v < _exitEnd;
         final exitT = (v / _exitEnd).clamp(0.0, 1.0);
         final outOpacity = 1.0 - _kM3EmphasizedAccelerate.transform(exitT);
 
