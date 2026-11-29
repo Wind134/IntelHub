@@ -248,20 +248,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
 
   void _bumpDetail() => _detailTick.value++;
 
-  void _scrollDetailToBottomIfNear({bool force = false}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_detailScrollCtrl.hasClients) return;
-      final pos = _detailScrollCtrl.position;
-      if (force || (pos.maxScrollExtent - pos.pixels) < 180) {
-        _detailScrollCtrl.animateTo(
-          pos.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
-      }
-    });
-  }
-
   @override
   void initState() {
     super.initState();
@@ -1131,7 +1117,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       ),
     ];
     _bumpDetail();
-    _scrollDetailToBottomIfNear(force: true);
 
     final buf = StringBuffer();
     DateTime lastFlush = DateTime.fromMillisecondsSinceEpoch(0);
@@ -1150,7 +1135,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         if (now.difference(lastFlush).inMilliseconds >= 65) {
           lastFlush = now;
           _streamNotifier.value = buf.toString();
-          _scrollDetailToBottomIfNear();
         }
       }
       final finalText = buf.toString();
@@ -1167,7 +1151,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
           ),
         ];
         _bumpDetail();
-        _scrollDetailToBottomIfNear();
       }
     } catch (e) {
       if (mounted) {

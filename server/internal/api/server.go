@@ -196,6 +196,15 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 	}
 }
 
+// OnEventCorroborated silently refreshes an existing event card on connected clients without pushing a duplicate alert.
+func (s *Server) OnEventCorroborated(ctx context.Context, ev *model.IntelEvent) {
+	s.hub.Broadcast(model.StreamMessage{
+		Type:  "event.verified",
+		SeqID: ev.ID,
+		Event: ev,
+	})
+}
+
 // OnEventVerified implements pipeline.EventSink when 9+ breaking fact-checking completes.
 func (s *Server) OnEventVerified(ctx context.Context, ev *model.IntelEvent) {
 	s.hub.Broadcast(model.StreamMessage{

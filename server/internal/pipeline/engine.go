@@ -13,10 +13,11 @@ import (
 	"intel-hub/internal/store"
 )
 
-// EventSink receives newly created or verified events for realtime WebSocket / FCM / Feishu delivery.
+// EventSink receives newly created, corroborated, or verified events for realtime delivery.
 type EventSink interface {
 	OnEventCreated(ctx context.Context, ev *model.IntelEvent)
 	OnEventVerified(ctx context.Context, ev *model.IntelEvent)
+	OnEventCorroborated(ctx context.Context, ev *model.IntelEvent)
 }
 
 // Engine executes the 5-layer intelligence funnel (Normalize -> Dedup -> Rules -> Score/Enrich -> Route/Verify).
@@ -117,6 +118,35 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 	if tokens > 0 {
 		// Conservative Flash token estimate: ~$0.20 / 1M tokens
 		_ = e.store.RecordAPIBudget(ctx, "llm_scorer", 1, tokens, float64(tokens)*0.0000002)
+	}
+
+	// Drop low-value noise (<5/10) after fingerprinting so it is neither stored nor re-scored
+	if scored.Score < 5 {
+		log.Printf("[pipeline] dropped low-score (%d/10) from %s: %s", scored.Score, raw.SourceName, scored.ZhTitle)
+		return nil
+	}
+
+	// Cross-source semantic corroboration: merge similar news within 12h into the existing event without pushing again
+	if recent, err := e.store.ListRecentEventsForDedup(ctx, 12*time.Hour, 150); err == nil && len(recent) > 0 {
+		if dup := findSimilarEvent(recent, scored, raw); dup != nil {
+			log.Printf("[pipeline] corroborated duplicate story (%s -> %s) from %s: %s",
+				scored.ZhTitle, dup.EventCode, raw.SourceName, raw.Title)
+			if raw.SourceName != dup.SourceName {
+				if note, changed := mergeCorroborationNote(dup.VerificationNote, raw.SourceName); changed {
+					status := dup.VerificationStatus
+					if status == "none" || status == "" || status == "pending" {
+						status = "confirmed"
+					}
+					if updated, uerr := e.store.UpdateEventVerification(ctx, dup.ID, status, note); uerr == nil && updated != nil {
+						if e.sink != nil {
+							e.sink.OnEventCorroborated(ctx, updated)
+						}
+						return updated
+					}
+				}
+			}
+			return dup
+		}
 	}
 
 	// L5: Severity tiering & cooldown routing

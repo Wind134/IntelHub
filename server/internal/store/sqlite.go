@@ -510,6 +510,39 @@ func (s *Store) UpdateEventVerification(ctx context.Context, eventID int64, stat
 	return s.GetEventByID(ctx, eventID)
 }
 
+// ListRecentEventsForDedup fetches events created within window for post-scoring cross-source corroboration.
+func (s *Store) ListRecentEventsForDedup(ctx context.Context, window time.Duration, limit int) ([]model.IntelEvent, error) {
+	if limit <= 0 || limit > 300 {
+		limit = 120
+	}
+	cutoff := time.Now().Add(-window).Unix()
+	rows, err := s.readDB.QueryContext(ctx, selectEventCols+` FROM intel_events e WHERE e.created_at >= ? ORDER BY e.created_at DESC LIMIT ?`, cutoff, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []model.IntelEvent
+	for rows.Next() {
+		ev, err := scanEvent(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, *ev)
+	}
+	return list, rows.Err()
+}
+
+// PurgeLowScoreEvents permanently deletes stored events with score < minScore (cascading entities/FTS/digest).
+func (s *Store) PurgeLowScoreEvents(ctx context.Context, minScore int) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writeDB.ExecContext(ctx, `DELETE FROM intel_events WHERE score < ?`, minScore)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // SetFeishuMessageID records the Feishu message_id returned when sending the original P1 alert card.
 func (s *Store) SetFeishuMessageID(ctx context.Context, eventID int64, messageID string) error {
 	if messageID == "" {
