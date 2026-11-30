@@ -525,10 +525,10 @@ func (s *WebServer) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 	if req.Market == "" {
 		req.Market = "all"
 	}
-	s.engine.MarkSyncQueued(req.Market)
-	go func(m string) {
-		_ = s.engine.TriggerSync(context.Background(), m)
-	}(req.Market)
+	// 只排队一次并交给 TriggerSyncAsync 去 runMarkets。
+	// 若先 MarkSyncQueued 再异步 TriggerSync，第二次排队会因 Running=true 被跳过，
+	// 既不进入采集，也不走 finishProgress，cn_etf 会卡住并导致后续官方场次被跳过。
+	_ = s.engine.TriggerSyncAsync(req.Market)
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"ok":       true,
 		"started":  req.Market,

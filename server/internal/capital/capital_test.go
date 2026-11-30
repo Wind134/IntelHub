@@ -177,3 +177,40 @@ func TestLookupTickerDoesNotBlindMatchFirstWord(t *testing.T) {
 		t.Fatalf("normalized NVIDIA CORP should map to NVDA, got %q", tk)
 	}
 }
+
+func TestManualSyncQueueSingleShot(t *testing.T) {
+	e := &Engine{progress: make(map[string]*SyncProgress)}
+
+	queued := e.MarkSyncQueued("cn")
+	if len(queued) != 1 || queued[0] != "cn_etf" {
+		t.Fatalf("first queue should start cn_etf, got %v", queued)
+	}
+	// 旧 HTTP 路径会在 MarkSyncQueued 后再调 TriggerSync，第二次排队必须返回空，
+	// 否则会重复启动；但若因此不进入 runMarkets，就必须由 finishProgress 清掉 Running。
+	if second := e.MarkSyncQueued("cn"); len(second) != 0 {
+		t.Fatalf("in-flight cn_etf must not be queued twice, got %v", second)
+	}
+	snap := e.SnapshotProgress()
+	if p, ok := snap["cn_etf"]; !ok || !p.Running {
+		t.Fatal("cn_etf should stay Running after the first queue")
+	}
+	e.finishProgress("cn_etf", nil)
+	if e.SnapshotProgress()["cn_etf"].Running {
+		t.Fatal("finishProgress must clear Running so later official slots can run")
+	}
+	if third := e.MarkSyncQueued("cn"); len(third) != 1 || third[0] != "cn_etf" {
+		t.Fatalf("after finish, official slot should queue again, got %v", third)
+	}
+
+	// 其它市场的排队不应被 cn_etf 的 Running 挡住（盘后港股/美股仍要能同步）
+	e2 := &Engine{progress: make(map[string]*SyncProgress)}
+	if q := e2.MarkSyncQueued("cn"); len(q) != 1 {
+		t.Fatalf("cn queue: %v", q)
+	}
+	if q := e2.MarkSyncQueued("hk"); len(q) != 1 || q[0] != "hk_flow" {
+		t.Fatalf("hk should queue independently, got %v", q)
+	}
+	if q := e2.MarkSyncQueued("us"); len(q) != 1 || q[0] != "us_13f" {
+		t.Fatalf("us should queue independently, got %v", q)
+	}
+}
