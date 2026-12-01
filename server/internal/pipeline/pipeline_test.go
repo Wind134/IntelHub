@@ -103,3 +103,19 @@ func TestCrossSourceSemanticDedupAndCorroboration(t *testing.T) {
 		t.Fatalf("expected duplicate source not to re-append")
 	}
 }
+
+func TestAuthoritativeDomainBoundary(t *testing.T) {
+	auths := []string{"ft.com", "reuters.com"}
+	if got := matchAuthoritativeDomain("microsoft.com", auths); got != "" {
+		t.Fatalf("microsoft.com must not match ft.com, got %q", got)
+	}
+	if got := matchAuthoritativeDomain("lyft.com", auths); got != "" {
+		t.Fatalf("lyft.com must not match ft.com, got %q", got)
+	}
+	if got := matchAuthoritativeDomain("www.ft.com", auths); got != "ft.com" {
+		t.Fatalf("www.ft.com should match ft.com, got %q", got)
+	}
+	if got := matchAuthoritativeDomain("FT.COM", auths); got != "ft.com" {
+		t.Fatalf("FT.COM should match ft.com, got %q", got)
+	}
+}

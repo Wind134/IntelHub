@@ -177,7 +177,8 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 	}
 
 	verificationStatus := "none"
-	if !isStale && scored.Score >= 9 && raw.SourceType != "status_atom" && raw.SourceType != "cisa_kev" && raw.SourceType != "sec_atom" {
+	if !isStale && scored.Score >= 9 && e.enricher != nil && e.enricher.Enabled() &&
+		raw.SourceType != "status_atom" && raw.SourceType != "cisa_kev" && raw.SourceType != "sec_atom" {
 		verificationStatus = "pending"
 	}
 

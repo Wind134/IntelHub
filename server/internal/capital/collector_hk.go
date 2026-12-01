@@ -382,23 +382,7 @@ func (c *HKCollector) syncOneCCASS(ctx context.Context, w WatchItem, settleDate 
 		AnomalyNote:      anomNote,
 		SourceURL:        ccURL,
 	}
-	transferShares := 0.0
-	for i := range brokers {
-		if transferIDs[brokers[i].ParticipantID] {
-			brokers[i].TransferFlag = "CUSTODIAN_TRANSFER"
-			transferShares += math.Abs(brokers[i].ShareDelta)
-		}
-		switch brokers[i].Cohort {
-		case "southbound":
-			snap.SouthboundShares += brokers[i].Shares
-		case "foreign_inst":
-			snap.ForeignShares += brokers[i].Shares
-		case "cn_inst":
-			snap.CNInstShares += brokers[i].Shares
-		case "internet_retail":
-			snap.InternetShares += brokers[i].Shares
-		}
-	}
+	foreignTransferDelta := aggregateHKSnapshotCohorts(&snap, brokers, transferIDs)
 	// 四类资金净流按全市场该类总持仓股数日环比计算，再扣除异常转仓量（避免只加总 Top25 席位漏掉清仓退出席位）
 	if prev, err := c.repo.GetPrevHKCCASSSnapshot(ctx, padHKCode(w.Code), settleDate); err == nil && prev != nil {
 		unit := px / 1e8
@@ -406,14 +390,9 @@ func (c *HKCollector) syncOneCCASS(ctx context.Context, w WatchItem, settleDate 
 		snap.ForeignRawFlowYi = (snap.ForeignShares - prev.ForeignShares) * unit
 		snap.CNInstFlowYi = (snap.CNInstShares - prev.CNInstShares) * unit
 		snap.InternetFlowYi = (snap.InternetShares - prev.InternetShares) * unit
-		transferYi := transferShares * unit
 		snap.ForeignCleanFlowYi = snap.ForeignRawFlowYi
-		if anomFlag != "ADR_CONVERSION" && transferYi > 0 {
-			if snap.ForeignCleanFlowYi > 0 {
-				snap.ForeignCleanFlowYi = math.Max(0, snap.ForeignCleanFlowYi-transferYi)
-			} else if snap.ForeignCleanFlowYi < 0 {
-				snap.ForeignCleanFlowYi = math.Min(0, snap.ForeignCleanFlowYi+transferYi)
-			}
+		if anomFlag == "CUSTODIAN_TRANSFER" && foreignTransferDelta != 0 {
+			snap.ForeignCleanFlowYi = snap.ForeignRawFlowYi - foreignTransferDelta*unit
 		}
 	}
 
@@ -538,8 +517,8 @@ func parseCCASSHTML(body, code, settleDate string) []HKBrokerPosition {
 		}
 		if pid == "" {
 			pid = "NON-" + strings.ReplaceAll(pname, " ", "")
-			if len(pid) > 20 {
-				pid = pid[:20]
+			if rs := []rune(pid); len(rs) > 20 {
+				pid = string(rs[:20])
 			}
 		}
 		pct, _ := strconv.ParseFloat(pctStr, 64)
@@ -554,6 +533,29 @@ func parseCCASSHTML(body, code, settleDate string) []HKBrokerPosition {
 		})
 	}
 	return list
+}
+
+func aggregateHKSnapshotCohorts(snap *HKCCASSSnapshot, brokers []HKBrokerPosition, transferIDs map[string]bool) float64 {
+	foreignTransferDelta := 0.0
+	for i := range brokers {
+		if transferIDs[brokers[i].ParticipantID] {
+			brokers[i].TransferFlag = "CUSTODIAN_TRANSFER"
+			if brokers[i].Cohort == "foreign_inst" {
+				foreignTransferDelta += brokers[i].ShareDelta
+			}
+		}
+		switch brokers[i].Cohort {
+		case "southbound":
+			snap.SouthboundShares += brokers[i].Shares
+		case "foreign_inst":
+			snap.ForeignShares += brokers[i].Shares
+		case "cn_inst":
+			snap.CNInstShares += brokers[i].Shares
+		case "internet_retail":
+			snap.InternetShares += brokers[i].Shares
+		}
+	}
+	return foreignTransferDelta
 }
 
 func extractAspNetHiddenFields(body string) url.Values {

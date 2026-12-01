@@ -103,3 +103,42 @@ func TestStreamAskUsageHookFallbackWithoutStreamOptions(t *testing.T) {
 		t.Fatalf("unexpected usage hook record: %+v", got)
 	}
 }
+
+func TestUpdateSelectionPreservesGlobalAPIKeyOnSameProvider(t *testing.T) {
+	c := NewClient(config.LLMConfig{
+		Provider:  "opencode-go",
+		BaseURL:   "https://opencode.ai/zen/go/v1",
+		APIKey:    "global-secret-key",
+		FastModel: "deepseek-v4.1-flash",
+		Providers: []config.LLMProviderPreset{
+			{Name: "opencode-go", BaseURL: "https://opencode.ai/zen/go/v1"},
+			{Name: "other", BaseURL: "https://other.example/v1", APIKey: "other-key"},
+		},
+	})
+
+	// Same provider model switch with empty preset key must NOT wipe global API key
+	c.UpdateSelection(model.ModelSelection{Provider: "opencode-go", FastModel: "glm-5"})
+	c.mu.RLock()
+	gotKey := c.cfg.APIKey
+	gotFast := c.cfg.FastModel
+	c.mu.RUnlock()
+	if gotKey != "global-secret-key" || gotFast != "glm-5" {
+		t.Fatalf("expected preserved key and updated model, got key=%q fast=%q", gotKey, gotFast)
+	}
+
+	// Switching to a different preset replaces key; switching back with empty key clears previous provider's key
+	c.UpdateSelection(model.ModelSelection{Provider: "other"})
+	c.mu.RLock()
+	otherKey := c.cfg.APIKey
+	c.mu.RUnlock()
+	if otherKey != "other-key" {
+		t.Fatalf("expected other-key, got %q", otherKey)
+	}
+	c.UpdateSelection(model.ModelSelection{Provider: "opencode-go"})
+	c.mu.RLock()
+	clearedKey := c.cfg.APIKey
+	c.mu.RUnlock()
+	if clearedKey != "" {
+		t.Fatalf("expected key to reset when changing provider without preset key, got %q", clearedKey)
+	}
+}

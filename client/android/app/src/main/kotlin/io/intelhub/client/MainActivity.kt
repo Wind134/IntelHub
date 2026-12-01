@@ -58,7 +58,7 @@ class MainActivity : FlutterActivity() {
         return try {
             val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
             existing?.secretKey ?: generateKeystoreKey()
-        } catch (_: GeneralSecurityException) {
+        } catch (_: Exception) {
             if (ks.containsAlias(keyAlias)) {
                 ks.deleteEntry(keyAlias)
             }
@@ -70,7 +70,7 @@ class MainActivity : FlutterActivity() {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         try {
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey())
-        } catch (_: GeneralSecurityException) {
+        } catch (_: Exception) {
             cipher.init(Cipher.ENCRYPT_MODE, resetKeystoreKey())
         }
         val iv = cipher.iv

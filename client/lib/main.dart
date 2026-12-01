@@ -220,7 +220,8 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   final ValueNotifier<bool> _askingNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<String> _askStatusNotifier = ValueNotifier<String>('');
   final TextEditingController _askCtrl = TextEditingController();
-  final ScrollController _detailScrollCtrl = ScrollController();
+  final ScrollController _liveDetailScrollCtrl = ScrollController();
+  final ScrollController _archiveDetailScrollCtrl = ScrollController();
   final ScrollController _liveScrollCtrl = ScrollController();
   final ScrollController _archiveScrollCtrl = ScrollController();
   final ScrollController _digestListScrollCtrl = ScrollController();
@@ -279,7 +280,8 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     _api.close();
     _liveScrollCtrl.dispose();
     _archiveScrollCtrl.dispose();
-    _detailScrollCtrl.dispose();
+    _liveDetailScrollCtrl.dispose();
+    _archiveDetailScrollCtrl.dispose();
     _digestListScrollCtrl.dispose();
     _digestContentScrollCtrl.dispose();
     _settingsScrollCtrl.dispose();
@@ -329,6 +331,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (!_authenticated || !_sessionReady) return;
       if (!_wsConnected && _api.baseUrl.trim().isNotEmpty) {
         _connectWebSocket();
       }
@@ -352,8 +355,9 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       final legacyTok = prefs.getString('api_token') ?? '';
       if (legacyTok.isNotEmpty) {
         savedToken = legacyTok;
-        await SecureVault.instance.write('auth_token', legacyTok);
-        await prefs.remove('api_token');
+        if (await SecureVault.instance.write('auth_token', legacyTok)) {
+          await prefs.remove('api_token');
+        }
       }
     }
     _loggedInUser = prefs.getString('auth_username') ?? '';
@@ -1089,9 +1093,16 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     try {
       final bounds = _dateRangeBounds(_dateRange);
       final existing = _archiveEvents.map((e) => e.id).toSet();
+      if (_sortMode == 'score_desc' && existing.length >= 200) {
+        setState(() {
+          _loadingMoreArchive = false;
+          _hasMoreArchive = false;
+        });
+        return;
+      }
       final oldestId = _archiveEvents.map((e) => e.id).reduce((a, b) => a < b ? a : b);
       final newestId = _archiveEvents.map((e) => e.id).reduce((a, b) => a > b ? a : b);
-      final requestLimit = _sortMode == 'score_desc' ? existing.length + 40 : 40;
+      final requestLimit = _sortMode == 'score_desc' ? (existing.length + 40).clamp(40, 200) : 40;
       final more = await _api.fetchEvents(
         categories: _archiveCategory == 'all' ? null : [_archiveCategory],
         minScore: _archiveMinScore > 1 ? _archiveMinScore : null,
@@ -1108,7 +1119,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       final added = more.where((e) => !existing.contains(e.id)).toList();
       setState(() {
         _archiveEvents.addAll(added);
-        _hasMoreArchive = added.isNotEmpty && more.length >= requestLimit;
+        _hasMoreArchive = added.isNotEmpty && more.length >= requestLimit && (_sortMode != 'score_desc' || _archiveEvents.length < 200);
       });
     } catch (_) {
     } finally {
@@ -1141,9 +1152,15 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     if (Platform.isWindows) {
       await WindowsTrayController.instance.showMainWindow();
     }
+    if (!_authenticated || !_sessionReady) {
+      _pendingEventCode = code;
+      return;
+    }
     try {
       final detail = await _api.fetchEventDetail(code);
-      if (!mounted) return;
+      if (!mounted || !_authenticated || !_sessionReady) return;
+      _resetAskState();
+      _jumpDetailScroll();
       _streamNotifier.value = '';
       setState(() {
         _selectedEvent = detail.event;
@@ -1160,8 +1177,10 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   }
 
   void _jumpDetailScroll() {
-    if (_detailScrollCtrl.hasClients) {
-      _detailScrollCtrl.jumpTo(0);
+    for (final ctrl in [_liveDetailScrollCtrl, _archiveDetailScrollCtrl]) {
+      if (ctrl.hasClients) {
+        ctrl.jumpTo(0);
+      }
     }
   }
 
@@ -1262,11 +1281,11 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
         _bumpDetail();
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && askGen == _askGen && _selectedEvent?.eventCode == askedEventCode) {
         _streamNotifier.value = '⚠️ 请求失败：$e';
       }
     } finally {
-      if (mounted) {
+      if (mounted && askGen == _askGen && _selectedEvent?.eventCode == askedEventCode) {
         _askingNotifier.value = false;
         _bumpDetail();
       }
@@ -1351,6 +1370,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                             'to_ts': _dateRangeBounds(_dateRange).toTs ?? 0,
                           },
                         )) {
+                          if (dialogClosed) break;
                           buf.write(delta);
                           final now = DateTime.now();
                           if (now.difference(lastFlush).inMilliseconds >= 65) {
@@ -1715,10 +1735,12 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                             );
                             if (!dialogClosed) setDlg(() => downloadedPath = saved);
                           } catch (e) {
-                            if (!dialogClosed) setDlg(() {
-                              downloadProgress = null;
-                              dlError = '下载失败：$e';
-                            });
+                            if (!dialogClosed) {
+                              setDlg(() {
+                                downloadProgress = null;
+                                dlError = '下载失败：$e';
+                              });
+                            }
                           }
                         } else {
                           await launchUrl(Uri.parse(info.assetDownloadUrl!), mode: LaunchMode.externalApplication);
@@ -1905,12 +1927,6 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
 
   /// Shared adaptive layout for Windows Desktop & Android Tablets (portrait rail + landscape split pane).
   Widget _buildAdaptiveRailBody(ColorScheme cs, {required bool useSplit, required double screenWidth}) {
-    final detailWidget = RepaintBoundary(
-      child: ValueListenableBuilder<int>(
-        valueListenable: _detailTick,
-        builder: (_, __, ___) => _buildDetailPane(),
-      ),
-    );
     const railWidth = 78.0;
     final listWidth = ((screenWidth - railWidth) * 0.38).clamp(320.0, 440.0);
 
@@ -1918,11 +1934,19 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       if (!useSplit) {
         return _buildEventListPane(isArchiveMode: isArchive, openDetailAsPage: true, showHeaderTitle: true);
       }
+      final ctrl = isArchive ? _archiveDetailScrollCtrl : _liveDetailScrollCtrl;
       return Row(
         children: [
           SizedBox(width: listWidth, child: _buildEventListPane(isArchiveMode: isArchive)),
           VerticalDivider(width: 1, color: cs.outline),
-          Expanded(child: detailWidget),
+          Expanded(
+            child: RepaintBoundary(
+              child: ValueListenableBuilder<int>(
+                valueListenable: _detailTick,
+                builder: (_, __, ___) => _buildDetailPane(controller: ctrl),
+              ),
+            ),
+          ),
         ],
       );
     }
@@ -2331,7 +2355,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   }
 
   Widget _buildDetailPane({ScrollController? controller}) {
-    final scrollCtrl = controller ?? _detailScrollCtrl;
+    final scrollCtrl = controller ?? _liveDetailScrollCtrl;
     final cs = Theme.of(context).colorScheme;
     final ev = _selectedEvent;
     if (ev == null) {
@@ -2482,7 +2506,14 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                 children: [
                   Text('AI 情报官深度追问', style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(width: 8),
-                  Text('当前模型：$_strongModel', style: Theme.of(context).textTheme.labelSmall),
+                  Flexible(
+                    child: Text(
+                      '当前模型：$_strongModel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 10),
@@ -2614,9 +2645,20 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              Text('每日内参归档', style: Theme.of(context).textTheme.titleMedium),
-              const Spacer(),
+              Expanded(
+                child: Text(
+                  '每日内参归档',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              const SizedBox(width: 8),
               FilledButton.tonalIcon(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
                 onPressed: _generatingDigest ? null : _generateTodayDigest,
                 icon: _generatingDigest
                     ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
@@ -2624,7 +2666,11 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
                 label: Text(_generatingDigest ? '生成中…' : '生成今日内参'),
               ),
               const SizedBox(width: 4),
-              IconButton(onPressed: _loadDigests, icon: const Icon(Icons.refresh_rounded, size: 18)),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: _loadDigests,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+              ),
             ],
           ),
         ),
@@ -3490,11 +3536,13 @@ class _OwnedScrollScaffold extends StatefulWidget {
 
 class _OwnedScrollScaffoldState extends State<_OwnedScrollScaffold> {
   late final ScrollController _controller;
+  String _lastEventCode = '';
 
   @override
   void initState() {
     super.initState();
     _controller = ScrollController();
+    _lastEventCode = widget.titleOf();
     widget.resetTick.addListener(_onReset);
   }
 
@@ -3508,6 +3556,9 @@ class _OwnedScrollScaffoldState extends State<_OwnedScrollScaffold> {
   }
 
   void _onReset() {
+    final cur = widget.titleOf();
+    if (cur == _lastEventCode) return;
+    _lastEventCode = cur;
     if (_controller.hasClients) {
       _controller.jumpTo(0);
     }

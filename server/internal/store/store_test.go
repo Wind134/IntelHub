@@ -146,4 +146,39 @@ func TestStoreLifecycleSearchTimelineAndBudget(t *testing.T) {
 	if len(usage.ByScene) != 2 || len(usage.ByModel) != 2 {
 		t.Fatalf("expected 2 scenes & 2 models, got scenes=%+v models=%+v", usage.ByScene, usage.ByModel)
 	}
+
+	// Limit clamping: > 200 should cap at 200 (not reset to 50)
+	for i := 0; i < 60; i++ {
+		_, err := st.InsertEvent(ctx, &model.IntelEvent{
+			SourceName:   "test",
+			Category:     "ai",
+			RawTitle:     "Batch event",
+			ZhTitle:      "批量事件",
+			CanonicalURL: "",
+			Score:        6,
+			PushStatus:   "digested",
+			PublishedAt:  now - int64(i),
+		})
+		if err != nil {
+			t.Fatalf("insert batch event %d: %v", i, err)
+		}
+	}
+	allOver200, err := st.ListEvents(ctx, model.EventFilter{Limit: 205})
+	if err != nil || len(allOver200) != 62 {
+		t.Fatalf("expected all 62 events when Limit=205 (clamped to 200), got %d err=%v", len(allOver200), err)
+	}
+
+	// Exact-ID digest ack should only acknowledge specified IDs
+	pendingAll, err := st.PendingDigestItems(ctx)
+	if err != nil || len(pendingAll) < 2 {
+		t.Fatalf("expected >= 2 pending digest items, got %d err=%v", len(pendingAll), err)
+	}
+	acked, err := st.AckDigestEventIDs(ctx, []int64{pendingAll[0].EventID})
+	if err != nil || acked != 1 {
+		t.Fatalf("expected 1 acked item, got %d err=%v", acked, err)
+	}
+	remaining, err := st.PendingDigestItems(ctx)
+	if err != nil || len(remaining) != len(pendingAll)-1 {
+		t.Fatalf("expected %d remaining pending items, got %d err=%v", len(pendingAll)-1, len(remaining), err)
+	}
 }

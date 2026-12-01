@@ -170,6 +170,11 @@ CREATE TABLE IF NOT EXISTS cap_sync_runs (
     error_msg    TEXT NOT NULL DEFAULT '',
     source_label TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS cap_migrations (
+    name       TEXT PRIMARY KEY,
+    applied_at INTEGER NOT NULL
+);
 `
 	r.st.LockWrite()
 	_, err := r.st.WriteDB().Exec(schema)
@@ -178,6 +183,7 @@ CREATE TABLE IF NOT EXISTS cap_sync_runs (
 		_, _ = r.st.WriteDB().Exec(`UPDATE cap_watchlist SET code = '0002012383' WHERE market = 'us_inst' AND code = '0001364742'`)
 		_, _ = r.st.WriteDB().Exec(`DELETE FROM cap_us_13f_filings WHERE cik = '0001364742'`)
 		_, _ = r.st.WriteDB().Exec(`DELETE FROM cap_us_13f_holdings WHERE cik = '0001364742'`)
+		r.migrateUBSB01161SnapshotsLocked()
 		// 修正此前将 UBS(B01161) 误归入 internet_retail 的历史快照行
 		_, _ = r.st.WriteDB().Exec(`UPDATE cap_hk_broker_top SET cohort = 'foreign_inst' WHERE participant_id = 'B01161'`)
 		// 清理旧版静态估算持仓种子，改为由采集器实时拉取证监会定期报告官方机构持仓结构
@@ -188,6 +194,56 @@ CREATE TABLE IF NOT EXISTS cap_sync_runs (
 		return err
 	}
 	return r.seedDefaults(context.Background())
+}
+
+// migrateUBSB01161SnapshotsLocked 在更新席位归类前，一次性将历史快照中被误计入互联网券商的 UBS(B01161) 份额及流向回拨至外资投行阵营。
+func (r *Repo) migrateUBSB01161SnapshotsLocked() {
+	const migName = "fix_ubs_b01161_ccass_snapshots_v1"
+	var applied int
+	if err := r.st.WriteDB().QueryRow(`SELECT COUNT(*) FROM cap_migrations WHERE name = ?`, migName).Scan(&applied); err != nil || applied > 0 {
+		return
+	}
+	rows, err := r.st.WriteDB().Query(`
+		SELECT b.code, b.settlement_date, b.shares, b.flow_hkd_yi,
+		       s.internet_shares,
+		       COALESCE((SELECT SUM(t.shares) FROM cap_hk_broker_top t
+		                 WHERE t.code = b.code AND t.settlement_date = b.settlement_date
+		                   AND t.cohort = 'internet_retail' AND t.participant_id <> 'B01161'), 0)
+		FROM cap_hk_broker_top b
+		JOIN cap_hk_ccass_snapshots s ON s.code = b.code AND s.settlement_date = b.settlement_date
+		WHERE b.participant_id = 'B01161' AND b.shares > 0
+	`)
+	if err != nil {
+		return
+	}
+	type migRow struct {
+		code, settleDate                    string
+		shares, flowYi, netShares, otherNet float64
+	}
+	var pending []migRow
+	for rows.Next() {
+		var m migRow
+		if rows.Scan(&m.code, &m.settleDate, &m.shares, &m.flowYi, &m.netShares, &m.otherNet) == nil {
+			pending = append(pending, m)
+		}
+	}
+	rows.Close()
+
+	for _, m := range pending {
+		if m.netShares-m.otherNet < m.shares*0.95 {
+			continue
+		}
+		_, _ = r.st.WriteDB().Exec(`
+			UPDATE cap_hk_ccass_snapshots
+			SET internet_shares = MAX(0, internet_shares - ?),
+			    foreign_shares = foreign_shares + ?,
+			    internet_flow_yi = internet_flow_yi - ?,
+			    foreign_raw_flow_yi = foreign_raw_flow_yi + ?,
+			    foreign_clean_flow_yi = foreign_clean_flow_yi + ?
+			WHERE code = ? AND settlement_date = ?
+		`, m.shares, m.shares, m.flowYi, m.flowYi, m.flowYi, m.code, m.settleDate)
+	}
+	_, _ = r.st.WriteDB().Exec(`INSERT OR IGNORE INTO cap_migrations(name, applied_at) VALUES(?, ?)`, migName, time.Now().Unix())
 }
 
 func (r *Repo) seedDefaults(ctx context.Context) error {
@@ -876,6 +932,7 @@ func (r *Repo) ListUSStockByInstitutions(ctx context.Context, symbolOrCusip stri
 		       h.filing_value_usd, h.portfolio_wt_pct, h.quarter_vwap, h.est_flow_usd,
 		       h.latest_price_usd, h.mtm_value_usd, h.source_url
 		FROM cap_us_13f_holdings h
+		INNER JOIN cap_watchlist w ON w.market = 'us_inst' AND w.code = h.cik AND w.enabled = 1
 		LEFT JOIN cap_us_13f_filings f ON f.cik = h.cik AND f.report_date = h.report_date
 		WHERE (UPPER(h.ticker) = ? OR UPPER(h.cusip) = ?) AND h.asset_class = 'EQUITY'
 		ORDER BY h.report_date DESC, h.filing_value_usd DESC

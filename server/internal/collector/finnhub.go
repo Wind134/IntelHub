@@ -73,8 +73,9 @@ func (f *FinnhubCollector) runWebSocketLoop(ctx context.Context) {
 		default:
 		}
 
+		connStart := time.Now()
 		connected, err := f.connectAndStream(ctx)
-		if connected {
+		if connected && time.Since(connStart) >= 30*time.Second {
 			backoff = 3 * time.Second
 		}
 		if ctx.Err() != nil {
@@ -125,7 +126,7 @@ func (f *FinnhubCollector) connectAndStream(ctx context.Context) (bool, error) {
 				err := conn.Ping(pctx)
 				cancel()
 				if err != nil {
-					_ = conn.Close(websocket.StatusPolicyViolation, "ping timeout")
+					_ = conn.CloseNow()
 					return
 				}
 			}
@@ -139,7 +140,7 @@ func (f *FinnhubCollector) connectAndStream(ctx context.Context) (bool, error) {
 		}
 		sub, _ := json.Marshal(map[string]string{"type": "subscribe", "symbol": sym})
 		if err := conn.Write(ctx, websocket.MessageText, sub); err != nil {
-			return true, err
+			return false, err
 		}
 	}
 	_ = f.store.UpsertSourceSuccess(ctx, "finnhub_ws", "finnhub_ws", "", "", "")
