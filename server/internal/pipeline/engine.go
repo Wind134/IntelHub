@@ -229,13 +229,13 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 	// Async multi-source cross-verification for 9-10 score breaking news
 	if !cooled && verificationStatus == "pending" && e.enricher != nil && e.enricher.Enabled() {
 		evCopy := *ev
-		go e.asyncFactCheck(ctx, evCopy)
+		go e.asyncFactCheck(ctx, evCopy, scored.VerifyQuery)
 	}
 
 	return ev
 }
 
-func (e *Engine) asyncFactCheck(ctx context.Context, ev model.IntelEvent) {
+func (e *Engine) asyncFactCheck(ctx context.Context, ev model.IntelEvent, verifyQuery string) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[pipeline] factcheck panic: %v", r)
@@ -255,9 +255,12 @@ func (e *Engine) asyncFactCheck(ctx context.Context, ev model.IntelEvent) {
 	vctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	query := ev.RawTitle
-	if len(ev.Entities) > 0 {
-		query = strings.Join(ev.Entities, " ") + " " + ev.RawTitle
+	query := strings.TrimSpace(verifyQuery)
+	if query == "" {
+		query = ev.RawTitle
+		if len(ev.Entities) > 0 {
+			query = strings.Join(ev.Entities, " ") + " " + ev.RawTitle
+		}
 	}
 	rawStatus, rawNote := e.enricher.VerifyBreaking(vctx, truncateStr(query, 120))
 	status, note := rawStatus, rawNote

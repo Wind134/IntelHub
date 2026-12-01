@@ -142,3 +142,14 @@ func TestUpdateSelectionPreservesGlobalAPIKeyOnSameProvider(t *testing.T) {
 		t.Fatalf("expected key to reset when changing provider without preset key, got %q", clearedKey)
 	}
 }
+
+func TestParseScoreJSONVerifyQuery(t *testing.T) {
+	raw := `{"score":9,"category":"world","zh_title":"特朗普呼吁避免打击伊朗","impact":"中东局势降温预期升温","entities":["Trump","Israel","Iran"],"primary_topic_key":"world:IRAN","verify_query":"Trump Israel Iran strike Netanyahu"}`
+	res, err := parseScoreJSON(raw)
+	if err != nil {
+		t.Fatalf("parseScoreJSON error: %v", err)
+	}
+	if res.VerifyQuery != "Trump Israel Iran strike Netanyahu" || res.Score != 9 {
+		t.Fatalf("unexpected parsed result: %+v", res)
+	}
+}

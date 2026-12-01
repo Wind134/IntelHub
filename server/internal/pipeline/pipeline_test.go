@@ -1,7 +1,12 @@
 package pipeline
 
 import (
+	"context"
+	"encoding/json"
 	"math/bits"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"intel-hub/internal/config"
@@ -117,5 +122,90 @@ func TestAuthoritativeDomainBoundary(t *testing.T) {
 	}
 	if got := matchAuthoritativeDomain("FT.COM", auths); got != "ft.com" {
 		t.Fatalf("FT.COM should match ft.com, got %q", got)
+	}
+}
+
+func TestNormalizeAndDefaultAuthoritativeDomains(t *testing.T) {
+	got := normalizeAuthoritativeDomains([]string{
+		"https://www.Reuters.com/world/",
+		"news.cn",
+		"reuters.com.",
+		"  ",
+		"http://cls.cn/telegraph",
+	})
+	want := []string{"reuters.com", "news.cn", "cls.cn"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("normalized domains = %v, want %v", got, want)
+	}
+
+	defaults := config.DefaultAuthoritativeDomains()
+	if matchAuthoritativeDomain("www.reuters.com", defaults) == "" ||
+		matchAuthoritativeDomain("bbc.com", defaults) == "" ||
+		matchAuthoritativeDomain("news.cn", defaults) == "" ||
+		matchAuthoritativeDomain("cls.cn", defaults) == "" ||
+		matchAuthoritativeDomain("caixin.com", defaults) == "" {
+		t.Fatalf("default whitelist missing expected international/Chinese authoritative outlets: %v", defaults)
+	}
+	if matchAuthoritativeDomain("news.qq.com", defaults) != "" ||
+		matchAuthoritativeDomain("mil.news.sina.com.cn", defaults) != "" {
+		t.Fatalf("default whitelist must NOT include general portal domains")
+	}
+}
+
+func TestVerifyBreakingTargetedWhitelistAndFallback(t *testing.T) {
+	// Case A: Stage 1 targeted Tavily search receives include_domains and confirms via Reuters
+	var gotIncludeDomains []string
+	srvConfirmed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query          string   `json:"query"`
+			IncludeDomains []string `json:"include_domains"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotIncludeDomains = req.IncludeDomains
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"title": "Trump warns Israel against new Iran strike", "url": "https://www.reuters.com/world/middle-east/test-1", "content": "..."},
+				{"title": "US officials urge restraint", "url": "https://reuters.com/world/us/test-2", "content": "..."},
+			},
+		})
+	}))
+	defer srvConfirmed.Close()
+
+	enA := NewEnricher(config.SearchConfig{TavilyAPIKey: "tvly-test"}, nil)
+	enA.tavilyEndpoint = srvConfirmed.URL
+	status, note := enA.VerifyBreaking(context.Background(), "Trump Israel Iran strike")
+	if len(gotIncludeDomains) < 30 {
+		t.Fatalf("expected Stage 1 Tavily request to include authoritative whitelist, got %d domains", len(gotIncludeDomains))
+	}
+	if status != "confirmed" || !strings.Contains(note, "已获权威源交叉印证 (reuters.com)") {
+		t.Fatalf("expected deduplicated confirmed note, got status=%q note=%q", status, note)
+	}
+
+	// Case B: Stage 1 returns empty -> Stage 2 open-web fallback surfaces portal hits as unverified
+	calls := 0
+	srvFallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		var req struct {
+			IncludeDomains []string `json:"include_domains"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if len(req.IncludeDomains) > 0 {
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{"title": "门户报道 A", "url": "https://news.qq.com/rain/a/123", "content": "..."},
+				{"title": "门户报道 B", "url": "https://mil.news.sina.com.cn/2026/456.shtml", "content": "..."},
+			},
+		})
+	}))
+	defer srvFallback.Close()
+
+	enB := NewEnricher(config.SearchConfig{TavilyAPIKey: "tvly-test"}, nil)
+	enB.tavilyEndpoint = srvFallback.URL
+	statusB, noteB := enB.VerifyBreaking(context.Background(), "Trump Israel Iran")
+	if calls != 2 || statusB != "unverified" || !strings.Contains(noteB, "检索到相关讨论但尚无主流通讯社确认") {
+		t.Fatalf("expected Stage 2 fallback unverified note after 2 calls, got calls=%d status=%q note=%q", calls, statusB, noteB)
 	}
 }

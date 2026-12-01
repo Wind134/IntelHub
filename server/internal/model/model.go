@@ -53,6 +53,7 @@ type ScoreResult struct {
 	Entities        []string `json:"entities"`
 	FollowUps       []string `json:"follow_ups,omitempty"`
 	PrimaryTopicKey string   `json:"primary_topic_key"`
+	VerifyQuery     string   `json:"verify_query,omitempty"`
 }
 
 // DigestItem represents a P2 event queued for the daily 21:00 executive digest.

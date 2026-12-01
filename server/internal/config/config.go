@@ -59,8 +59,27 @@ type LLMProviderPreset struct {
 }
 
 type SearchConfig struct {
-	BraveAPIKey  string `yaml:"brave_api_key"`
-	TavilyAPIKey string `yaml:"tavily_api_key"`
+	BraveAPIKey          string   `yaml:"brave_api_key"`
+	TavilyAPIKey         string   `yaml:"tavily_api_key"`
+	AuthoritativeDomains []string `yaml:"authoritative_domains"`
+}
+
+// DefaultAuthoritativeDomains returns the curated whitelist of global/Chinese wire agencies,
+// authoritative financial press, regulators, and tier-1 tech primary sources.
+func DefaultAuthoritativeDomains() []string {
+	return []string{
+		// International wire agencies & major finance/geopolitics outlets
+		"reuters.com", "apnews.com", "afp.com", "bloomberg.com", "wsj.com", "ft.com",
+		"cnbc.com", "bbc.com", "bbc.co.uk", "nytimes.com", "washingtonpost.com", "theguardian.com",
+		"axios.com", "politico.com", "barrons.com", "nikkei.com", "nhk.or.jp", "aljazeera.com",
+		// Chinese official wire agencies & authoritative financial outlets
+		"news.cn", "xinhuanet.com", "cctv.com", "people.com.cn", "chinanews.com.cn",
+		"caixin.com", "cls.cn", "stcn.com", "yicai.com", "thepaper.cn", "21jingji.com",
+		// Regulators, central banks & tier-1 tech primary sources
+		"sec.gov", "federalreserve.gov", "whitehouse.gov", "cisa.gov", "gov.cn", "pbc.gov.cn",
+		"csrc.gov.cn", "openai.com", "anthropic.com", "blog.google", "deepmind.google",
+		"github.com", "nvidianews.nvidia.com", "apple.com", "blogs.microsoft.com",
+	}
 }
 
 type TwitterAPIConfig struct {
@@ -139,6 +158,9 @@ func DefaultConfig() *Config {
 			StrongModel:   "deepseek-v4-pro",
 			TimeoutSec:    25,
 		},
+		Search: SearchConfig{
+			AuthoritativeDomains: DefaultAuthoritativeDomains(),
+		},
 		TwitterAPI: TwitterAPIConfig{
 			Enabled:           false,
 			ActiveIntervalSec: 120,
@@ -199,6 +221,9 @@ func Load(path string, envFiles ...string) (*Config, error) {
 	if cfg.Filters.CooldownMinutes <= 0 {
 		cfg.Filters.CooldownMinutes = 30
 	}
+	if len(cfg.Search.AuthoritativeDomains) == 0 {
+		cfg.Search.AuthoritativeDomains = DefaultAuthoritativeDomains()
+	}
 	return cfg, nil
 }
 
@@ -243,6 +268,17 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("TAVILY_API_KEY"); v != "" {
 		cfg.Search.TavilyAPIKey = v
+	}
+	if v := envStr("INTEL_AUTHORITATIVE_DOMAINS"); v != "" {
+		var domains []string
+		for _, d := range strings.Split(v, ",") {
+			if d = strings.TrimSpace(d); d != "" {
+				domains = append(domains, d)
+			}
+		}
+		if len(domains) > 0 {
+			cfg.Search.AuthoritativeDomains = domains
+		}
 	}
 	if v := envStr("TWITTERAPI_IO_KEY"); v != "" {
 		cfg.TwitterAPI.APIKey = v
