@@ -181,4 +181,26 @@ func TestStoreLifecycleSearchTimelineAndBudget(t *testing.T) {
 	if err != nil || len(remaining) != len(pendingAll)-1 {
 		t.Fatalf("expected %d remaining pending items, got %d err=%v", len(pendingAll)-1, len(remaining), err)
 	}
+
+	// Device FCM token dedup on upsert + stale-only pruning
+	if err := st.UpsertDevice(ctx, model.ClientDevice{DeviceID: "old-android", Platform: "android", FCMToken: "shared-tok"}); err != nil {
+		t.Fatalf("upsert old-android: %v", err)
+	}
+	if err := st.UpsertDevice(ctx, model.ClientDevice{DeviceID: "new-android", Platform: "android", FCMToken: "shared-tok"}); err != nil {
+		t.Fatalf("upsert new-android: %v", err)
+	}
+	devs, err := st.ListFCMDevices(ctx)
+	if err != nil || len(devs) != 1 || devs[0].DeviceID != "new-android" {
+		t.Fatalf("expected shared token deduped to new-android only, got %+v err=%v", devs, err)
+	}
+	if n, err := st.ClearDeviceFCMToken(ctx, "new-android", "wrong-tok"); err != nil || n != 0 {
+		t.Fatalf("mismatching stale token should not clear, got n=%d err=%v", n, err)
+	}
+	if n, err := st.ClearDeviceFCMToken(ctx, "new-android", "shared-tok"); err != nil || n != 1 {
+		t.Fatalf("matching stale token should clear 1 row, got n=%d err=%v", n, err)
+	}
+	devsAfter, err := st.ListFCMDevices(ctx)
+	if err != nil || len(devsAfter) != 0 {
+		t.Fatalf("expected 0 active fcm devices after clear, got %+v err=%v", devsAfter, err)
+	}
 }

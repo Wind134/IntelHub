@@ -196,6 +196,8 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 			if err != nil {
 				return
 			}
+			nowBJ := time.Now().In(shanghaiLoc)
+			var eligible []model.ClientDevice
 			for _, dev := range devices {
 				if e.Score < dev.MinPushScore {
 					continue
@@ -203,15 +205,59 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 				if !categoryAllowed(policy.Categories, e.Category) || !categoryAllowed(dev.Categories, e.Category) {
 					continue
 				}
-				if inQuietHours(dev.QuietHours, time.Now().In(shanghaiLoc)) && e.Score < 9 {
+				if inQuietHours(dev.QuietHours, nowBJ) && e.Score < 9 {
 					continue
 				}
-				if err := s.fcm.SendToDevice(nctx, dev, &e); err != nil {
-					log.Printf("[fcm] device=%s err=%v", dev.DeviceID, err)
-				}
+				eligible = append(eligible, dev)
+			}
+			if len(eligible) > 0 {
+				s.dispatchFCMToDevices(nctx, "fcm", eligible, &e)
 			}
 		}(*ev)
 	}
+}
+
+func (s *Server) dispatchFCMToDevices(ctx context.Context, tag string, devices []model.ClientDevice, ev *model.IntelEvent) (sent int, pruned int, lastErr error) {
+	if s.fcm == nil || !s.fcm.Enabled() || len(devices) == 0 {
+		return 0, 0, nil
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, dev := range devices {
+		wg.Add(1)
+		go func(d model.ClientDevice) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			err := s.fcm.SendToDevice(ctx, d, ev)
+			if err == nil {
+				mu.Lock()
+				sent++
+				mu.Unlock()
+				return
+			}
+			if notifier.IsUnregisteredFCMError(err) {
+				if _, cerr := s.store.ClearDeviceFCMToken(ctx, d.DeviceID, d.FCMToken); cerr != nil {
+					log.Printf("[%s] prune failed device=%s err=%v", tag, d.DeviceID, cerr)
+				} else {
+					mu.Lock()
+					pruned++
+					mu.Unlock()
+					log.Printf("[%s] pruned unregistered token device=%s", tag, d.DeviceID)
+				}
+				return
+			}
+			mu.Lock()
+			lastErr = err
+			mu.Unlock()
+			log.Printf("[%s] device=%s err=%v", tag, d.DeviceID, err)
+		}(dev)
+	}
+	wg.Wait()
+	log.Printf("[%s] event=%s sent=%d/%d pruned=%d", tag, ev.EventCode, sent, len(devices), pruned)
+	return sent, pruned, lastErr
 }
 
 // OnEventCorroborated silently refreshes an existing event card on connected clients without pushing a duplicate alert.
@@ -544,30 +590,21 @@ func (s *Server) handleTestFCM(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(time.Duration(delay) * time.Second)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			for _, d := range list {
-				if err := s.fcm.SendToDevice(ctx, d, testEv); err != nil {
-					log.Printf("[fcm:test] device=%s err=%v", d.DeviceID, err)
-				}
-			}
+			s.dispatchFCMToDevices(ctx, "fcm:test", list, testEv)
 		}(targets, req.DelaySec)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scheduled_delay_sec": req.DelaySec, "devices": len(targets)})
 		return
 	}
-	sent := 0
-	var lastErr string
-	for _, d := range targets {
-		if err := s.fcm.SendToDevice(r.Context(), d, testEv); err != nil {
-			lastErr = err.Error()
-			log.Printf("[fcm:test] device=%s err=%v", d.DeviceID, err)
-		} else {
-			sent++
-		}
-	}
+	sent, pruned, lastErr := s.dispatchFCMToDevices(r.Context(), "fcm:test", targets, testEv)
 	if sent == 0 {
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "FCM 发送失败: " + lastErr})
+		errMsg := "所有设备 FCM Token 已失效或发送失败"
+		if lastErr != nil {
+			errMsg = "FCM 发送失败: " + lastErr.Error()
+		}
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": errMsg, "pruned": pruned})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sent": sent})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "sent": sent, "pruned": pruned})
 }
 
 func (s *Server) handleSystemOverview(w http.ResponseWriter, r *http.Request) {

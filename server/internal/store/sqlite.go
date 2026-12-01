@@ -951,6 +951,9 @@ func (s *Store) UpsertDevice(ctx context.Context, d model.ClientDevice) error {
 		d.Categories = []string{"finance", "ai", "bigtech", "world"}
 	}
 	catsJSON, _ := json.Marshal(d.Categories)
+	if tok := strings.TrimSpace(d.FCMToken); tok != "" {
+		_, _ = s.writeDB.ExecContext(ctx, `UPDATE client_devices SET fcm_token = '' WHERE fcm_token = ? AND device_id != ?`, tok, d.DeviceID)
+	}
 	_, err := s.writeDB.ExecContext(ctx, `
 		INSERT INTO client_devices (device_id, device_name, platform, fcm_token, min_push_score, categories_json, quiet_hours, last_seen_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -964,6 +967,19 @@ func (s *Store) UpsertDevice(ctx context.Context, d model.ClientDevice) error {
 			last_seen_at = excluded.last_seen_at
 	`, d.DeviceID, d.DeviceName, d.Platform, d.FCMToken, d.MinPushScore, string(catsJSON), d.QuietHours, now, now)
 	return err
+}
+
+// ClearDeviceFCMToken clears an unregistered FCM token only if it still matches staleToken.
+func (s *Store) ClearDeviceFCMToken(ctx context.Context, deviceID, staleToken string) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE client_devices SET fcm_token = '' WHERE device_id = ? AND fcm_token = ?
+	`, deviceID, staleToken)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // ListFCMDevices returns registered Android devices with non-empty FCM tokens.

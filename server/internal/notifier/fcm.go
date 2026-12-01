@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,13 +31,21 @@ type serviceAccountKey struct {
 	TokenURI    string `json:"token_uri"`
 }
 
+// ErrFCMTokenUnregistered indicates FCM rejected the device token as expired or uninstalled (404 UNREGISTERED).
+var ErrFCMTokenUnregistered = errors.New("fcm token unregistered")
+
+func IsUnregisteredFCMError(err error) bool {
+	return errors.Is(err, ErrFCMTokenUnregistered)
+}
+
 // FCMNotifier sends high-priority Android native wake-up notifications via FCM HTTP v1
 // using pure Go stdlib JWT signing (zero heavyweight Google SDK dependencies).
 type FCMNotifier struct {
-	sa         *serviceAccountKey
-	privKey    *rsa.PrivateKey
-	projectID  string
-	httpClient *http.Client
+	sa                   *serviceAccountKey
+	privKey              *rsa.PrivateKey
+	projectID            string
+	httpClient           *http.Client
+	sendEndpointOverride string
 
 	mu          sync.Mutex
 	accessToken string
@@ -125,7 +134,9 @@ func (f *FCMNotifier) SendToDevice(ctx context.Context, device model.ClientDevic
 				"url":        ev.CanonicalURL,
 			},
 			"android": map[string]any{
-				"priority": "HIGH",
+				"priority":       "HIGH",
+				"ttl":            "3600s",
+				"direct_boot_ok": true,
 				"notification": map[string]any{
 					"channel_id":              channelID,
 					"icon":                    "ic_stat_intel",
@@ -139,7 +150,10 @@ func (f *FCMNotifier) SendToDevice(ctx context.Context, device model.ClientDevic
 	}
 
 	body, _ := json.Marshal(payload)
-	endpoint := fmt.Sprintf("https://fcm.googleapis.com/v1/projects/%s/messages:send", f.projectID)
+	endpoint := f.sendEndpointOverride
+	if endpoint == "" {
+		endpoint = fmt.Sprintf("https://fcm.googleapis.com/v1/projects/%s/messages:send", f.projectID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -153,8 +167,14 @@ func (f *FCMNotifier) SendToDevice(ctx context.Context, device model.ClientDevic
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("fcm http %d: %s", resp.StatusCode, string(raw))
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		bodyStr := strings.TrimSpace(string(raw))
+		if resp.StatusCode == http.StatusNotFound ||
+			strings.Contains(bodyStr, `"UNREGISTERED"`) ||
+			strings.Contains(bodyStr, `"NotRegistered"`) {
+			return fmt.Errorf("%w (http %d): %s", ErrFCMTokenUnregistered, resp.StatusCode, bodyStr)
+		}
+		return fmt.Errorf("fcm http %d: %s", resp.StatusCode, bodyStr)
 	}
 	return nil
 }
