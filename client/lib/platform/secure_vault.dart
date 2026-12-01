@@ -15,29 +15,29 @@ class SecureVault {
   static const MethodChannel _channel = MethodChannel('io.intelhub.client/secure');
   static const String _prefix = 'enc_v1:';
 
-  Future<void> write(String key, String value) async {
+  Future<bool> write(String key, String value) async {
     final prefs = await SharedPreferences.getInstance();
     if (value.isEmpty) {
       await prefs.remove('vault_$key');
-      return;
+      return true;
     }
     if (Platform.isWindows || Platform.isAndroid) {
       try {
         final encrypted = await _channel.invokeMethod<String>('encrypt', {'plain': value});
         if (encrypted != null && encrypted.isNotEmpty) {
-          await prefs.setString('vault_$key', '$_prefix$encrypted');
+          return await prefs.setString('vault_$key', '$_prefix$encrypted');
         } else {
           debugPrint('[SecureVault] native encrypt returned empty ($key)');
         }
-        return;
+        return false;
       } on MissingPluginException {
         // Widget test environment without native channel
       } catch (e) {
         debugPrint('[SecureVault] native encrypt failed ($key): $e');
-        return;
+        return false;
       }
     }
-    await prefs.setString('vault_$key', value);
+    return prefs.setString('vault_$key', value);
   }
 
   Future<String> read(String key) async {

@@ -201,11 +201,18 @@ func (f *FCMNotifier) getAccessToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("google oauth token status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
 	var tokResp struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   int    `json:"expires_in"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&tokResp); err != nil {
+	if err := json.Unmarshal(body, &tokResp); err != nil {
 		return "", err
 	}
 	if tokResp.AccessToken == "" {

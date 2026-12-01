@@ -139,10 +139,10 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
     };
   }, [activeCik, assetFilter, selectedDate, subTab]);
 
-  const openStockModal = (symbol: string, name: string) => {
-    setStockModal({ symbol, name });
+  const openStockModal = (queryKey: string, name: string, displayLabel?: string) => {
+    setStockModal({ symbol: displayLabel || queryKey, name });
     setStockLoading(true);
-    apiFetch<{ holdings: US13FHolding[] }>(`/api/capital/us/stocks/${encodeURIComponent(symbol)}`)
+    apiFetch<{ holdings: US13FHolding[] }>(`/api/capital/us/stocks/${encodeURIComponent(queryKey)}`)
       .then((res) => setStockHoldings(res.holdings ?? []))
       .catch(() => setStockHoldings([]))
       .finally(() => setStockLoading(false));
@@ -342,7 +342,7 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
                     sortedConsensus.slice(0, 60).map((c) => (
                       <tr
                         key={`${c.cusip}-${c.ticker}`}
-                        onClick={() => openStockModal(c.ticker || c.cusip, c.issuer_name)}
+                        onClick={() => openStockModal(c.cusip || c.ticker, c.issuer_name, c.ticker || c.cusip)}
                         className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
                       >
                         <td className="py-3 px-4">
@@ -379,7 +379,7 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
             {sortedConsensus.slice(0, 50).map((c) => (
               <button
                 key={`${c.cusip}-${c.ticker}`}
-                onClick={() => openStockModal(c.ticker || c.cusip, c.issuer_name)}
+                onClick={() => openStockModal(c.cusip || c.ticker, c.issuer_name, c.ticker || c.cusip)}
                 className="w-full text-left p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-subtle)]"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -526,7 +526,7 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
                       {instHoldings.slice(0, 80).map((h, i) => (
                         <tr
                           key={`${h.cusip}-${i}`}
-                          onClick={() => openStockModal(h.ticker || h.cusip, h.issuer_name)}
+                          onClick={() => openStockModal(h.cusip || h.ticker, h.issuer_name, h.ticker || h.cusip)}
                           className="hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer"
                         >
                           <td className="py-2.5 px-4">
@@ -562,7 +562,7 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
                   {instHoldings.slice(0, 60).map((h, i) => (
                     <button
                       key={`${h.cusip}-${i}`}
-                      onClick={() => openStockModal(h.ticker || h.cusip, h.issuer_name)}
+                      onClick={() => openStockModal(h.cusip || h.ticker, h.issuer_name, h.ticker || h.cusip)}
                       className="w-full text-left p-3.5 space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">

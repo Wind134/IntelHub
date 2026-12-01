@@ -286,8 +286,12 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		if nav <= 0 {
 			nav = em.Close
 		}
+		rowIntraday := isIntraday
+		if rowIntraday && em.QuoteDate != "" && em.QuoteDate != todayBJ {
+			rowIntraday = false
+		}
 		tradeDate := navDate
-		if isIntraday {
+		if rowIntraday {
 			tradeDate = todayBJ
 		} else if w.Exchange == "SH" && sseDate != "" {
 			// 沪市以官方份额日为准，避免份额日与净值日错位串写
@@ -366,7 +370,21 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		}
 
 		volRatio := ComputeVolRatio20(em.TurnoverRMB, prevTurnovers, elapsedMin)
-		sig := ClassifyVolumeSignal(volRatio, netFlowYi, isIntraday)
+		sig := ClassifyVolumeSignal(volRatio, netFlowYi, rowIntraday)
+		closePrice := em.Close
+		turnoverRMB := em.TurnoverRMB
+		// 非盘中且行情日期晚于当前落地日期（如 T 日尚未披露 T-1 份额/净值），保留原有该日行情成交，不以 T 日成交覆盖 T-1
+		if em.QuoteDate != "" && em.QuoteDate != tradeDate {
+			for _, ex := range existing {
+				if ex.TradeDate == tradeDate && (ex.ClosePrice > 0 || ex.TurnoverRMB > 0) {
+					closePrice = ex.ClosePrice
+					turnoverRMB = ex.TurnoverRMB
+					volRatio = ex.VolRatio20
+					sig = ex.VolumeSignal
+					break
+				}
+			}
+		}
 
 		row := CNETFDaily{
 			Code:          w.Code,
@@ -374,12 +392,12 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 			TotalShares:   primaryShares,
 			ShareDelta:    shareDelta,
 			NAV:           nav,
-			ClosePrice:    em.Close,
-			TurnoverRMB:   em.TurnoverRMB,
+			ClosePrice:    closePrice,
+			TurnoverRMB:   turnoverRMB,
 			NetFlowRMB:    netFlowYi,
 			VolRatio20:    volRatio,
 			VolumeSignal:  sig,
-			IsIntraday:    isIntraday,
+			IsIntraday:    rowIntraday,
 			VerifyStatus:  verifyStatus,
 			SourceNote:    sourceNote,
 			PrimaryShares: primaryShares,
@@ -615,6 +633,9 @@ func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches [
 		// 先填补每日官方总份额
 		touched := false
 		for i := range series {
+			if series[i].IsIntraday {
+				continue
+			}
 			if m, ok := dateShares[series[i].TradeDate]; ok {
 				if sh, exists := m[w.Code]; exists && sh > 0 {
 					series[i].TotalShares = sh
@@ -631,6 +652,9 @@ func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches [
 		// 从基准日之后逐日精确重算 ΔS(t)、Flow_ETF(t) 及两阶段量比定性
 		var updates []CNETFDaily
 		for i := 1; i < len(series); i++ {
+			if series[i].IsIntraday {
+				continue
+			}
 			if series[i].TradeDate < sinceDate {
 				if _, ok := dateShares[series[i].TradeDate]; ok {
 					updates = append(updates, series[i])
@@ -847,30 +871,17 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 		}
 		sort.Strings(sortedTSDates)
 
-		lookupShare := func(dt string) (float64, bool) {
-			if v, ok := shareMap[dt]; ok && v > 0 {
-				return v, true
-			}
-			// 若该日无新披露记录，沿用此前最近一个已披露份额
-			last := 0.0
-			for _, d := range sortedTSDates {
-				if d <= dt {
-					last = shareMap[d]
-				} else {
-					break
-				}
-			}
-			return last, last > 0
-		}
-
 		isSZ := w.Exchange == "SZ" || !strings.HasPrefix(w.Code, "5")
 		touched := false
 		for i := range series {
+			if series[i].IsIntraday {
+				continue
+			}
 			dt := series[i].TradeDate
 			if dt < startPull {
 				continue
 			}
-			tsSh, ok := lookupShare(dt)
+			tsSh, ok := lookupTushareShare(sortedTSDates, shareMap, dt)
 			if !ok {
 				continue
 			}
@@ -904,7 +915,7 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 
 		var updates []CNETFDaily
 		for i := 0; i < len(series); i++ {
-			if series[i].TradeDate < startPull {
+			if series[i].IsIntraday || series[i].TradeDate < startPull {
 				continue
 			}
 			if i > 0 {
@@ -1031,9 +1042,13 @@ func (c *CNCollector) syncInstitutionalHolderSinaFallback(ctx context.Context, c
 		return
 	}
 	sh, _ := strconv.ParseFloat(strings.TrimSpace(p.Result.Data.CYRInfo.JGCYFE), 64)
-	repDate := "2026-06-30"
-	if yr := strings.Split(p.Result.Data.CYRInfo.BDRQ, ".")[0]; len(yr) == 4 {
-		repDate = yr + "-06-30"
+	repDate := normalizeQuoteDate(p.Result.Data.CYRInfo.BDRQ)
+	if repDate == "" {
+		return
+	}
+	repType := "年报机构结构"
+	if strings.HasSuffix(repDate, "-06-30") {
+		repType = "中报机构结构"
 	}
 	repNAV := c.fetchHistoricalNAVOnOrBefore(ctx, code, "", repDate)
 	filingValYi := 0.0
@@ -1043,7 +1058,7 @@ func (c *CNCollector) syncInstitutionalHolderSinaFallback(ctx context.Context, c
 	_ = c.repo.UpsertCNETFHolder(ctx, CNETFHolder{
 		Code:          code,
 		ReportDate:    repDate,
-		ReportType:    "中报机构结构",
+		ReportType:    repType,
 		HolderName:    "机构投资者合计（定期报告官方披露）",
 		SharesHeld:    sh,
 		HoldRatioPct:  pct,
@@ -1112,14 +1127,41 @@ func eastmoneyQuoteDate(v any) string {
 	return time.Unix(ts, 0).In(shanghaiTZ).Format("2006-01-02")
 }
 
+func lookupTushareShare(sortedDates []string, shareMap map[string]float64, dt string) (float64, bool) {
+	if len(sortedDates) == 0 || dt > sortedDates[len(sortedDates)-1] {
+		return 0, false
+	}
+	if v, ok := shareMap[dt]; ok && v > 0 {
+		return v, true
+	}
+	last := 0.0
+	for _, d := range sortedDates {
+		if d <= dt {
+			last = shareMap[d]
+		} else {
+			break
+		}
+	}
+	return last, last > 0
+}
+
 func normalizeQuoteDate(raw string) string {
 	s := strings.TrimSpace(raw)
-	s = strings.ReplaceAll(s, "/", "-")
-	if len(s) == 8 && !strings.Contains(s, "-") {
-		return s[:4] + "-" + s[4:6] + "-" + s[6:8]
-	}
+	s = strings.NewReplacer("/", "-", ".", "-").Replace(s)
 	if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
 		return s[:10]
+	}
+	if len(s) >= 8 {
+		allDigits := true
+		for i := 0; i < 8; i++ {
+			if s[i] < '0' || s[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return s[:4] + "-" + s[4:6] + "-" + s[6:8]
+		}
 	}
 	return ""
 }

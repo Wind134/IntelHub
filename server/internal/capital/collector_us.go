@@ -104,7 +104,14 @@ func (c *USCollector) ensureTickerMap(ctx context.Context) {
 			}
 		}
 	}
-	// 常用高频 13F 缩写别名补充
+	addDefaultUS13FAliases(m)
+	c.mu.Lock()
+	c.name2Ticker = m
+	c.mu.Unlock()
+}
+
+func addDefaultUS13FAliases(m map[string]string) {
+	// 常用高频 13F 缩写别名补充（统一归一化后再写入，确保停用词/符号完全对齐 lookupTicker）
 	aliases := map[string]string{
 		"APPLE": "AAPL", "MICROSOFT": "MSFT", "NVIDIA": "NVDA", "ALPHABET": "GOOGL",
 		"AMAZON COM": "AMZN", "META PLATFORMS": "META", "TESLA": "TSLA",
@@ -118,11 +125,10 @@ func (c *USCollector) ensureTickerMap(ctx context.Context) {
 		"INVESCO QQQ": "QQQ", "ISHARES CORE S&P 500": "IVV",
 	}
 	for k, v := range aliases {
-		m[k] = v
+		if nk := normalizeIssuerName(k); nk != "" {
+			m[nk] = v
+		}
 	}
-	c.mu.Lock()
-	c.name2Ticker = m
-	c.mu.Unlock()
 }
 
 func (c *USCollector) lookupTicker(issuer string) string {
@@ -154,7 +160,7 @@ func normalizeIssuerName(s string) string {
 	stop := map[string]bool{
 		"INC": true, "CORP": true, "CORPORATION": true, "CO": true, "LTD": true,
 		"LIMITED": true, "PLC": true, "NV": true, "SA": true, "AG": true,
-		"HOLDINGS": true, "HOLDING": true, "HLDGS": true, "CL": true, "CLASS": true,
+		"HOLDINGS": true, "HOLDING": true, "HLDGS": true, "HLDG": true, "CL": true, "CLASS": true,
 		"COM": true, "NEW": true, "DEL": true, "THE": true, "GROUP": true, "GRP": true,
 		"SPONSORED": true, "ADR": true, "ADS": true, "SHS": true,
 	}
@@ -418,7 +424,11 @@ func (c *USCollector) syncOneInstitution(ctx context.Context, w WatchItem) (stri
 	var prevRows []raw13FRow
 	var prevURL string
 	if len(targets) >= 2 {
-		prevRows, prevURL, _ = c.fetchAndParse13F(ctx, cikNum, targets[1].Accession)
+		var prevErr error
+		prevRows, prevURL, prevErr = c.fetchAndParse13F(ctx, cikNum, targets[1].Accession)
+		if prevErr != nil {
+			return "", fmt.Errorf("fetch prev 13F (%s): %w", targets[1].ReportDate, prevErr)
+		}
 	}
 	var olderRows []raw13FRow
 	if len(targets) >= 3 {

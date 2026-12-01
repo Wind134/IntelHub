@@ -57,7 +57,8 @@ function isSZBaselineOnly(etf: CNETFSummary): boolean {
     etf.exchange === 'SZ' &&
     Math.abs(etf.flow_1d_yi) < 0.0001 &&
     Math.abs(etf.flow_5d_yi) < 0.0001 &&
-    Math.abs(etf.flow_20d_yi) < 0.0001
+    Math.abs(etf.flow_20d_yi) < 0.0001 &&
+    Math.abs(etf.flow_60d_yi) < 0.0001
   );
 }
 
@@ -510,10 +511,8 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
               onClick={() => {
                 setWin(w);
                 const flowKey = ({ '1d': 'flow_1d_yi', '5d': 'flow_5d_yi', '20d': 'flow_20d_yi', '60d': 'flow_60d_yi' } as const)[w];
-                if (sortKey.startsWith('flow_')) setSortKey(flowKey);
-                if (w === '1d') { setSortKey('flow_1d_yi'); setSortDir('desc'); }
-                else if (w === '5d') { setSortKey('flow_5d_yi'); setSortDir('desc'); }
-                else if (w === '20d') { setSortKey('flow_20d_yi'); setSortDir('desc'); }
+                setSortKey(flowKey);
+                setSortDir('desc');
               }}
               className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
                 win === w
@@ -609,13 +608,13 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
             <tbody className="divide-y divide-[var(--border-subtle)]">
               {loading ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={9} className="py-10 text-center text-xs text-slate-400">
                     正在加载 A 股国家队 ETF 数据...
                   </td>
                 </tr>
               ) : filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
+                  <td colSpan={9} className="py-10 text-center text-xs text-slate-400">
                     暂无数据，请前往「自选与状态」触发首次同步或等待后台回填完成
                   </td>
                 </tr>
@@ -655,6 +654,9 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
                     </td>
                     <td className={`py-3 px-3 text-right tabular-nums ${szBase ? 'text-slate-400 text-xs' : flowColorClass(etf.flow_20d_yi)}`}>
                       {szBase ? '--' : fmtRMBYi(etf.flow_20d_yi, true)}
+                    </td>
+                    <td className={`py-3 px-3 text-right tabular-nums ${szBase ? 'text-slate-400 text-xs' : flowColorClass(etf.flow_60d_yi)}`}>
+                      {szBase ? '--' : fmtRMBYi(etf.flow_60d_yi, true)}
                     </td>
                     <td className="py-3 px-3 text-center">
                       <SignalBadge signal={etf.volume_signal} ratio={etf.vol_ratio_20} />

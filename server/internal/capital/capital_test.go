@@ -214,3 +214,74 @@ func TestManualSyncQueueSingleShot(t *testing.T) {
 		t.Fatalf("us should queue independently, got %v", q)
 	}
 }
+
+func TestNormalizeQuoteDateAndLookupShareBounds(t *testing.T) {
+	cases := map[string]string{
+		"20261130150000": "2026-11-30", // Tencent 14-digit timestamp
+		"2026.12.31":     "2026-12-31", // Sina dot format
+		"2026/06/30":     "2026-06-30",
+		"20261127":       "2026-11-27",
+		"bad":            "",
+	}
+	for in, want := range cases {
+		if got := normalizeQuoteDate(in); got != want {
+			t.Fatalf("normalizeQuoteDate(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	sortedDates := []string{"2026-11-26", "2026-11-28"}
+	shareMap := map[string]float64{"2026-11-26": 1000, "2026-11-28": 1200}
+	if v, ok := lookupTushareShare(sortedDates, shareMap, "2026-11-27"); !ok || v != 1000 {
+		t.Fatalf("2026-11-27 gap day should carry forward 1000, got %v ok=%v", v, ok)
+	}
+	if v, ok := lookupTushareShare(sortedDates, shareMap, "2026-11-30"); ok || v != 0 {
+		t.Fatalf("2026-11-30 beyond latest TS date must NOT carry forward, got %v ok=%v", v, ok)
+	}
+}
+
+func TestHKTransferCohortMathAndCJKRuneTruncation(t *testing.T) {
+	// Foreign-to-foreign transfer should cancel in ForeignShares, so signed foreignTransferDelta == 0
+	var snapFF HKCCASSSnapshot
+	brokersFF := []HKBrokerPosition{
+		{ParticipantID: "C00001", Cohort: "foreign_inst", Shares: 100, ShareDelta: -50},
+		{ParticipantID: "C00010", Cohort: "foreign_inst", Shares: 250, ShareDelta: 50},
+	}
+	if delta := aggregateHKSnapshotCohorts(&snapFF, brokersFF, map[string]bool{"C00001": true, "C00010": true}); delta != 0 {
+		t.Fatalf("expected 0 net foreignTransferDelta on foreign-to-foreign transfer, got %v", delta)
+	}
+
+	// Cross-cohort transfer (internet_retail -> foreign_inst) should isolate only foreign_inst delta (+50)
+	var snapCross HKCCASSSnapshot
+	brokersCross := []HKBrokerPosition{
+		{ParticipantID: "B01955", Cohort: "internet_retail", Shares: 40, ShareDelta: -50},
+		{ParticipantID: "C00010", Cohort: "foreign_inst", Shares: 250, ShareDelta: 50},
+	}
+	if delta := aggregateHKSnapshotCohorts(&snapCross, brokersCross, map[string]bool{"B01955": true, "C00010": true}); delta != 50 {
+		t.Fatalf("expected +50 foreignTransferDelta on cross-cohort transfer, got %v", delta)
+	}
+
+	// Non-participant CJK name longer than 20 bytes must truncate cleanly on rune boundaries (valid UTF-8)
+	html := `<table><tr><td><div class="mobile-list-body"></div></td><td><div class="mobile-list-body">香港中央結算非參與者測試超長名稱有限公司</div></td><td><div class="mobile-list-body">10,000</div></td><td><div class="mobile-list-body">1.2%</div></td></tr></table>`
+	parsed := parseCCASSHTML(html, "00700", "2026-11-28")
+	if len(parsed) != 1 || len([]rune(parsed[0].ParticipantID)) != 20 {
+		t.Fatalf("expected 20-rune valid UTF-8 pid, got %+v", parsed)
+	}
+}
+
+func TestNormalizedUS13FAliasesMatchLookup(t *testing.T) {
+	m := map[string]string{}
+	addDefaultUS13FAliases(m)
+	c := &USCollector{name2Ticker: m}
+	cases := map[string]string{
+		"AMAZON COM INC":        "AMZN",
+		"ALIBABA GROUP HLDG":    "BABA",
+		"JD COM INC":            "JD",
+		"SPDR S&P 500":           "SPY",
+		"ISHARES CORE S&P 500":  "IVV",
+	}
+	for issuer, want := range cases {
+		if got := c.lookupTicker(issuer); got != want {
+			t.Fatalf("lookupTicker(%q) = %q, want %q", issuer, got, want)
+		}
+	}
+}

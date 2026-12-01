@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"intel-hub/internal/config"
@@ -238,6 +239,7 @@ func (c *Client) UpdateSelection(sel model.ModelSelection) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if strings.TrimSpace(sel.Provider) != "" {
+		prevProvider := c.cfg.Provider
 		c.cfg.Provider = strings.TrimSpace(sel.Provider)
 		for _, p := range c.cfg.Providers {
 			if p.Name == c.cfg.Provider {
@@ -248,7 +250,11 @@ func (c *Client) UpdateSelection(sel model.ModelSelection) {
 				if key == "" && p.APIKeyEnv != "" {
 					key = strings.TrimSpace(os.Getenv(p.APIKeyEnv))
 				}
-				c.cfg.APIKey = key
+				if key != "" {
+					c.cfg.APIKey = key
+				} else if c.cfg.Provider != prevProvider {
+					c.cfg.APIKey = ""
+				}
 				break
 			}
 		}
@@ -583,7 +589,9 @@ func (c *Client) streamOnce(ctx context.Context, streamClient *http.Client, base
 	body, _ := json.Marshal(payload)
 
 	endpoint := strings.TrimRight(baseURL, "/") + "/chat/completions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	reqCtx, reqCancel := context.WithCancel(ctx)
+	defer reqCancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return "", usageStats{}, err
 	}
@@ -607,15 +615,14 @@ func (c *Client) streamOnce(ctx context.Context, streamClient *http.Client, base
 
 	var full strings.Builder
 	var usage usageStats
-	watchCtx, watchCancel := context.WithCancel(ctx)
-	defer watchCancel()
+	var timedOut atomic.Bool
 	activity := make(chan struct{}, 1)
 	go func() {
 		timer := time.NewTimer(90 * time.Second)
 		defer timer.Stop()
 		for {
 			select {
-			case <-watchCtx.Done():
+			case <-reqCtx.Done():
 				return
 			case <-activity:
 				if !timer.Stop() {
@@ -626,8 +633,8 @@ func (c *Client) streamOnce(ctx context.Context, streamClient *http.Client, base
 				}
 				timer.Reset(90 * time.Second)
 			case <-timer.C:
-				watchCancel()
-				_ = resp.Body.Close()
+				timedOut.Store(true)
+				reqCancel()
 				return
 			}
 		}
@@ -678,6 +685,9 @@ func (c *Client) streamOnce(ctx context.Context, streamClient *http.Client, base
 				}
 			}
 		}
+	}
+	if timedOut.Load() {
+		return full.String(), usage, fmt.Errorf("llm stream idle timeout (%s)", modelName)
 	}
 	return full.String(), usage, sc.Err()
 }

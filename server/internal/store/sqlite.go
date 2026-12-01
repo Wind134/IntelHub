@@ -635,8 +635,10 @@ SELECT e.id, e.event_code, e.source_name, e.category, e.raw_title, e.zh_title, e
 // ListEvents performs cursor-based or multi-faceted historical queries across the full archive.
 func (s *Store) ListEvents(ctx context.Context, f model.EventFilter) ([]model.IntelEvent, error) {
 	limit := f.Limit
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 50
+	} else if limit > 200 {
+		limit = 200
 	}
 
 	useFTS := strings.TrimSpace(f.Query) != ""
@@ -821,6 +823,28 @@ func (s *Store) AckDigestItems(ctx context.Context, untilTS int64) (int64, error
 	res, err := s.writeDB.ExecContext(ctx, `
 		UPDATE digest_queue SET digested_at = ? WHERE digested_at IS NULL AND created_at <= ?
 	`, time.Now().Unix(), untilTS)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// AckDigestEventIDs marks exact pending digest items by event_id as digested.
+func (s *Store) AckDigestEventIDs(ctx context.Context, eventIDs []int64) (int64, error) {
+	if len(eventIDs) == 0 {
+		return 0, nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	placeholders := make([]string, len(eventIDs))
+	args := make([]any, 0, len(eventIDs)+1)
+	args = append(args, time.Now().Unix())
+	for i, id := range eventIDs {
+		placeholders[i] = "?"
+		args = append(args, id)
+	}
+	q := fmt.Sprintf(`UPDATE digest_queue SET digested_at = ? WHERE digested_at IS NULL AND event_id IN (%s)`, strings.Join(placeholders, ","))
+	res, err := s.writeDB.ExecContext(ctx, q, args...)
 	if err != nil {
 		return 0, err
 	}

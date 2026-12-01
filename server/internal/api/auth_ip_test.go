@@ -30,3 +30,16 @@ func TestClientIPTrustsForwardedHeadersFromLoopback(t *testing.T) {
 		t.Fatalf("loopback proxy should prefer CF-Connecting-IP, got %q", got)
 	}
 }
+
+func TestShouldSuppressPushStatuses(t *testing.T) {
+	for _, st := range []string{"cooled_down", "archived", "silent_baseline"} {
+		if !shouldSuppressPush(st) {
+			t.Fatalf("expected pushStatus %q to be suppressed", st)
+		}
+	}
+	for _, st := range []string{"pushed", "digested", ""} {
+		if shouldSuppressPush(st) {
+			t.Fatalf("expected pushStatus %q not to be suppressed", st)
+		}
+	}
+}

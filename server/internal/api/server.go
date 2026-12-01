@@ -23,6 +23,8 @@ import (
 	"intel-hub/internal/store"
 )
 
+var shanghaiLoc = time.FixedZone("Asia/Shanghai", 8*3600)
+
 // Server exposes REST, Full Historical Search, Entity Timeline, WebSocket Stream, and SSE AI Ask APIs.
 type Server struct {
 	cfg      *config.Config
@@ -91,11 +93,9 @@ func (s *Server) GenerateTodayDigest(ctx context.Context) (model.DailyDigest, er
 	s.digestMu.Lock()
 	defer s.digestMu.Unlock()
 
-	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
-	nowBJ := time.Now().In(shanghai)
+	nowBJ := time.Now().In(shanghaiLoc)
 	dateStr := nowBJ.Format("2006-01-02")
-	ackUntil := time.Now().Unix()
-	sinceTS := ackUntil - 24*3600
+	sinceTS := time.Now().Unix() - 24*3600
 
 	p1Events, _ := s.store.ListEvents(ctx, model.EventFilter{
 		MinScore: 8,
@@ -131,7 +131,13 @@ func (s *Server) GenerateTodayDigest(ctx context.Context) (model.DailyDigest, er
 	if err := s.store.SaveDailyDigest(ctx, digest); err != nil {
 		return model.DailyDigest{}, err
 	}
-	_, _ = s.store.AckDigestItems(ctx, ackUntil)
+	ackIDs := make([]int64, 0, len(recentP2))
+	for _, it := range recentP2 {
+		if it.EventID > 0 {
+			ackIDs = append(ackIDs, it.EventID)
+		}
+	}
+	_, _ = s.store.AckDigestEventIDs(ctx, ackIDs)
 	log.Printf("[digest] generated %s (%d items) via %s", dateStr, digest.EventCount, modelUsed)
 
 	policy := s.GetNotificationPolicy()
@@ -147,6 +153,10 @@ func (s *Server) GenerateTodayDigest(ctx context.Context) (model.DailyDigest, er
 	return digest, nil
 }
 
+func shouldSuppressPush(pushStatus string) bool {
+	return pushStatus == "cooled_down" || pushStatus == "archived" || pushStatus == "silent_baseline"
+}
+
 // OnEventCreated implements pipeline.EventSink for real-time delivery to WS clients, Android FCM, and Feishu.
 func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 	s.hub.Broadcast(model.StreamMessage{
@@ -155,7 +165,7 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 		Event: ev,
 	})
 
-	if ev.PushStatus == "cooled_down" {
+	if shouldSuppressPush(ev.PushStatus) {
 		return
 	}
 
@@ -193,7 +203,7 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 				if !categoryAllowed(policy.Categories, e.Category) || !categoryAllowed(dev.Categories, e.Category) {
 					continue
 				}
-				if inQuietHours(dev.QuietHours, time.Now()) && e.Score < 9 {
+				if inQuietHours(dev.QuietHours, time.Now().In(shanghaiLoc)) && e.Score < 9 {
 					continue
 				}
 				if err := s.fcm.SendToDevice(nctx, dev, &e); err != nil {
@@ -748,9 +758,13 @@ func (s *Server) streamSSEWithPrep(
 	w.WriteHeader(http.StatusOK)
 
 	var writeMu sync.Mutex
+	var streamClosed bool
 	writeRaw := func(raw string) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		if streamClosed {
+			return io.ErrClosedPipe
+		}
 		_, err := io.WriteString(w, raw)
 		if err == nil {
 			flusher.Flush()
@@ -767,7 +781,9 @@ func (s *Server) streamSSEWithPrep(
 
 	// 10s heartbeat ticker prevents idle connection drops during web search or slow LLM TTFT.
 	hbStop := make(chan struct{})
+	hbDone := make(chan struct{})
 	go func() {
+		defer close(hbDone)
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -781,7 +797,13 @@ func (s *Server) streamSSEWithPrep(
 			}
 		}
 	}()
-	defer close(hbStop)
+	defer func() {
+		writeMu.Lock()
+		streamClosed = true
+		writeMu.Unlock()
+		close(hbStop)
+		<-hbDone
+	}()
 
 	sysPrompt, userPrompt, history, onDone := prepare(func(status string) {
 		_ = writeData(map[string]string{"status": status})

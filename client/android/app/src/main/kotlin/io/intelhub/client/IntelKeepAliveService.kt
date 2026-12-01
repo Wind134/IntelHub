@@ -52,16 +52,27 @@ class IntelKeepAliveService : Service() {
             }
         } catch (_: Exception) {
             stopSelf(startId)
+            return START_NOT_STICKY
         }
         return START_STICKY
     }
 
+    private fun stopForTimeout() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
+    }
+
     override fun onTimeout(startId: Int) {
-        stopSelf(startId)
+        stopForTimeout()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopSelf(startId)
+        stopForTimeout()
     }
 
     private fun ensureChannel() {

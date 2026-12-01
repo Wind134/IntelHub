@@ -79,12 +79,8 @@ func (e *Enricher) VerifyBreaking(ctx context.Context, query string) (status str
 	var confirmedDomains []string
 	var headlines []string
 	for _, h := range hits {
-		d := strings.ToLower(h.Domain)
-		for _, auth := range authoritative {
-			if strings.Contains(d, auth) {
-				confirmedDomains = append(confirmedDomains, auth)
-				break
-			}
+		if auth := matchAuthoritativeDomain(h.Domain, authoritative); auth != "" {
+			confirmedDomains = append(confirmedDomains, auth)
 		}
 		if len(headlines) < 2 {
 			headlines = append(headlines, fmt.Sprintf("[%s] %s", h.Domain, h.Title))
@@ -94,6 +90,16 @@ func (e *Enricher) VerifyBreaking(ctx context.Context, query string) (status str
 		return "confirmed", fmt.Sprintf("已获权威源交叉印证 (%s)：%s", strings.Join(confirmedDomains, ", "), strings.Join(headlines, " | "))
 	}
 	return "unverified", fmt.Sprintf("检索到相关讨论但尚无主流通讯社确认：%s", strings.Join(headlines, " | "))
+}
+
+func matchAuthoritativeDomain(domain string, authoritative []string) string {
+	d := strings.ToLower(strings.TrimSpace(domain))
+	for _, auth := range authoritative {
+		if d == auth || strings.HasSuffix(d, "."+auth) {
+			return auth
+		}
+	}
+	return ""
 }
 
 func (e *Enricher) searchBrave(ctx context.Context, query string) ([]SearchResult, error) {
