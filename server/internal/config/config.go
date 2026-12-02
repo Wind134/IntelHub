@@ -427,6 +427,12 @@ func applyEnvOverrides(cfg *Config) {
 	if v := envStr("CF_ZONE_ID"); v != "" {
 		cfg.HA.Cloudflare.ZoneID = v
 	}
+	if v := envStr("CF_PRIMARY_TARGET"); v != "" {
+		cfg.HA.Cloudflare.PrimaryTarget = v
+	}
+	if v := envStr("CF_STANDBY_TARGET"); v != "" {
+		cfg.HA.Cloudflare.StandbyTarget = v
+	}
 }
 
 func expandPath(p string) string {
