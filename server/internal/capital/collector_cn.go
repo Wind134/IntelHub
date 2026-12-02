@@ -446,24 +446,82 @@ type emQuote struct {
 	QuoteDate   string // 行情日期（北京时间 YYYY-MM-DD），休市时为上一交易日
 }
 
-func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchItem) (map[string]emQuote, error) {
-	secids := make([]string, 0, len(watches))
-	for _, w := range watches {
-		prefix := "0"
-		if w.Exchange == "SH" || strings.HasPrefix(w.Code, "5") {
-			prefix = "1"
-		}
-		secids = append(secids, prefix+"."+w.Code)
-	}
-	u := "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f6,f12,f20,f38,f124&secids=" + url.QueryEscape(strings.Join(secids, ","))
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+const (
+	// 2026-12 起东财 /api/qt/ulist.np/get 在本机各出口（直连/代理/VPS）均被断连，
+	// 改用 /api/qt/ulist/get + 完整参数后可用；该接口单次 secids 超过约 13 只时也会被断，
+	// 因此按 12 只一批请求后合并。
+	emUlistEndpoint = "https://push2.eastmoney.com/api/qt/ulist/get"
+	emUlistToken    = "bd1d9ddb04089700cf9c27f6f7426281"
+	emUlistBatch    = 12
+)
 
+func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchItem) (map[string]emQuote, error) {
+	out := make(map[string]emQuote, len(watches))
+	for start := 0; start < len(watches); start += emUlistBatch {
+		end := start + emUlistBatch
+		if end > len(watches) {
+			end = len(watches)
+		}
+		secids := make([]string, 0, end-start)
+		for _, w := range watches[start:end] {
+			prefix := "0"
+			if w.Exchange == "SH" || strings.HasPrefix(w.Code, "5") {
+				prefix = "1"
+			}
+			secids = append(secids, prefix+"."+w.Code)
+		}
+		batch, err := c.fetchEMUlistBatch(ctx, secids)
+		if err != nil {
+			return nil, err
+		}
+		for code, q := range batch {
+			out[code] = q
+		}
+	}
+	return out, nil
+}
+
+func (c *CNCollector) fetchEMUlistBatch(ctx context.Context, secids []string) (map[string]emQuote, error) {
+	u := emUlistEndpoint + "?fltt=2&invt=2&fields=f2,f6,f12,f13,f20,f38,f124&secids=" +
+		url.QueryEscape(strings.Join(secids, ",")) +
+		"&pn=1&pz=60&po=1&np=1&ut=" + emUlistToken + "&dect=1"
+
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 3 * time.Second):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("eastmoney ulist http %d", resp.StatusCode)
+			resp.Body.Close()
+			continue
+		}
+		batch, decErr := decodeEMUlist(resp.Body)
+		resp.Body.Close()
+		if decErr != nil {
+			lastErr = decErr
+			continue
+		}
+		return batch, nil
+	}
+	return nil, fmt.Errorf("eastmoney ulist failed after retries: %w", lastErr)
+}
+
+func decodeEMUlist(r io.Reader) (map[string]emQuote, error) {
 	var payload struct {
 		Data struct {
 			Diff []struct {
@@ -475,7 +533,7 @@ func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchI
 			} `json:"diff"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r, 2*1024*1024)).Decode(&payload); err != nil {
 		return nil, err
 	}
 	out := make(map[string]emQuote, len(payload.Data.Diff))
