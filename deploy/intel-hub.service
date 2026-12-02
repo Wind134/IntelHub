@@ -5,12 +5,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Avoid HTTP/2 stream resets on some upstream quote APIs
+Environment=GODEBUG=http2client=0
 EnvironmentFile=-%h/.hermes/.env
 EnvironmentFile=-%h/.hermes/intel/.env
 ExecStart=%h/.local/bin/intel-hub serve --config %h/.hermes/intel/config.yaml
 Restart=always
 RestartSec=5
-MemoryMax=128M
+MemoryMax=512M
 StandardOutput=journal
 StandardError=journal
 
