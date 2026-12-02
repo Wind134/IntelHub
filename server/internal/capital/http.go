@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"intel-hub/internal/config"
+	"intel-hub/internal/ha"
 	"intel-hub/internal/store"
 )
 
@@ -193,7 +194,7 @@ func (s *WebServer) Handler() http.Handler {
 			_, _ = w.Write(idx)
 		})
 	}
-	return withMaxBody(mux, 1<<20)
+	return withMaxBody(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux), 1<<20)
 }
 
 type sessCtxKey struct{}

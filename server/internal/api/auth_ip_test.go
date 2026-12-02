@@ -1,8 +1,14 @@
 package api
 
 import (
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"intel-hub/internal/config"
+	"intel-hub/internal/model"
+	"intel-hub/internal/store"
 )
 
 func TestClientIPIgnoresSpoofedForwardedHeaders(t *testing.T) {
@@ -41,5 +47,37 @@ func TestShouldSuppressPushStatuses(t *testing.T) {
 		if shouldSuppressPush(st) {
 			t.Fatalf("expected pushStatus %q not to be suppressed", st)
 		}
+	}
+}
+
+func TestHandleHealthReportsHANodeMetadata(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir + "/health_test.db")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.HA.Role = "primary"
+	cfg.HA.NodeID = "primary-node"
+
+	srv := NewServer(cfg, st, NewHub(), nil, nil, nil, nil)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", rec.Code)
+	}
+	if got := rec.Header().Get("X-IntelHub-Node"); got != "primary-node" {
+		t.Fatalf("expected X-IntelHub-Node=primary-node, got %q", got)
+	}
+	var report model.HealthReport
+	if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if !report.OK || report.Role != "primary" || report.NodeID != "primary-node" || report.ReadOnly {
+		t.Fatalf("unexpected health report: %+v", report)
 	}
 }

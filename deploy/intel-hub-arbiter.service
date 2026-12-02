@@ -1,0 +1,15 @@
+[Unit]
+Description=Intel-Hub Standby Dual-Path HA Failover Arbiter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/intel-hub ha-arbiter -config %h/.hermes/intel/config.yaml
+Restart=always
+RestartSec=5
+EnvironmentFile=-%h/.hermes/intel/ha.env
+Environment=GODEBUG=http2client=0
+
+[Install]
+WantedBy=default.target

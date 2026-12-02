@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 
 	"intel-hub/internal/config"
+	"intel-hub/internal/ha"
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
@@ -39,6 +40,7 @@ type Server struct {
 	policy      model.NotificationPolicy
 	authLimiter *authRateLimiter
 	digestMu    sync.Mutex
+	startedAt   time.Time
 }
 
 func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client, en *pipeline.Enricher, feishu *notifier.FeishuNotifier, fcm *notifier.FCMNotifier) *Server {
@@ -55,6 +57,7 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 		feishu:      feishu,
 		fcm:         fcm,
 		authLimiter: newAuthRateLimiter(),
+		startedAt:   time.Now(),
 		policy: model.NotificationPolicy{
 			MinPushScore:           minScore,
 			Categories:             []string{"finance", "ai", "bigtech", "world"},
@@ -320,7 +323,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/settings/notifications", s.auth(s.handleUpdateNotificationPolicy))
 	mux.HandleFunc("GET /api/v1/stream", s.auth(s.handleStream))
 
-	return withMaxBody(withCORS(mux), 1<<20)
+	return withMaxBody(withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20)
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
@@ -374,11 +377,26 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"service": "intel-hub",
-		"ts":      time.Now().Unix(),
-	})
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+
+	latestTS, dbErr := s.store.LatestEventTimestamp(ctx)
+	ok := dbErr == nil
+	report := model.HealthReport{
+		OK:         ok,
+		Service:    "intel-hub",
+		Role:       s.cfg.NormalizedRole(),
+		NodeID:     s.cfg.EffectiveNodeID(),
+		ReadOnly:   s.store.IsReadOnly(),
+		DBLatestTS: latestTS,
+		UptimeSec:  int64(time.Since(s.startedAt).Seconds()),
+		TS:         time.Now().Unix(),
+	}
+	status := http.StatusOK
+	if !ok {
+		status = http.StatusServiceUnavailable
+	}
+	writeJSON(w, status, report)
 }
 
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {

@@ -204,3 +204,42 @@ func TestStoreLifecycleSearchTimelineAndBudget(t *testing.T) {
 		t.Fatalf("expected 0 active fcm devices after clear, got %+v err=%v", devsAfter, err)
 	}
 }
+
+func TestOpenReadOnlyRejectsWrites(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := dir + "/ro_test.db"
+	rw, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("open rw store: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := rw.InsertEvent(ctx, &model.IntelEvent{
+		SourceName:  "test",
+		Category:    "finance",
+		RawTitle:    "RO Check",
+		ZhTitle:     "只读测试",
+		Score:       7,
+		PushStatus:  "pushed",
+		PublishedAt: 1700000123,
+	}); err != nil {
+		t.Fatalf("insert event: %v", err)
+	}
+	_ = rw.Close()
+
+	ro, err := OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("open read-only store: %v", err)
+	}
+	defer ro.Close()
+
+	if !ro.IsReadOnly() {
+		t.Fatalf("expected IsReadOnly()=true")
+	}
+	latest, err := ro.LatestEventTimestamp(ctx)
+	if err != nil || latest != 1700000123 {
+		t.Fatalf("expected LatestEventTimestamp=1700000123, got %d err=%v", latest, err)
+	}
+	if _, err := ro.ReadDB().ExecContext(ctx, `DELETE FROM intel_events`); err == nil {
+		t.Fatalf("expected write on read-only connection to fail")
+	}
+}

@@ -122,6 +122,54 @@ func (s *Store) WriteDB() *sql.DB { return s.writeDB }
 func (s *Store) LockWrite()       { s.writeMu.Lock() }
 func (s *Store) UnlockWrite()     { s.writeMu.Unlock() }
 
+// IsReadOnly reports whether the store was opened in standby read-only mode.
+func (s *Store) IsReadOnly() bool { return s == nil || s.writeDB == nil }
+
+// OpenReadOnly opens an existing SQLite database without write connections or DDL migrations.
+func OpenReadOnly(dbPath string) (*Store, error) {
+	if dbPath == "" {
+		return nil, fmt.Errorf("db_path is empty")
+	}
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+		if _, err := os.Stat(dbPath); err != nil {
+			return nil, fmt.Errorf("stat read-only db %s: %w", dbPath, err)
+		}
+	}
+	slash := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(filepath.ToSlash(dbPath))
+	dsn := dbPath
+	if !strings.HasPrefix(dbPath, "file:") && dbPath != ":memory:" {
+		dsn = "file:" + slash
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	dsn += sep + "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	rdb, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open read-only sqlite: %w", err)
+	}
+	rdb.SetMaxOpenConns(4)
+	rdb.SetMaxIdleConns(2)
+	if err := rdb.Ping(); err != nil {
+		_ = rdb.Close()
+		return nil, fmt.Errorf("ping read-only sqlite: %w", err)
+	}
+	return &Store{dbPath: dbPath, readDB: rdb}, nil
+}
+
+// LatestEventTimestamp returns the newest intel_events timestamp (seconds) or 0 when empty.
+func (s *Store) LatestEventTimestamp(ctx context.Context) (int64, error) {
+	if s == nil || s.readDB == nil {
+		return 0, fmt.Errorf("store not open")
+	}
+	var ts sql.NullInt64
+	if err := s.readDB.QueryRowContext(ctx, `SELECT COALESCE(MAX(COALESCE(NULLIF(published_at, 0), created_at)), 0) FROM intel_events`).Scan(&ts); err != nil {
+		return 0, err
+	}
+	return ts.Int64, nil
+}
+
 func (s *Store) applyPragmas(db *sql.DB) error {
 	pragmas := []string{
 		"PRAGMA journal_mode = WAL;",

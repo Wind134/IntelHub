@@ -1,0 +1,12 @@
+dbs:
+  - path: /path/to/.hermes/intel/intel_hub.db
+    replicas:
+      - type: sftp
+        host: <standby-wg0-ip>:22
+        user: <ssh-user>
+        path: /home/<ssh-user>/litestream/intel-hub
+        key-path: /home/<ssh-user>/.ssh/id_ed25519
+        sync-interval: 1s
+        retention: 24h
+        snapshot-interval: 1h
+        validation-interval: 12h

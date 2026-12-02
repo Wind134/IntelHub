@@ -20,6 +20,101 @@ type Config struct {
 	Filters    FilterConfig     `yaml:"filters"`
 	Notify     NotifyConfig     `yaml:"notify"`
 	Feeds      []FeedConfig     `yaml:"feeds"`
+	HA         HAConfig         `yaml:"ha"`
+}
+
+type HAConfig struct {
+	Enabled              bool                `yaml:"enabled"`
+	Role                 string              `yaml:"role"`
+	NodeID               string              `yaml:"node_id"`
+	ProbeListenAddr      string              `yaml:"probe_listen_addr"`
+	PrimaryPublicURL     string              `yaml:"primary_public_url"`
+	PrimaryWGURL         string              `yaml:"primary_wg_url"`
+	ProbeIntervalSec     int                 `yaml:"probe_interval_sec"`
+	ProbeTimeoutSec      int                 `yaml:"probe_timeout_sec"`
+	FailThreshold        int                 `yaml:"fail_threshold"`
+	PrimarySSHHost       string              `yaml:"primary_ssh_host"`
+	PrimarySSHUser       string              `yaml:"primary_ssh_user"`
+	PrimarySSHPort       int                 `yaml:"primary_ssh_port"`
+	PrimaryServiceName   string              `yaml:"primary_service_name"`
+	PrimaryLitestreamSvc string              `yaml:"primary_litestream_svc"`
+	StandbyServiceName   string              `yaml:"standby_service_name"`
+	StandbyLitestreamDir string              `yaml:"standby_litestream_dir"`
+	StandbyDBPath        string              `json:"-" yaml:"standby_db_path"`
+	StandbyBackupDir     string              `yaml:"standby_backup_dir"`
+	StateFile            string              `yaml:"state_file"`
+	LitestreamBin        string              `yaml:"litestream_bin"`
+	Cloudflare           CloudflareDNSConfig `yaml:"cloudflare"`
+}
+
+type CloudflareDNSConfig struct {
+	APIToken      string   `yaml:"api_token"`
+	ZoneID        string   `yaml:"zone_id"`
+	RecordNames   []string `yaml:"record_names"`
+	PrimaryTarget string   `yaml:"primary_target"`
+	StandbyTarget string   `yaml:"standby_target"`
+	Proxied       *bool    `yaml:"proxied"`
+	TTL           int      `yaml:"ttl"`
+}
+
+// NormalizedRole returns "standby" or "primary" (default).
+func (c *Config) NormalizedRole() string {
+	if strings.EqualFold(strings.TrimSpace(c.HA.Role), "standby") {
+		return "standby"
+	}
+	return "primary"
+}
+
+// IsStandby reports whether the node is configured in read-only standby role.
+func (c *Config) IsStandby() bool {
+	return c.NormalizedRole() == "standby"
+}
+
+// EffectiveNodeID returns a non-empty identifier for health responses and alerts.
+func (c *Config) EffectiveNodeID() string {
+	if id := strings.TrimSpace(c.HA.NodeID); id != "" {
+		return id
+	}
+	return c.NormalizedRole()
+}
+
+func applyHADefaults(cfg *Config) {
+	if cfg.HA.ProbeIntervalSec <= 0 {
+		cfg.HA.ProbeIntervalSec = 60
+	}
+	if cfg.HA.ProbeTimeoutSec <= 0 {
+		cfg.HA.ProbeTimeoutSec = 5
+	}
+	if cfg.HA.FailThreshold <= 0 {
+		cfg.HA.FailThreshold = 3
+	}
+	if cfg.HA.PrimarySSHPort <= 0 {
+		cfg.HA.PrimarySSHPort = 22
+	}
+	if strings.TrimSpace(cfg.HA.PrimaryServiceName) == "" {
+		cfg.HA.PrimaryServiceName = "intel-hub.service"
+	}
+	if strings.TrimSpace(cfg.HA.PrimaryLitestreamSvc) == "" {
+		cfg.HA.PrimaryLitestreamSvc = "litestream.service"
+	}
+	if strings.TrimSpace(cfg.HA.StandbyServiceName) == "" {
+		cfg.HA.StandbyServiceName = "intel-hub.service"
+	}
+	if strings.TrimSpace(cfg.HA.LitestreamBin) == "" {
+		cfg.HA.LitestreamBin = "litestream"
+	}
+	if strings.TrimSpace(cfg.HA.StateFile) == "" {
+		cfg.HA.StateFile = "~/.hermes/intel/ha_state.json"
+	}
+	if strings.TrimSpace(cfg.HA.StandbyDBPath) == "" {
+		cfg.HA.StandbyDBPath = cfg.Server.DBPath
+	}
+	if strings.TrimSpace(cfg.HA.StandbyBackupDir) == "" {
+		cfg.HA.StandbyBackupDir = cfg.Server.BackupDir
+	}
+	if cfg.HA.Cloudflare.TTL <= 0 {
+		cfg.HA.Cloudflare.TTL = 1
+	}
 }
 
 type ServerConfig struct {
@@ -205,9 +300,17 @@ func Load(path string, envFiles ...string) (*Config, error) {
 	}
 
 	applyEnvOverrides(cfg)
+	applyHADefaults(cfg)
 	cfg.Server.DBPath = expandPath(cfg.Server.DBPath)
 	cfg.Server.BackupDir = expandPath(cfg.Server.BackupDir)
 	cfg.Notify.FCMServiceAccountPath = expandPath(cfg.Notify.FCMServiceAccountPath)
+	cfg.HA.StandbyLitestreamDir = expandPath(cfg.HA.StandbyLitestreamDir)
+	cfg.HA.StandbyDBPath = expandPath(cfg.HA.StandbyDBPath)
+	cfg.HA.StandbyBackupDir = expandPath(cfg.HA.StandbyBackupDir)
+	cfg.HA.StateFile = expandPath(cfg.HA.StateFile)
+	if strings.Contains(cfg.HA.LitestreamBin, "/") || strings.HasPrefix(cfg.HA.LitestreamBin, "~") {
+		cfg.HA.LitestreamBin = expandPath(cfg.HA.LitestreamBin)
+	}
 
 	if cfg.Budget.MonthlyCapUSD <= 0 {
 		cfg.Budget.MonthlyCapUSD = 2.80
@@ -308,6 +411,21 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("FCM_PROJECT_ID"); v != "" {
 		cfg.Notify.FCMProjectID = v
+	}
+	if v := envStr("INTEL_NODE_ROLE"); v != "" {
+		cfg.HA.Role = v
+	}
+	if v := envStr("INTEL_NODE_ID"); v != "" {
+		cfg.HA.NodeID = v
+	}
+	if v := envStr("INTEL_HA_PROBE_LISTEN"); v != "" {
+		cfg.HA.ProbeListenAddr = v
+	}
+	if v := envStr("CF_API_TOKEN"); v != "" {
+		cfg.HA.Cloudflare.APIToken = v
+	}
+	if v := envStr("CF_ZONE_ID"); v != "" {
+		cfg.HA.Cloudflare.ZoneID = v
 	}
 }
 

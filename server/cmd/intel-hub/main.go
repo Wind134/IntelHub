@@ -19,6 +19,7 @@ import (
 	"intel-hub/internal/capital"
 	"intel-hub/internal/collector"
 	"intel-hub/internal/config"
+	"intel-hub/internal/ha"
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
@@ -48,6 +49,12 @@ func main() {
 		runBudget(args)
 	case "test-push":
 		runTestPush(args)
+	case "ha-arbiter":
+		runHAArbiter(args)
+	case "ha-failback":
+		runHAFailback(args)
+	case "ha-status":
+		runHAStatus(args)
 	default:
 		printUsage()
 		os.Exit(1)
@@ -58,7 +65,10 @@ func printUsage() {
 	fmt.Println(`intel-hub — 全天候多领域突发情报中枢 (Golang + SQLite)
 
 Usage:
-  intel-hub serve [--config path]               启动采集引擎、HTTP/WSS/SSE 服务与定时热备
+  intel-hub serve [--config path] [--role primary|standby]  启动服务
+  intel-hub ha-arbiter [--config path]                      备节点运行双路探活与自动接管仲裁器
+  intel-hub ha-failback [--config path] [--dry-run]         主节点恢复后执行数据同步与安全回切
+  intel-hub ha-status [--config path]                       查看当前 HA 状态与双路探活结果
   intel-hub query <subcmd> [flags]              Hermes / 运维免依赖只读查库工具
       recent [--hours 24] [--min-score 5]       列出近期高价值突发事件
       event <EVT-CODE>                          查看指定事件全文、核验状态与追问记录
@@ -102,16 +112,35 @@ func loadConfigAndStore(cfgPath string) (*config.Config, *store.Store) {
 func runServe(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "path to config.yaml")
+	roleFlag := fs.String("role", "", "override node role (primary|standby)")
 	_ = fs.Parse(args)
 
-	cfg, st := loadConfigAndStore(*cfgPath)
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config failed: %v", err)
+	}
+	if strings.TrimSpace(*roleFlag) != "" {
+		cfg.HA.Role = strings.TrimSpace(*roleFlag)
+	}
+
+	var st *store.Store
+	if cfg.IsStandby() {
+		st, err = store.OpenReadOnly(cfg.Server.DBPath)
+	} else {
+		st, err = store.Open(cfg.Server.DBPath)
+	}
+	if err != nil {
+		log.Fatalf("open sqlite failed: %v", err)
+	}
 	defer st.Close()
 
 	hub := api.NewHub()
 	llm := scorer.NewClient(cfg.LLM)
-	llm.SetUsageHook(func(rec model.LLMUsageRecord) {
-		_ = st.RecordLLMUsage(context.Background(), rec)
-	})
+	if !st.IsReadOnly() {
+		llm.SetUsageHook(func(rec model.LLMUsageRecord) {
+			_ = st.RecordLLMUsage(context.Background(), rec)
+		})
+	}
 	if saved, err := st.GetSetting(context.Background(), "llm_model_config"); err == nil && saved != "" {
 		var sel model.ModelSelection
 		if err := json.Unmarshal([]byte(saved), &sel); err == nil {
@@ -143,33 +172,39 @@ func runServe(args []string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Start collectors
-	feedPoller := collector.NewFeedPoller(cfg.Feeds, st, engine.ProcessBatch)
-	feedPoller.Start(ctx)
-
-	twCollector := collector.NewTwitterAPICollector(cfg.TwitterAPI, cfg.Budget, st, engine.ProcessBatch)
-	twCollector.Start(ctx)
-
-	fhCollector := collector.NewFinnhubCollector(cfg.Finnhub, st, engine.ProcessBatch)
-	fhCollector.Start(ctx)
-
-	// Daily maintenance loop: 21:00 UTC+8 executive digest + 03:30 UTC+8 backup & fingerprint prune.
-	go runMaintenanceLoop(ctx, cfg, st, srv)
-
-	// Capital Flow Web Dashboard (dedicated 127.0.0.1:8788 listener sharing SQLite WAL & encrypted auth)
 	capRepo := capital.NewRepo(st)
-	if err := capRepo.Migrate(); err != nil {
-		log.Fatalf("capital migrate failed: %v", err)
-	}
-	capEngine := capital.NewEngine(capRepo, cfg.Server.TushareToken, cfg.Server.SECUserAgent)
-	capEngine.SetAlertSink(func(ctx context.Context, ev *model.IntelEvent) {
-		saved, err := st.InsertEvent(ctx, ev)
-		if err != nil || saved == nil {
-			return
+	var capEngine *capital.Engine
+	if cfg.IsStandby() {
+		log.Printf("[intel-hub] standby read-only mode enabled (collectors, migrations, and writes disabled; node=%s)", cfg.EffectiveNodeID())
+		capEngine = capital.NewEngine(capRepo, "", "")
+	} else {
+		// Start collectors only on primary active node
+		feedPoller := collector.NewFeedPoller(cfg.Feeds, st, engine.ProcessBatch)
+		feedPoller.Start(ctx)
+
+		twCollector := collector.NewTwitterAPICollector(cfg.TwitterAPI, cfg.Budget, st, engine.ProcessBatch)
+		twCollector.Start(ctx)
+
+		fhCollector := collector.NewFinnhubCollector(cfg.Finnhub, st, engine.ProcessBatch)
+		fhCollector.Start(ctx)
+
+		// Daily maintenance loop: 21:00 UTC+8 executive digest + 03:30 UTC+8 backup & fingerprint prune.
+		go runMaintenanceLoop(ctx, cfg, st, srv)
+
+		// Capital Flow Web Dashboard (dedicated 127.0.0.1:8788 listener sharing SQLite WAL & encrypted auth)
+		if err := capRepo.Migrate(); err != nil {
+			log.Fatalf("capital migrate failed: %v", err)
 		}
-		srv.OnEventCreated(ctx, saved)
-	})
-	capEngine.Start(ctx)
+		capEngine = capital.NewEngine(capRepo, cfg.Server.TushareToken, cfg.Server.SECUserAgent)
+		capEngine.SetAlertSink(func(ctx context.Context, ev *model.IntelEvent) {
+			saved, err := st.InsertEvent(ctx, ev)
+			if err != nil || saved == nil {
+				return
+			}
+			srv.OnEventCreated(ctx, saved)
+		})
+		capEngine.Start(ctx)
+	}
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {
 		capWeb := capital.NewWebServer(cfg, st, capEngine)
@@ -186,6 +221,22 @@ func runServe(args []string) {
 		}()
 	}
 
+	var haProbeSrv *http.Server
+	if !cfg.IsStandby() && strings.TrimSpace(cfg.HA.ProbeListenAddr) != "" {
+		probeSrv := ha.NewProbeServer(cfg, st)
+		haProbeSrv = &http.Server{
+			Addr:              cfg.HA.ProbeListenAddr,
+			Handler:           probeSrv.Handler(),
+			ReadHeaderTimeout: 5 * time.Second,
+		}
+		go func() {
+			log.Printf("[ha-probe] listening on http://%s/internal/ha/health", cfg.HA.ProbeListenAddr)
+			if err := haProbeSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("[ha-probe] server error: %v", err)
+			}
+		}()
+	}
+
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.ListenAddr,
 		Handler:           srv.Handler(),
@@ -193,8 +244,8 @@ func runServe(args []string) {
 	}
 
 	go func() {
-		log.Printf("[intel-hub] listening on http://%s (db=%s, feeds=%d, twitter=%v, finnhub=%v)",
-			cfg.Server.ListenAddr, cfg.Server.DBPath, len(cfg.Feeds), cfg.TwitterAPI.Enabled, cfg.Finnhub.Enabled)
+		log.Printf("[intel-hub] listening on http://%s (role=%s, node=%s, db=%s, feeds=%d, twitter=%v, finnhub=%v)",
+			cfg.Server.ListenAddr, cfg.NormalizedRole(), cfg.EffectiveNodeID(), cfg.Server.DBPath, len(cfg.Feeds), cfg.TwitterAPI.Enabled, cfg.Finnhub.Enabled)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server failed: %v", err)
 		}
@@ -207,6 +258,9 @@ func runServe(args []string) {
 	_ = httpSrv.Shutdown(shutCtx)
 	if capSrv != nil {
 		_ = capSrv.Shutdown(shutCtx)
+	}
+	if haProbeSrv != nil {
+		_ = haProbeSrv.Shutdown(shutCtx)
 	}
 }
 
@@ -468,6 +522,114 @@ func runTestPush(args []string) {
 		}
 	}
 	mustJSON(ev, nil)
+}
+
+func buildHADeps(cfg *config.Config) (ha.ArbiterDeps, *ha.HTTPProber, *ha.SSHFencer, *ha.SystemdController, ha.DNSUpdater, *notifier.FeishuNotifier, *ha.JSONStateRepo) {
+	timeout := time.Duration(cfg.HA.ProbeTimeoutSec) * time.Second
+	prober := ha.NewHTTPProber(timeout)
+	fencer := ha.NewSSHFencer(
+		cfg.HA.PrimarySSHHost,
+		cfg.HA.PrimarySSHUser,
+		cfg.HA.PrimarySSHPort,
+		cfg.HA.PrimaryServiceName,
+		cfg.HA.PrimaryLitestreamSvc,
+	)
+	restorer := ha.NewLitestreamRestorer(
+		cfg.HA.LitestreamBin,
+		cfg.HA.StandbyLitestreamDir,
+		cfg.HA.StandbyDBPath,
+		cfg.HA.StandbyBackupDir,
+	)
+	services := ha.NewSystemdController()
+	cfUpdater := ha.NewCloudflareDNSUpdater(cfg.HA.Cloudflare, nil)
+	var dns ha.DNSUpdater
+	if cfUpdater.Configured() {
+		dns = cfUpdater
+	}
+	feishu := notifier.NewFeishuNotifier(cfg.Notify)
+	stateRepo := ha.NewJSONStateRepo(cfg.HA.StateFile)
+
+	deps := ha.ArbiterDeps{
+		Prober:   prober,
+		Fencer:   fencer,
+		Restorer: restorer,
+		Services: services,
+		DNS:      dns,
+		Notifier: feishu,
+		State:    stateRepo,
+	}
+	return deps, prober, fencer, services, dns, feishu, stateRepo
+}
+
+func runHAArbiter(args []string) {
+	fs := flag.NewFlagSet("ha-arbiter", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config path")
+	_ = fs.Parse(args)
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config failed: %v", err)
+	}
+	deps, _, _, _, _, _, _ := buildHADeps(cfg)
+	arb := ha.NewArbiter(cfg, deps)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := arb.Run(ctx); err != nil {
+		log.Fatalf("ha-arbiter failed: %v", err)
+	}
+}
+
+func runHAFailback(args []string) {
+	fs := flag.NewFlagSet("ha-failback", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config path")
+	dryRun := fs.Bool("dry-run", false, "verify connectivity and standby DB integrity without cutting over")
+	_ = fs.Parse(args)
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config failed: %v", err)
+	}
+	_, prober, fencer, services, dns, feishu, stateRepo := buildHADeps(cfg)
+	coord := ha.NewFailbackCoordinator(cfg, prober, fencer, services, dns, feishu, stateRepo)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := coord.Execute(ctx, *dryRun); err != nil {
+		log.Fatalf("ha-failback failed: %v", err)
+	}
+	st, err := stateRepo.Load()
+	mustJSON(map[string]any{"ok": true, "dry_run": *dryRun, "state": st}, err)
+}
+
+func runHAStatus(args []string) {
+	fs := flag.NewFlagSet("ha-status", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config path")
+	_ = fs.Parse(args)
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config failed: %v", err)
+	}
+	_, prober, _, _, _, _, stateRepo := buildHADeps(cfg)
+	st, err := stateRepo.Load()
+	if err != nil {
+		log.Fatalf("load ha state failed: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	out := map[string]any{
+		"role":  cfg.NormalizedRole(),
+		"node":  cfg.EffectiveNodeID(),
+		"state": st,
+	}
+	if strings.TrimSpace(cfg.HA.PrimaryPublicURL) != "" {
+		out["live_public_probe"] = prober.Probe(ctx, cfg.HA.PrimaryPublicURL)
+	}
+	if strings.TrimSpace(cfg.HA.PrimaryWGURL) != "" {
+		out["live_wg_probe"] = prober.Probe(ctx, cfg.HA.PrimaryWGURL)
+	}
+	mustJSON(out, nil)
 }
 
 func mustJSON(v any, err error) {
