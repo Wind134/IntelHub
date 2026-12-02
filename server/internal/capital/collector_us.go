@@ -417,10 +417,10 @@ func (c *USCollector) syncOneInstitution(ctx context.Context, w WatchItem) (stri
 	}
 
 	// 最新与上一期报告（及申报流水号）均已入库时跳过大体积 XML 重复下载解析
-	curStored, _ := c.repo.HasUS13FFiling(ctx, w.Code, targets[0].ReportDate, targets[0].Accession)
+	curStored, _ := c.repo.HasUS13FFiling(ctx, cik10, targets[0].ReportDate, targets[0].Accession)
 	prevStored := len(targets) < 2
 	if len(targets) >= 2 {
-		prevStored, _ = c.repo.HasUS13FFiling(ctx, w.Code, targets[1].ReportDate, targets[1].Accession)
+		prevStored, _ = c.repo.HasUS13FFiling(ctx, cik10, targets[1].ReportDate, targets[1].Accession)
 	}
 	if curStored && prevStored {
 		return targets[0].ReportDate, nil

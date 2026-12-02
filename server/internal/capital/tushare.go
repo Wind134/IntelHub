@@ -96,6 +96,34 @@ func (t *TushareClient) Query(ctx context.Context, apiName string, params map[st
 	return parseTushareTable(tr.Data.Fields, tr.Data.Items), nil
 }
 
+// QueryPaged pulls multi-page Tushare results safely up to 5 pages so full-market queries never truncate at 2000 rows.
+func (t *TushareClient) QueryPaged(ctx context.Context, apiName string, params map[string]string, fields string, pageSize int) ([]map[string]any, error) {
+	if pageSize <= 0 {
+		pageSize = 2000
+	}
+	var all []map[string]any
+	for page := 0; page < 5; page++ {
+		p := make(map[string]string, len(params)+2)
+		for k, v := range params {
+			p[k] = v
+		}
+		p["limit"] = strconv.Itoa(pageSize)
+		p["offset"] = strconv.Itoa(page * pageSize)
+		rows, err := t.Query(ctx, apiName, p, fields)
+		if err != nil {
+			if len(all) > 0 {
+				return all, nil
+			}
+			return nil, err
+		}
+		all = append(all, rows...)
+		if len(rows) < pageSize {
+			break
+		}
+	}
+	return all, nil
+}
+
 // FetchFundShare 拉取单只沪深 ETF 指定区间的每日官方总份额（返回 YYYY-MM-DD -> 精确份数）。
 func (t *TushareClient) FetchFundShare(ctx context.Context, tsCode, startDate, endDate string) (map[string]float64, error) {
 	rows, err := t.Query(ctx, "fund_share", map[string]string{
@@ -140,9 +168,9 @@ func (t *TushareClient) FetchFundNAV(ctx context.Context, tsCode, startDate, end
 
 // FetchFundShareByDate 按交易日批量拉取全市场 ETF 份额（返回 ts_code -> 精确份数）。
 func (t *TushareClient) FetchFundShareByDate(ctx context.Context, tradeDate string) (map[string]float64, error) {
-	rows, err := t.Query(ctx, "fund_share", map[string]string{
+	rows, err := t.QueryPaged(ctx, "fund_share", map[string]string{
 		"trade_date": toTSDate(tradeDate),
-	}, "ts_code,trade_date,fd_share")
+	}, "ts_code,trade_date,fd_share", 2000)
 	if err != nil {
 		return nil, err
 	}
@@ -159,10 +187,10 @@ func (t *TushareClient) FetchFundShareByDate(ctx context.Context, tradeDate stri
 
 // FetchFundNAVByDate 按净值日期批量拉取全市场场内 ETF 单位净值（返回 ts_code -> 单位净值元）。
 func (t *TushareClient) FetchFundNAVByDate(ctx context.Context, navDate string) (map[string]float64, error) {
-	rows, err := t.Query(ctx, "fund_nav", map[string]string{
+	rows, err := t.QueryPaged(ctx, "fund_nav", map[string]string{
 		"nav_date": toTSDate(navDate),
 		"market":   "E",
-	}, "ts_code,nav_date,unit_nav")
+	}, "ts_code,nav_date,unit_nav", 2000)
 	if err != nil {
 		return nil, err
 	}

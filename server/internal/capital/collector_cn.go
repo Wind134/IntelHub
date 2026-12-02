@@ -508,6 +508,9 @@ func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchI
 }
 
 func fetchEastmoneyUlist(ctx context.Context, client *http.Client, endpoint string, secids []string, fields string) ([]emUlistRow, error) {
+	if len(secids) == 0 {
+		return nil, nil
+	}
 	if endpoint == "" {
 		endpoint = emUlistEndpoint
 	}
@@ -785,11 +788,9 @@ func (c *CNCollector) fetchBatchLatestNAV(ctx context.Context, targetDate string
 	if dt == "" {
 		dt = time.Now().In(shanghaiTZ).Format("2006-01-02")
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		if m, err := c.ts.FetchFundNAVByDate(ctx, dt); err == nil && len(m) > 0 {
-			return m, dt
-		}
-		dt = prevBusinessDay(dt)
+	// 仅查询精确 targetDate；若当日 Tushare 尚未公布净值则直接返回空，回退东财 lsjz，绝不拿昨日 navDate 覆盖今日份额日
+	if m, err := c.ts.FetchFundNAVByDate(ctx, dt); err == nil && len(m) > 0 {
+		return m, dt
 	}
 	return nil, ""
 }
@@ -951,12 +952,15 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 		if err != nil || len(series) < 2 {
 			continue
 		}
+		isSZ := w.Exchange == "SZ" || !strings.HasPrefix(w.Code, "5")
 		var missing []string
 		for _, d := range series {
 			if d.IsIntraday || d.TradeDate < sinceDate {
 				continue
 			}
-			if !strings.Contains(d.SourceNote, "Tushare Pro") || d.TotalShares <= 0 {
+			alreadyChecked := strings.Contains(d.SourceNote, "Tushare Pro") ||
+				(!isSZ && strings.Contains(d.SourceNote, "上交所官方") && d.BackupShares > 0)
+			if !alreadyChecked || d.TotalShares <= 0 {
 				missing = append(missing, d.TradeDate)
 			}
 		}
@@ -998,20 +1002,28 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 					missSet[dt] = true
 				}
 				minDate := ""
+				needsFull := false
 				for i := range ws.series {
-					if ws.series[i].IsIntraday || !missSet[ws.series[i].TradeDate] {
+					dt := ws.series[i].TradeDate
+					if ws.series[i].IsIntraday || !missSet[dt] {
 						continue
 					}
-					if tsSh := byDateShares[ws.series[i].TradeDate][tsCode]; tsSh > 0 {
+					if tsSh := byDateShares[dt][tsCode]; tsSh > 0 {
 						if applyTushareShareRow(&ws.series[i], isSZ, tsSh, nil) && minDate == "" {
-							minDate = ws.series[i].TradeDate
+							minDate = dt
 						}
+					} else if isSZ && dt < endDate && len(byDateShares[dt]) > 0 {
+						// Tushare 无变动日不重复上报，转入单只区间回填以沿用最近已知份额基线
+						needsFull = true
 					}
 				}
 				if minDate != "" {
 					if updates := recomputeCNETFSeriesMetrics(ws.series, minDate); len(updates) > 0 {
 						_ = c.repo.UpsertCNETFDailyBatch(ctx, updates)
 					}
+				}
+				if needsFull {
+					fullBackfill = append(fullBackfill, watchSeries{w: ws.w, series: ws.series})
 				}
 			}
 		}

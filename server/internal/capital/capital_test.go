@@ -424,10 +424,64 @@ func TestRepoHolderThrottleAndUS13FSkip(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("save 13f: %v", err)
 	}
-	if ok, err := repo.HasUS13FFiling(ctx, "0001067983", "2026-09-30", "0000950123-26-0001"); err != nil || !ok {
-		t.Fatalf("expected HasUS13FFiling true, got ok=%v err=%v", ok, err)
+	if ok, err := repo.HasUS13FFiling(ctx, padCIK("1067983"), "2026-09-30", "0000950123-26-0001"); err != nil || !ok {
+		t.Fatalf("expected HasUS13FFiling true with padded CIK, got ok=%v err=%v", ok, err)
 	}
 	if ok, err := repo.HasUS13FFiling(ctx, "0001067983", "2026-09-30", "0000950123-26-9999"); err != nil || ok {
 		t.Fatalf("amended accession must return false, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestTushareQueryPagedAndBatchNAVNoPrevDayFallback(t *testing.T) {
+	// 1. QueryPaged fetches second page when first page == pageSize
+	var pages []string
+	srvPaged := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params map[string]string `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		pages = append(pages, req.Params["offset"])
+		if req.Params["offset"] == "0" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"fields": []string{"ts_code"},
+					"items":  [][]any{{"510300.SH"}, {"510500.SH"}},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"fields": []string{"ts_code"},
+				"items":  [][]any{{"159915.SZ"}},
+			},
+		})
+	}))
+	defer srvPaged.Close()
+
+	tsPaged := &TushareClient{token: "ts-test", http: srvPaged.Client(), endpoint: srvPaged.URL}
+	rows, err := tsPaged.QueryPaged(context.Background(), "fund_share", map[string]string{"trade_date": "20261202"}, "ts_code", 2)
+	if err != nil || len(rows) != 3 || len(pages) != 2 {
+		t.Fatalf("expected 3 paged rows across 2 offsets, got rows=%d pages=%v err=%v", len(rows), pages, err)
+	}
+
+	// 2. fetchBatchLatestNAV must NOT fall back to prevBusinessDay when targetDate returns empty
+	var askedDates []string
+	srvEmpty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params map[string]string `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		askedDates = append(askedDates, req.Params["nav_date"])
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"fields": []string{"ts_code"}, "items": [][]any{}}})
+	}))
+	defer srvEmpty.Close()
+
+	cn := &CNCollector{ts: &TushareClient{token: "ts-test", http: srvEmpty.Client(), endpoint: srvEmpty.URL}}
+	navs, dt := cn.fetchBatchLatestNAV(context.Background(), "2026-12-02")
+	if len(navs) != 0 || dt != "" || len(askedDates) != 1 || askedDates[0] != "20261202" {
+		t.Fatalf("must query only 20261202 without prevBusinessDay fallback, got dt=%q asked=%v", dt, askedDates)
 	}
 }
