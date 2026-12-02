@@ -7,6 +7,6 @@ dbs:
         path: /home/<ssh-user>/litestream/intel-hub
         key-path: /home/<ssh-user>/.ssh/id_ed25519
         sync-interval: 1s
-        retention: 24h
-        snapshot-interval: 1h
+        retention: 48h
+        snapshot-interval: 24h
         validation-interval: 12h
