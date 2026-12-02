@@ -1,9 +1,19 @@
 package capital
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"intel-hub/internal/store"
 )
 
 func TestCNTwoStageVolRatioAndSignal(t *testing.T) {
@@ -283,5 +293,195 @@ func TestNormalizedUS13FAliasesMatchLookup(t *testing.T) {
 		if got := c.lookupTicker(issuer); got != want {
 			t.Fatalf("lookupTicker(%q) = %q, want %q", issuer, got, want)
 		}
+	}
+}
+
+func TestFetchEastmoneyUlistBatchingAndRetry(t *testing.T) {
+	var calls atomic.Int32
+	var batchSizes []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		// Transient 500 on first request recovers cleanly on retry
+		if n == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		secids := strings.Split(r.URL.Query().Get("secids"), ",")
+		batchSizes = append(batchSizes, len(secids))
+		diff := make([]map[string]any, 0, len(secids))
+		for _, sid := range secids {
+			parts := strings.SplitN(sid, ".", 2)
+			diff = append(diff, map[string]any{"f12": parts[1], "f2": 4.25})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"diff": diff}})
+	}))
+	defer srv.Close()
+
+	secids := make([]string, 25)
+	for i := range secids {
+		secids[i] = fmt.Sprintf("1.%06d", 510000+i)
+	}
+	rows, err := fetchEastmoneyUlist(context.Background(), srv.Client(), srv.URL, secids, "f2,f12")
+	if err != nil {
+		t.Fatalf("fetchEastmoneyUlist failed: %v", err)
+	}
+	if len(rows) != 25 || len(batchSizes) != 3 || batchSizes[0] != 12 || batchSizes[1] != 12 || batchSizes[2] != 1 {
+		t.Fatalf("expected 3 batches (12+12+1) -> 25 rows, got rows=%d batches=%v", len(rows), batchSizes)
+	}
+}
+
+func TestParseTencentHKQuotesVWAP(t *testing.T) {
+	// Tencent HK quote: parts[2]=code, [3]=close, [36]=vol(shares), [37]=turnover(exact HKD)
+	fields := make([]string, 40)
+	fields[0] = "100"
+	fields[1] = "腾讯控股"
+	fields[2] = "00700"
+	fields[3] = "345.000"
+	fields[36] = "24026461.0"
+	fields[37] = "8252315394.088"
+	rawLine := `v_r_hk00700="` + strings.Join(fields, "~") + `";`
+
+	got := parseTencentHKQuotes(rawLine)
+	q, ok := got["00700"]
+	if !ok {
+		t.Fatalf("expected 00700 parsed, got %+v", got)
+	}
+	wantVWAP := 8252315394.088 / 24026461.0
+	if q.Close != 345.0 || q.Volume != 24026461.0 || math.Abs(q.VWAP-wantVWAP) > 1e-6 {
+		t.Fatalf("unexpected parsed HK quote: %+v (wantVWAP=%.6f)", q, wantVWAP)
+	}
+}
+
+func TestTushareDateBatchEndpoints(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			APIName string            `json:"api_name"`
+			Params  map[string]string `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.APIName {
+		case "fund_share":
+			if req.Params["trade_date"] != "20261201" || req.Params["ts_code"] != "" {
+				t.Fatalf("unexpected fund_share batch params: %+v", req.Params)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"fields": []string{"ts_code", "trade_date", "fd_share"},
+					"items":  [][]any{{"159915.SZ", "20261201", 2100.5}},
+				},
+			})
+		case "fund_nav":
+			if req.Params["nav_date"] != "20261201" || req.Params["market"] != "E" {
+				t.Fatalf("unexpected fund_nav batch params: %+v", req.Params)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"fields": []string{"ts_code", "nav_date", "unit_nav"},
+					"items":  [][]any{{"510300.SH", "20261201", 4.123}},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	ts := &TushareClient{token: "ts-test", http: srv.Client(), endpoint: srv.URL}
+	shares, err := ts.FetchFundShareByDate(context.Background(), "2026-12-01")
+	if err != nil || shares["159915.SZ"] != 21005000.0 {
+		t.Fatalf("unexpected shares batch: %+v err=%v", shares, err)
+	}
+	navs, err := ts.FetchFundNAVByDate(context.Background(), "2026-12-01")
+	if err != nil || navs["510300.SH"] != 4.123 {
+		t.Fatalf("unexpected navs batch: %+v err=%v", navs, err)
+	}
+}
+
+func TestRepoHolderThrottleAndUS13FSkip(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "cap.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	repo := NewRepo(st)
+	if err := repo.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	if err := repo.UpsertCNETFHolder(ctx, CNETFHolder{
+		Code: "510300", ReportDate: "2026-06-30", ReportType: "中报机构结构", HolderName: "机构合计", HoldRatioPct: 75.5,
+	}); err != nil {
+		t.Fatalf("upsert holder: %v", err)
+	}
+	updatedMap, err := repo.GetCNETFHolderLatestUpdatedAt(ctx)
+	if err != nil || updatedMap["510300"] <= 0 {
+		t.Fatalf("expected non-zero updated_at for 510300, got %+v err=%v", updatedMap, err)
+	}
+
+	if err := repo.SaveUS13FFiling(ctx, US13FFiling{
+		CIK: "0001067983", InstitutionName: "Berkshire", AccessionNumber: "0000950123-26-0001", ReportDate: "2026-09-30", FilingDate: "2026-11-14",
+	}, nil); err != nil {
+		t.Fatalf("save 13f: %v", err)
+	}
+	if ok, err := repo.HasUS13FFiling(ctx, padCIK("1067983"), "2026-09-30", "0000950123-26-0001"); err != nil || !ok {
+		t.Fatalf("expected HasUS13FFiling true with padded CIK, got ok=%v err=%v", ok, err)
+	}
+	if ok, err := repo.HasUS13FFiling(ctx, "0001067983", "2026-09-30", "0000950123-26-9999"); err != nil || ok {
+		t.Fatalf("amended accession must return false, got ok=%v err=%v", ok, err)
+	}
+}
+
+func TestTushareQueryPagedAndBatchNAVNoPrevDayFallback(t *testing.T) {
+	// 1. QueryPaged fetches second page when first page == pageSize
+	var pages []string
+	srvPaged := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params map[string]string `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		pages = append(pages, req.Params["offset"])
+		if req.Params["offset"] == "0" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"fields": []string{"ts_code"},
+					"items":  [][]any{{"510300.SH"}, {"510500.SH"}},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"fields": []string{"ts_code"},
+				"items":  [][]any{{"159915.SZ"}},
+			},
+		})
+	}))
+	defer srvPaged.Close()
+
+	tsPaged := &TushareClient{token: "ts-test", http: srvPaged.Client(), endpoint: srvPaged.URL}
+	rows, err := tsPaged.QueryPaged(context.Background(), "fund_share", map[string]string{"trade_date": "20261202"}, "ts_code", 2)
+	if err != nil || len(rows) != 3 || len(pages) != 2 {
+		t.Fatalf("expected 3 paged rows across 2 offsets, got rows=%d pages=%v err=%v", len(rows), pages, err)
+	}
+
+	// 2. fetchBatchLatestNAV must NOT fall back to prevBusinessDay when targetDate returns empty
+	var askedDates []string
+	srvEmpty := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params map[string]string `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		askedDates = append(askedDates, req.Params["nav_date"])
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"fields": []string{"ts_code"}, "items": [][]any{}}})
+	}))
+	defer srvEmpty.Close()
+
+	cn := &CNCollector{ts: &TushareClient{token: "ts-test", http: srvEmpty.Client(), endpoint: srvEmpty.URL}}
+	navs, dt := cn.fetchBatchLatestNAV(context.Background(), "2026-12-02")
+	if len(navs) != 0 || dt != "" || len(askedDates) != 1 || askedDates[0] != "20261202" {
+		t.Fatalf("must query only 20261202 without prevBusinessDay fallback, got dt=%q asked=%v", dt, askedDates)
 	}
 }

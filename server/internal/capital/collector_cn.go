@@ -239,6 +239,12 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 	if latestDate == "" {
 		latestDate = todayBJ
 	}
+	// 4. 优先用 Tushare fund_nav(market="E") 按净值日 1 次批量拉取全市场场内 ETF 净值，减少逐只请求东财 lsjz
+	var batchNAVMap map[string]float64
+	batchNAVDate := ""
+	if c.ts.Enabled() {
+		batchNAVMap, batchNAVDate = c.fetchBatchLatestNAV(ctx, latestDate)
+	}
 
 	synced := 0
 	for _, w := range watches {
@@ -281,8 +287,18 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 			}
 		}
 
-		// 最新官方单位净值（来自东财净值库 lsjz）
-		nav, navDate := c.fetchLatestNAV(ctx, w.Code)
+		// 最新官方单位净值（优先使用批量 fund_nav 结果，缺失时回退东财 lsjz）
+		var nav float64
+		var navDate string
+		if batchNAVMap != nil {
+			if bn, ok := batchNAVMap[toTSCode(w.Code, w.Exchange)]; ok && bn > 0 {
+				nav = bn
+				navDate = batchNAVDate
+			}
+		}
+		if nav <= 0 {
+			nav, navDate = c.fetchLatestNAV(ctx, w.Code)
+		}
 		if nav <= 0 {
 			nav = em.Close
 		}
@@ -446,6 +462,24 @@ type emQuote struct {
 	QuoteDate   string // 行情日期（北京时间 YYYY-MM-DD），休市时为上一交易日
 }
 
+const (
+	// 2026-12 起东财 /api/qt/ulist.np/get 在本机各出口（直连/代理/VPS）均被断连，
+	// 改用 /api/qt/ulist/get + 完整参数后可用；该接口单次 secids 超过约 13 只时也会被断，
+	// 因此按 12 只一批请求后合并。
+	emUlistEndpoint = "https://push2.eastmoney.com/api/qt/ulist/get"
+	emUlistToken    = "bd1d9ddb04089700cf9c27f6f7426281"
+	emUlistBatch    = 12
+)
+
+type emUlistRow struct {
+	Code     string `json:"f12"`
+	Close    any    `json:"f2"`
+	Vol      any    `json:"f5"`
+	Turnover any    `json:"f6"`
+	Shares   any    `json:"f38"`
+	TS       any    `json:"f124"`
+}
+
 func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchItem) (map[string]emQuote, error) {
 	secids := make([]string, 0, len(watches))
 	for _, w := range watches {
@@ -455,39 +489,96 @@ func (c *CNCollector) fetchEastmoneyQuotes(ctx context.Context, watches []WatchI
 		}
 		secids = append(secids, prefix+"."+w.Code)
 	}
-	u := "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f6,f12,f20,f38,f124&secids=" + url.QueryEscape(strings.Join(secids, ","))
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	req.Header.Set("User-Agent", "Mozilla/5.0")
-	resp, err := c.http.Do(req)
+	rows, err := fetchEastmoneyUlist(ctx, c.http, "", secids, "f2,f6,f12,f13,f20,f38,f124")
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	var payload struct {
-		Data struct {
-			Diff []struct {
-				Code     string `json:"f12"`
-				Close    any    `json:"f2"`
-				Turnover any    `json:"f6"`
-				Shares   any    `json:"f38"`
-				TS       any    `json:"f124"`
-			} `json:"diff"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&payload); err != nil {
-		return nil, err
-	}
-	out := make(map[string]emQuote, len(payload.Data.Diff))
-	for _, d := range payload.Data.Diff {
-		out[d.Code] = emQuote{
-			Close:       toFloat(d.Close),
-			TurnoverRMB: toFloat(d.Turnover),
-			Shares:      toFloat(d.Shares),
-			QuoteDate:   eastmoneyQuoteDate(d.TS),
+	out := make(map[string]emQuote, len(rows))
+	for _, d := range rows {
+		if d.Code != "" {
+			out[d.Code] = emQuote{
+				Close:       toFloat(d.Close),
+				TurnoverRMB: toFloat(d.Turnover),
+				Shares:      toFloat(d.Shares),
+				QuoteDate:   eastmoneyQuoteDate(d.TS),
+			}
 		}
 	}
 	return out, nil
+}
+
+func fetchEastmoneyUlist(ctx context.Context, client *http.Client, endpoint string, secids []string, fields string) ([]emUlistRow, error) {
+	if len(secids) == 0 {
+		return nil, nil
+	}
+	if endpoint == "" {
+		endpoint = emUlistEndpoint
+	}
+	var all []emUlistRow
+	for start := 0; start < len(secids); start += emUlistBatch {
+		end := start + emUlistBatch
+		if end > len(secids) {
+			end = len(secids)
+		}
+		batch, err := fetchEMUlistBatch(ctx, client, endpoint, secids[start:end], fields)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+	}
+	return all, nil
+}
+
+func fetchEMUlistBatch(ctx context.Context, client *http.Client, endpoint string, secids []string, fields string) ([]emUlistRow, error) {
+	u := endpoint + "?fltt=2&invt=2&fields=" + url.QueryEscape(fields) +
+		"&secids=" + url.QueryEscape(strings.Join(secids, ",")) +
+		"&pn=1&pz=60&po=1&np=1&ut=" + emUlistToken + "&dect=1"
+
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt) * 3 * time.Second):
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("eastmoney ulist http %d", resp.StatusCode)
+			resp.Body.Close()
+			continue
+		}
+		rows, decErr := decodeEMUlistRows(resp.Body)
+		resp.Body.Close()
+		if decErr != nil {
+			lastErr = decErr
+			continue
+		}
+		return rows, nil
+	}
+	return nil, fmt.Errorf("eastmoney ulist failed after retries: %w", lastErr)
+}
+
+func decodeEMUlistRows(r io.Reader) ([]emUlistRow, error) {
+	var payload struct {
+		Data struct {
+			Diff []emUlistRow `json:"diff"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r, 2*1024*1024)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	return payload.Data.Diff, nil
 }
 
 type txQuote struct {
@@ -692,6 +783,18 @@ func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches [
 	}
 }
 
+func (c *CNCollector) fetchBatchLatestNAV(ctx context.Context, targetDate string) (map[string]float64, string) {
+	dt := targetDate
+	if dt == "" {
+		dt = time.Now().In(shanghaiTZ).Format("2006-01-02")
+	}
+	// 仅查询精确 targetDate；若当日 Tushare 尚未公布净值则直接返回空，回退东财 lsjz，绝不拿昨日 navDate 覆盖今日份额日
+	if m, err := c.ts.FetchFundNAVByDate(ctx, dt); err == nil && len(m) > 0 {
+		return m, dt
+	}
+	return nil, ""
+}
+
 func (c *CNCollector) fetchLatestNAV(ctx context.Context, code string) (float64, string) {
 	u := fmt.Sprintf("https://api.fund.eastmoney.com/f10/lsjz?fundCode=%s&pageIndex=1&pageSize=2", code)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -824,28 +927,122 @@ func (c *CNCollector) backfillHistory(ctx context.Context, w WatchItem) error {
 }
 
 // backfillTushareHistoricalShares 利用 Tushare Pro fund_share 补齐深交所（及沪市三源核验）自 sinceDate 起的全部历史每日份额与净申赎。
+// 日常增量缺失 1~5 个交易日时，改用按 trade_date 全市场批量接口，将 26 次请求压至 1~2 次。
 func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watches []WatchItem, sinceDate string) {
 	if !c.ts.Enabled() {
 		return
 	}
 	endDate := time.Now().In(shanghaiTZ).Format("2006-01-02")
-	// 提前一周开始拉取，确保 sinceDate 首日拥有前一个交易日的准确份额基准
 	startPull := "2026-10-20"
 	if t, err := time.Parse("2006-01-02", sinceDate); err == nil {
 		startPull = t.AddDate(0, 0, -12).Format("2006-01-02")
 	}
 
-	log.Printf("[capital:cn] backfilling ETF daily shares via Tushare Pro fund_share since %s...", sinceDate)
-	for idx, w := range watches {
-		if ctx.Err() != nil {
-			return
-		}
-		c.report(55+(idx*30)/maxInt(1, len(watches)), 100, fmt.Sprintf("Tushare fund_share %s (%d/%d)", toTSCode(w.Code, w.Exchange), idx+1, len(watches)))
+	type watchSeries struct {
+		w            WatchItem
+		series       []CNETFDaily
+		missingDates []string
+	}
+	batchDateSet := map[string]bool{}
+	var batchWatches []watchSeries
+	var fullBackfill []watchSeries
+
+	for _, w := range watches {
 		series, err := c.repo.GetCNETFSeries(ctx, w.Code, 95)
 		if err != nil || len(series) < 2 {
 			continue
 		}
+		isSZ := w.Exchange == "SZ" || !strings.HasPrefix(w.Code, "5")
+		var missing []string
+		for _, d := range series {
+			if d.IsIntraday || d.TradeDate < sinceDate {
+				continue
+			}
+			alreadyChecked := strings.Contains(d.SourceNote, "Tushare Pro") ||
+				(!isSZ && strings.Contains(d.SourceNote, "上交所官方") && d.BackupShares > 0)
+			if !alreadyChecked || d.TotalShares <= 0 {
+				missing = append(missing, d.TradeDate)
+			}
+		}
+		if len(missing) == 0 {
+			continue
+		}
+		if len(missing) <= 5 {
+			for _, dt := range missing {
+				batchDateSet[dt] = true
+			}
+			batchWatches = append(batchWatches, watchSeries{w: w, series: series, missingDates: missing})
+		} else {
+			fullBackfill = append(fullBackfill, watchSeries{w: w, series: series})
+		}
+	}
+
+	// 1. 增量日批量路径：按交易日全市场一次拉取全部 ETF 份额
+	if len(batchDateSet) > 0 {
+		dates := make([]string, 0, len(batchDateSet))
+		for dt := range batchDateSet {
+			dates = append(dates, dt)
+		}
+		sort.Strings(dates)
+		byDateShares := make(map[string]map[string]float64, len(dates))
+		for _, dt := range dates {
+			if ctx.Err() != nil {
+				return
+			}
+			if m, err := c.ts.FetchFundShareByDate(ctx, dt); err == nil && len(m) > 0 {
+				byDateShares[dt] = m
+			}
+		}
+		if len(byDateShares) > 0 {
+			for _, ws := range batchWatches {
+				tsCode := toTSCode(ws.w.Code, ws.w.Exchange)
+				isSZ := ws.w.Exchange == "SZ" || !strings.HasPrefix(ws.w.Code, "5")
+				missSet := make(map[string]bool, len(ws.missingDates))
+				for _, dt := range ws.missingDates {
+					missSet[dt] = true
+				}
+				minDate := ""
+				needsFull := false
+				for i := range ws.series {
+					dt := ws.series[i].TradeDate
+					if ws.series[i].IsIntraday || !missSet[dt] {
+						continue
+					}
+					if tsSh := byDateShares[dt][tsCode]; tsSh > 0 {
+						if applyTushareShareRow(&ws.series[i], isSZ, tsSh, nil) && minDate == "" {
+							minDate = dt
+						}
+					} else if isSZ && dt < endDate && len(byDateShares[dt]) > 0 {
+						// Tushare 无变动日不重复上报，转入单只区间回填以沿用最近已知份额基线
+						needsFull = true
+					}
+				}
+				if minDate != "" {
+					if updates := recomputeCNETFSeriesMetrics(ws.series, minDate); len(updates) > 0 {
+						_ = c.repo.UpsertCNETFDailyBatch(ctx, updates)
+					}
+				}
+				if needsFull {
+					fullBackfill = append(fullBackfill, watchSeries{w: ws.w, series: ws.series})
+				}
+			}
+		}
+	}
+
+	if len(fullBackfill) == 0 {
+		return
+	}
+
+	// 2. 新标的首次/深缺口全量回填路径：按单只 ETF 区间拉取 90+ 天份额
+	log.Printf("[capital:cn] backfilling full Tushare fund_share history for %d ETFs since %s...", len(fullBackfill), sinceDate)
+	for idx, ws := range fullBackfill {
+		if ctx.Err() != nil {
+			return
+		}
+		w := ws.w
+		series := ws.series
 		tsCode := toTSCode(w.Code, w.Exchange)
+		c.report(55+(idx*30)/maxInt(1, len(fullBackfill)), 100, fmt.Sprintf("Tushare fund_share %s (%d/%d)", tsCode, idx+1, len(fullBackfill)))
 		shareMap, err := c.ts.FetchFundShare(ctx, tsCode, startPull, endDate)
 		if err != nil {
 			log.Printf("[capital:cn] tushare fund_share %s warn: %v", tsCode, err)
@@ -855,7 +1052,6 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 			continue
 		}
 
-		// 若某天缺少东财净值，顺带用 Tushare fund_nav 补齐
 		var navBackup map[string]float64
 		for _, d := range series {
 			if d.TradeDate >= startPull && d.NAV <= 0 {
@@ -864,7 +1060,6 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 			}
 		}
 
-		// 找到 sinceDate 之前最近一次已知份额作为基线（兼容无变动日不重复上报的会计规则）
 		var sortedTSDates []string
 		for dt := range shareMap {
 			sortedTSDates = append(sortedTSDates, dt)
@@ -874,90 +1069,98 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 		isSZ := w.Exchange == "SZ" || !strings.HasPrefix(w.Code, "5")
 		touched := false
 		for i := range series {
-			if series[i].IsIntraday {
+			if series[i].IsIntraday || series[i].TradeDate < startPull {
 				continue
 			}
-			dt := series[i].TradeDate
-			if dt < startPull {
-				continue
-			}
-			tsSh, ok := lookupTushareShare(sortedTSDates, shareMap, dt)
+			tsSh, ok := lookupTushareShare(sortedTSDates, shareMap, series[i].TradeDate)
 			if !ok {
 				continue
 			}
-			if navBackup != nil && series[i].NAV <= 0 {
-				if nv := navBackup[dt]; nv > 0 {
-					series[i].NAV = nv
-				}
-			}
-			hasSSEOfficial := !isSZ && strings.Contains(series[i].SourceNote, "上交所官方") && series[i].TotalShares > 0
-			if hasSSEOfficial {
-				// 已有上交所官方份额时，Tushare 作为第三独立源执行三源核验
-				diff := math.Abs(series[i].TotalShares-tsSh) / series[i].TotalShares
-				series[i].BackupShares = tsSh
-				if diff <= 0.005 {
-					series[i].VerifyStatus = "VERIFIED"
-					series[i].SourceNote = "上交所官方 + Tushare Pro 三源核验通过"
-					touched = true
-				}
-			} else {
-				// 深市全部交易日及沪市更早历史交易日均用 Tushare Pro 官方清算份额补齐
-				series[i].TotalShares = tsSh
-				series[i].PrimaryShares = tsSh
-				series[i].VerifyStatus = "VERIFIED"
-				series[i].SourceNote = "Tushare Pro fund_share 官方历史份额"
+			if applyTushareShareRow(&series[i], isSZ, tsSh, navBackup) {
 				touched = true
 			}
 		}
 		if !touched {
 			continue
 		}
-
-		var updates []CNETFDaily
-		for i := 0; i < len(series); i++ {
-			if series[i].IsIntraday || series[i].TradeDate < startPull {
-				continue
-			}
-			if i > 0 {
-				prevSh := series[i-1].TotalShares
-				curSh := series[i].TotalShares
-				if prevSh > 0 && curSh > 0 {
-					px := series[i].NAV
-					if px <= 0 {
-						px = series[i].ClosePrice
-					}
-					prevPx := series[i-1].NAV
-					if prevPx <= 0 {
-						prevPx = series[i-1].ClosePrice
-					}
-					if !isLikelySplitOrCorrupt(prevSh, curSh, prevPx, px) {
-						series[i].ShareDelta = curSh - prevSh
-						series[i].NetFlowRMB = (series[i].ShareDelta * px) / 1e8
-					}
-				}
-				var prevT []float64
-				for j := maxInt(0, i-20); j < i; j++ {
-					prevT = append(prevT, series[j].TurnoverRMB)
-				}
-				series[i].VolRatio20 = ComputeVolRatio20(series[i].TurnoverRMB, prevT, 240)
-				series[i].VolumeSignal = ClassifyVolumeSignal(series[i].VolRatio20, series[i].NetFlowRMB, false)
-			}
-			updates = append(updates, series[i])
-		}
-		if len(updates) > 0 {
+		if updates := recomputeCNETFSeriesMetrics(series, startPull); len(updates) > 0 {
 			_ = c.repo.UpsertCNETFDailyBatch(ctx, updates)
 		}
 		time.Sleep(180 * time.Millisecond)
 	}
 }
 
+func applyTushareShareRow(row *CNETFDaily, isSZ bool, tsSh float64, navBackup map[string]float64) bool {
+	if navBackup != nil && row.NAV <= 0 {
+		if nv := navBackup[row.TradeDate]; nv > 0 {
+			row.NAV = nv
+		}
+	}
+	hasSSEOfficial := !isSZ && strings.Contains(row.SourceNote, "上交所官方") && row.TotalShares > 0
+	if hasSSEOfficial {
+		diff := math.Abs(row.TotalShares-tsSh) / row.TotalShares
+		row.BackupShares = tsSh
+		if diff <= 0.005 {
+			row.VerifyStatus = "VERIFIED"
+			row.SourceNote = "上交所官方 + Tushare Pro 三源核验通过"
+			return true
+		}
+		return false
+	}
+	row.TotalShares = tsSh
+	row.PrimaryShares = tsSh
+	row.VerifyStatus = "VERIFIED"
+	row.SourceNote = "Tushare Pro fund_share 官方历史份额"
+	return true
+}
+
+func recomputeCNETFSeriesMetrics(series []CNETFDaily, minDate string) []CNETFDaily {
+	var updates []CNETFDaily
+	for i := 0; i < len(series); i++ {
+		if series[i].IsIntraday || series[i].TradeDate < minDate {
+			continue
+		}
+		if i > 0 {
+			prevSh := series[i-1].TotalShares
+			curSh := series[i].TotalShares
+			if prevSh > 0 && curSh > 0 {
+				px := series[i].NAV
+				if px <= 0 {
+					px = series[i].ClosePrice
+				}
+				prevPx := series[i-1].NAV
+				if prevPx <= 0 {
+					prevPx = series[i-1].ClosePrice
+				}
+				if !isLikelySplitOrCorrupt(prevSh, curSh, prevPx, px) {
+					series[i].ShareDelta = curSh - prevSh
+					series[i].NetFlowRMB = (series[i].ShareDelta * px) / 1e8
+				}
+			}
+			var prevT []float64
+			for j := maxInt(0, i-20); j < i; j++ {
+				prevT = append(prevT, series[j].TurnoverRMB)
+			}
+			series[i].VolRatio20 = ComputeVolRatio20(series[i].TurnoverRMB, prevT, 240)
+			series[i].VolumeSignal = ClassifyVolumeSignal(series[i].VolRatio20, series[i].NetFlowRMB, false)
+		}
+		updates = append(updates, series[i])
+	}
+	return updates
+}
+
 var reCyrjgRow = regexp.MustCompile(`<tr><td>(\d{4}-\d{2}-\d{2})</td><td[^>]*>([^<]*)</td><td[^>]*>([^<]*)</td><td[^>]*>([^<]*)</td><td[^>]*>([^<]*)</td></tr>`)
 
-// syncInstitutionalHolders 抓取每只 ETF 最新官方定期报告（中报/年报）的机构持仓结构，替代静态硬编码数据。
+// syncInstitutionalHolders 抓取每只 ETF 最新官方定期报告（中报/年报）的机构持仓结构，7 天内已刷新过的标的自动跳过。
 func (c *CNCollector) syncInstitutionalHolders(ctx context.Context, watches []WatchItem) {
+	lastUpdated, _ := c.repo.GetCNETFHolderLatestUpdatedAt(ctx)
+	nowTS := time.Now().Unix()
 	for idx, w := range watches {
 		if ctx.Err() != nil {
 			return
+		}
+		if ts := lastUpdated[w.Code]; ts > 0 && nowTS-ts < 7*24*3600 {
+			continue
 		}
 		c.report(85+(idx*14)/maxInt(1, len(watches)), 100, fmt.Sprintf("同步机构占比 %s (%d/%d)", w.Code, idx+1, len(watches)))
 		u := fmt.Sprintf("https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=cyrjg&code=%s", w.Code)

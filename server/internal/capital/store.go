@@ -606,6 +606,27 @@ func (r *Repo) GetCNETFHolders(ctx context.Context, code string) ([]CNETFHolder,
 	return list, rows.Err()
 }
 
+// GetCNETFHolderLatestUpdatedAt returns the latest institutional-holder refresh Unix timestamp per ETF code.
+func (r *Repo) GetCNETFHolderLatestUpdatedAt(ctx context.Context) (map[string]int64, error) {
+	rows, err := r.st.ReadDB().QueryContext(ctx, `SELECT code, MAX(updated_at) FROM cap_cn_etf_holders GROUP BY code`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int64)
+	for rows.Next() {
+		var code string
+		var ts int64
+		if err := rows.Scan(&code, &ts); err != nil {
+			return nil, err
+		}
+		if code != "" && ts > 0 {
+			out[code] = ts
+		}
+	}
+	return out, rows.Err()
+}
+
 func (r *Repo) ListCNETFSummaries(ctx context.Context) ([]CNETFSummary, error) {
 	watches, err := r.ListWatchlist(ctx, "cn_etf")
 	if err != nil {
@@ -824,6 +845,15 @@ func (r *Repo) ListLatestUSFilings(ctx context.Context) ([]US13FFiling, error) {
 		list = append(list, f)
 	}
 	return list, rows.Err()
+}
+
+// HasUS13FFiling reports whether a 13F-HR filing with the exact CIK, report date, and accession is already persisted.
+func (r *Repo) HasUS13FFiling(ctx context.Context, cik, reportDate, accession string) (bool, error) {
+	var cnt int
+	err := r.st.ReadDB().QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM cap_us_13f_filings WHERE cik = ? AND report_date = ? AND accession_number = ?
+	`, cik, reportDate, accession).Scan(&cnt)
+	return cnt > 0, err
 }
 
 func (r *Repo) ListUSInstitutionHoldings(ctx context.Context, cik, reportDate, assetClass string) ([]US13FHolding, []string, error) {

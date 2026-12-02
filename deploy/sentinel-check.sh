@@ -4,6 +4,7 @@ set -euo pipefail
 [ -f "$HOME/.config/intel-sentinel/sentinel.env" ] && source "$HOME/.config/intel-sentinel/sentinel.env"
 HEALTH_URL="${INTEL_HEALTH_URL:-https://intel.example.com/api/v1/health}"
 FEISHU_WEBHOOK="${FEISHU_OPS_WEBHOOK:-}"
+MAILER_BIN="${INTEL_MAILER_BIN:-$HOME/bin/sentinel-mailer.py}"
 STATE_FILE="/tmp/intel_hub_sentinel_fails"
 ALERTED_FILE="/tmp/intel_hub_sentinel_alerted"
 LOG_FILE="$HOME/bin/sentinel.log"
@@ -13,7 +14,7 @@ if curl -fsS --max-time 10 "$HEALTH_URL" | grep -q '"ok":true'; then
   rm -f "$STATE_FILE"
   if [ -f "$ALERTED_FILE" ]; then
     rm -f "$ALERTED_FILE"
-    "$HOME/bin/usserver-mail.py" alert \
+    "$MAILER_BIN" alert \
       --subject "✅ [恢复通知] 情报中枢主节点已恢复正常" \
       --body "恢复时间：${TS} (UTC+8)\n探测地址：${HEALTH_URL}\n状态：HTTP 200 正常响应。" >/dev/null 2>&1 || true
   fi
@@ -30,7 +31,7 @@ echo "[$TS] FAIL($FAILS) $HEALTH_URL" >> "$LOG_FILE"
 
 if [ "$FAILS" -eq 2 ]; then
   touch "$ALERTED_FILE"
-  "$HOME/bin/usserver-mail.py" alert \
+  "$MAILER_BIN" alert \
     --subject "🔴 [故障告警] 情报中枢主节点连续失联" \
     --body "告警时间：${TS} (UTC+8)\n探测地址：${HEALTH_URL}\n故障现象：备机哨兵连续 2 次（10分钟）探测失败。\n请 SSH 登录主节点检查 intel-hub.service 与 cloudflared 状态。" >/dev/null 2>&1 || true
 

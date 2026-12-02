@@ -2,7 +2,6 @@ package capital
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
 	"io"
@@ -162,56 +161,89 @@ type hkQuote struct {
 	VWAP     float64 // HKD/share
 }
 
+func buildHKQuote(closePx, vol, turnover float64) hkQuote {
+	vwap := closePx
+	if vol > 0 && turnover > 0 {
+		v := turnover / vol
+		if v > 0 && closePx > 0 && math.Abs(v-closePx)/closePx < 0.25 {
+			vwap = v
+		}
+	}
+	return hkQuote{Close: closePx, Turnover: turnover, Volume: vol, VWAP: vwap}
+}
+
 func (c *HKCollector) fetchHKQuotes(ctx context.Context, codes []string) map[string]hkQuote {
 	out := make(map[string]hkQuote, len(codes))
-	// 分批每次最多 80 只拉取东财港股行情（精确总成交额 f6 与总成交股数 f5 -> 真实当日 VWAP）
-	for i := 0; i < len(codes); i += 80 {
-		end := i + 80
-		if end > len(codes) {
-			end = len(codes)
+	secids := make([]string, 0, len(codes))
+	for _, cd := range codes {
+		secids = append(secids, "116."+padHKCode(cd))
+	}
+	if rows, err := fetchEastmoneyUlist(ctx, c.http, "", secids, "f2,f5,f6,f12,f13"); err == nil {
+		for _, d := range rows {
+			code := padHKCode(d.Code)
+			if closePx := toFloat(d.Close); code != "" && closePx > 0 {
+				out[code] = buildHKQuote(closePx, toFloat(d.Vol), toFloat(d.Turnover))
+			}
 		}
-		secids := make([]string, 0, end-i)
+	} else {
+		log.Printf("[capital:hk] eastmoney ulist warn: %v", err)
+	}
+
+	var missing []string
+	for _, cd := range codes {
+		p := padHKCode(cd)
+		if _, ok := out[p]; !ok {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		for code, q := range c.fetchTencentHKQuotes(ctx, missing) {
+			out[code] = q
+		}
+	}
+	return out
+}
+
+func (c *HKCollector) fetchTencentHKQuotes(ctx context.Context, codes []string) map[string]hkQuote {
+	out := make(map[string]hkQuote, len(codes))
+	for i := 0; i < len(codes); i += 50 {
+		end := minInt(len(codes), i+50)
+		qCodes := make([]string, 0, end-i)
 		for _, cd := range codes[i:end] {
-			secids = append(secids, "116."+padHKCode(cd))
+			qCodes = append(qCodes, "r_hk"+padHKCode(cd))
 		}
-		u := "https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&fields=f2,f5,f6,f12&secids=" + url.QueryEscape(strings.Join(secids, ","))
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://qt.gtimg.cn/q="+strings.Join(qCodes, ","), nil)
+		if err != nil {
+			continue
+		}
 		req.Header.Set("User-Agent", "Mozilla/5.0")
 		resp, err := c.http.Do(req)
 		if err != nil {
 			continue
 		}
-		var payload struct {
-			Data struct {
-				Diff []struct {
-					Code     string `json:"f12"`
-					Close    any    `json:"f2"`
-					Vol      any    `json:"f5"`
-					Turnover any    `json:"f6"`
-				} `json:"diff"`
-			} `json:"data"`
-		}
-		if json.NewDecoder(io.LimitReader(resp.Body, 2*1024*1024)).Decode(&payload) == nil {
-			for _, d := range payload.Data.Diff {
-				closePx := toFloat(d.Close)
-				vol := toFloat(d.Vol)
-				turnover := toFloat(d.Turnover)
-				vwap := closePx
-				if vol > 0 && turnover > 0 {
-					v := turnover / vol
-					if v > 0 && closePx > 0 && math.Abs(v-closePx)/closePx < 0.25 {
-						vwap = v
-					}
-				}
-				out[padHKCode(d.Code)] = hkQuote{
-					Close:    closePx,
-					Turnover: turnover,
-					Volume:   vol,
-					VWAP:     vwap,
-				}
-			}
-		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 		resp.Body.Close()
+		for code, q := range parseTencentHKQuotes(string(raw)) {
+			out[code] = q
+		}
+	}
+	return out
+}
+
+func parseTencentHKQuotes(raw string) map[string]hkQuote {
+	out := make(map[string]hkQuote)
+	for _, line := range strings.Split(raw, "\n") {
+		parts := strings.Split(line, "~")
+		if len(parts) < 38 {
+			continue
+		}
+		code := padHKCode(strings.TrimSpace(parts[2]))
+		closePx, _ := strconv.ParseFloat(strings.TrimSpace(parts[3]), 64)
+		vol, _ := strconv.ParseFloat(strings.TrimSpace(parts[36]), 64)
+		turnover, _ := strconv.ParseFloat(strings.TrimSpace(parts[37]), 64)
+		if code != "" && closePx > 0 {
+			out[code] = buildHKQuote(closePx, vol, turnover)
+		}
 	}
 	return out
 }
