@@ -718,8 +718,8 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, dateStr string, p1Even
 			maxP1 = len(p1Events)
 		}
 		for _, ev := range p1Events[:maxP1] {
-			sb.WriteString(fmt.Sprintf("- [%s | %d分 | %s] %s — %s (%s)\n",
-				ev.EventCode, ev.Score, ev.Category, ev.ZhTitle, ev.ImpactAnalysis, ev.CanonicalURL))
+			sb.WriteString(fmt.Sprintf("- [%d分 | %s] %s — %s (%s)\n",
+				ev.Score, ev.Category, ev.ZhTitle, ev.ImpactAnalysis, ev.CanonicalURL))
 		}
 		sb.WriteString("\n")
 	}
@@ -730,8 +730,8 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, dateStr string, p1Even
 			maxP2 = len(p2Items)
 		}
 		for _, it := range p2Items[:maxP2] {
-			sb.WriteString(fmt.Sprintf("- [%s | %d分 | %s] %s (%s)\n",
-				it.EventCode, it.Score, it.Category, it.BulletPoint, it.URL))
+			sb.WriteString(fmt.Sprintf("- [%d分 | %s] %s (%s)\n",
+				it.Score, it.Category, it.BulletPoint, it.URL))
 		}
 	}
 
@@ -742,7 +742,7 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, dateStr string, p1Even
 	sysPrompt := `你是全天候金融与科技资深情报主编。请将今日收集的 P1 突发与 P2 次级动态，去重合并、提炼跨事件因果脉络，编排为一份高信息密度、结构清晰的《今日情报内参》（Markdown 格式）。
 要求：
 1. 按「## 一、核心突发复盘」「## 二、金融与美股主线」「## 三、AI 与大模型演进」「## 四、大厂商业与供应链」「## 五、全球宏观与风险预警」「## 六、明日关注重点」组织（无内容的板块可省略）；
-2. 禁止流水账罗列，合并同主题多篇报道，每条提炼关键事实+核心影响，并保留关键事件编号（如 [#EVT-...]）；
+2. 禁止流水账罗列，合并同主题多篇报道，每条提炼关键事实+核心影响，不要输出任何内部事件编号（如 [#EVT-...] 或 EVT-...）；
 3. 语言简练专业，适合 3 分钟快速通读。`
 
 	body, _ := json.Marshal(chatReq{
