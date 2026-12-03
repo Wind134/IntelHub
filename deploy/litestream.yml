@@ -9,4 +9,3 @@ dbs:
         sync-interval: 1s
         retention: 48h
         snapshot-interval: 24h
-        validation-interval: 12h
