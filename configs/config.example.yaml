@@ -123,6 +123,38 @@ notify:
   feishu_min_score: 8
   weixin_p1_mirror: false
 
+ha:
+  enabled: false
+  role: "primary"
+  node_id: "primary-node"
+  probe_listen_addr: ""                 # 建议填 wg0 内网 IP:8789（仅内网暴露 /internal/ha/health）
+  primary_public_url: "https://intel.example.com/api/v1/health"
+  primary_wg_url: "http://10.0.0.1:8789/internal/ha/health"
+  probe_interval_sec: 60
+  probe_timeout_sec: 5
+  fail_threshold: 3
+  primary_ssh_host: "10.0.0.1"
+  primary_ssh_user: "<ssh-user>"
+  primary_ssh_port: 22
+  primary_service_name: "intel-hub.service"
+  primary_litestream_svc: "litestream.service"
+  standby_service_name: "intel-hub.service"
+  standby_litestream_dir: "~/litestream/intel-hub"
+  standby_db_path: "~/.hermes/intel/intel_hub.db"
+  standby_backup_dir: "~/.hermes/intel/backups"
+  state_file: "~/.hermes/intel/ha_state.json"
+  litestream_bin: "~/.local/bin/litestream"
+  cloudflare:
+    api_token: ""                       # 建议通过环境变量 CF_API_TOKEN 注入
+    zone_id: ""                         # 建议通过环境变量 CF_ZONE_ID 注入
+    record_names:
+      - "intel.example.com"
+      - "board.example.com"
+    primary_target: "<primary-tunnel-uuid>.cfargotunnel.com"
+    standby_target: "<standby-tunnel-uuid>.cfargotunnel.com"
+    proxied: true
+    ttl: 1
+
 feeds:
   # === 高频免费实时快讯与官方状态页 ===
   - name: "wscn-global"

@@ -130,6 +130,48 @@ func (f *FeishuNotifier) SendDigestCard(ctx context.Context, d model.DailyDigest
 	return err
 }
 
+// SendHAAlertCard sends an operational failover/failback alert card to Feishu.
+func (f *FeishuNotifier) SendHAAlertCard(ctx context.Context, level, title, bodyMD string) error {
+	if !f.Enabled() {
+		return nil
+	}
+	template := "blue"
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "critical", "error":
+		template = "red"
+	case "warn", "warning":
+		template = "orange"
+	case "ok", "info", "recovered":
+		template = "green"
+	}
+	elements := buildFeishuMarkdownElements(bodyMD, 3400, false)
+	elements = append(elements, map[string]any{
+		"tag": "note",
+		"elements": []any{
+			map[string]any{
+				"tag":     "plain_text",
+				"content": "Intel-Hub HA Arbiter · " + time.Now().Format("2006-01-02 15:04:05 MST"),
+			},
+		},
+	})
+	card := map[string]any{
+		"config": map[string]any{"wide_screen_mode": true},
+		"header": map[string]any{
+			"template": template,
+			"title": map[string]any{
+				"tag":     "plain_text",
+				"content": title,
+			},
+		},
+		"elements": elements,
+	}
+	if strings.TrimSpace(f.cfg.FeishuWebhook) != "" {
+		return f.sendWebhook(ctx, card)
+	}
+	_, err := f.sendAppMessage(ctx, card)
+	return err
+}
+
 // buildFeishuMarkdownElements converts standard Markdown (including # headings, > blockquotes, and --- rules,
 // which Feishu Card v1 markdown tag does not natively render) into crisp Feishu card elements.
 func buildFeishuMarkdownElements(md string, maxRunes int, skipTopH1 bool) []any {

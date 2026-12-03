@@ -1,0 +1,14 @@
+[Unit]
+Description=Litestream SQLite Continuous WAL Replication (wg0 SFTP)
+After=network-online.target intel-hub.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/litestream replicate -config %h/.config/litestream.yml
+Restart=always
+RestartSec=5
+Environment=HOME=%h
+
+[Install]
+WantedBy=default.target

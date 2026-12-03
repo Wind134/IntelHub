@@ -145,17 +145,19 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		c.report(5, 100, "拉取实时行情与官方份额...")
 	}
 	emMap, err := c.fetchEastmoneyQuotes(ctx, watches)
-	if (err != nil || len(emMap) == 0) && intradayOnly {
-		if txMap, txErr := c.fetchTencentQuotes(ctx, watches); txErr == nil && len(txMap) > 0 {
-			emMap = make(map[string]emQuote, len(txMap))
-			for code, tq := range txMap {
-				sh := 0.0
-				if tq.Close > 0 && tq.MktCapYi > 0 {
-					sh = (tq.MktCapYi * 1e8) / tq.Close
-				}
-				emMap[code] = emQuote{Close: tq.Close, TurnoverRMB: tq.TurnoverRMB, Shares: sh, QuoteDate: tq.QuoteDate}
+	var txMap map[string]txQuote
+	emFromTencent := false
+	if err != nil || len(emMap) == 0 {
+		if fetched, txErr := c.fetchTencentQuotes(ctx, watches); txErr == nil && len(fetched) > 0 {
+			txMap = fetched
+			emMap = tencentQuotesToEM(fetched)
+			emFromTencent = true
+			if err != nil {
+				log.Printf("[capital:cn] eastmoney quotes failed (%v), degraded to tencent quotes (%d/%d)", err, len(emMap), len(watches))
 			}
 			err = nil
+		} else if err == nil && txErr != nil {
+			err = txErr
 		}
 	}
 	if err != nil {
@@ -231,8 +233,10 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		return nil
 	}
 
-	// 2. 批量拉取腾讯 CDN 行情（用于深市反算核验 + 备源）
-	txMap, _ := c.fetchTencentQuotes(ctx, watches)
+	// 2. 批量拉取腾讯 CDN 行情（用于深市反算核验 + 备源；若已降级拉取则直接复用）
+	if len(txMap) == 0 {
+		txMap, _ = c.fetchTencentQuotes(ctx, watches)
+	}
 	// 3. 拉取上交所官方每日 ETF 规模（沪市主源）
 	sseMap, sseDate, _ := c.fetchSSEScaleMapByDate(ctx, "")
 	latestDate := sseDate
@@ -261,30 +265,12 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		}
 
 		em, hasEM := emMap[w.Code]
-		if !hasEM || em.Shares <= 0 {
+		if !hasEM {
 			continue
 		}
-
-		// 双源份额交叉核验（容差 <= 0.2%）
-		primaryShares := em.Shares
-		backupShares := 0.0
-		verifyStatus := "SINGLE_SOURCE"
-		sourceNote := "东财官方总份额(f38)"
-
-		if w.Exchange == "SH" {
-			// 上交所份额暂存，待 tradeDate 与 sseDate 对齐后再采用（见下方）
-		} else {
-			if tx, ok := txMap[w.Code]; ok && tx.Close > 0 && tx.MktCapYi > 0 {
-				backupShares = (tx.MktCapYi * 1e8) / tx.Close
-				diff := math.Abs(primaryShares-backupShares) / primaryShares
-				if diff <= 0.01 {
-					verifyStatus = "VERIFIED"
-					sourceNote = "东财f38 + 腾讯CDN 双源核验通过"
-				} else {
-					verifyStatus = "SINGLE_SOURCE"
-					sourceNote = "东财精确总份额(f38)"
-				}
-			}
+		primaryShares, backupShares, verifyStatus, sourceNote, ok := resolveCNPrimaryShareBaseline(w, em, emFromTencent, txMap, sseMap)
+		if !ok {
+			continue
 		}
 
 		// 最新官方单位净值（优先使用批量 fund_nav 结果，缺失时回退东财 lsjz）
@@ -586,6 +572,49 @@ type txQuote struct {
 	TurnoverRMB float64
 	MktCapYi    float64
 	QuoteDate   string
+}
+
+func tencentQuotesToEM(txMap map[string]txQuote) map[string]emQuote {
+	out := make(map[string]emQuote, len(txMap))
+	for code, tq := range txMap {
+		sh := 0.0
+		if tq.Close > 0 && tq.MktCapYi > 0 {
+			sh = (tq.MktCapYi * 1e8) / tq.Close
+		}
+		out[code] = emQuote{Close: tq.Close, TurnoverRMB: tq.TurnoverRMB, Shares: sh, QuoteDate: tq.QuoteDate}
+	}
+	return out
+}
+
+func resolveCNPrimaryShareBaseline(w WatchItem, em emQuote, emFromTencent bool, txMap map[string]txQuote, sseMap map[string]float64) (primaryShares, backupShares float64, verifyStatus, sourceNote string, ok bool) {
+	primaryShares = em.Shares
+	if primaryShares <= 0 && w.Exchange == "SH" {
+		if sseSh := sseMap[w.Code]; sseSh > 0 {
+			primaryShares = sseSh
+		}
+	}
+	if primaryShares <= 0 {
+		return 0, 0, "", "", false
+	}
+
+	if emFromTencent {
+		return primaryShares, 0, "SINGLE_SOURCE", "腾讯CDN估算份额（东财降级）", true
+	}
+
+	verifyStatus = "SINGLE_SOURCE"
+	sourceNote = "东财官方总份额(f38)"
+	if w.Exchange != "SH" {
+		if tx, exists := txMap[w.Code]; exists && tx.Close > 0 && tx.MktCapYi > 0 {
+			backupShares = (tx.MktCapYi * 1e8) / tx.Close
+			if math.Abs(primaryShares-backupShares)/primaryShares <= 0.01 {
+				verifyStatus = "VERIFIED"
+				sourceNote = "东财f38 + 腾讯CDN 双源核验通过"
+			} else {
+				sourceNote = "东财精确总份额(f38)"
+			}
+		}
+	}
+	return primaryShares, backupShares, verifyStatus, sourceNote, true
 }
 
 func (c *CNCollector) fetchTencentQuotes(ctx context.Context, watches []WatchItem) (map[string]txQuote, error) {

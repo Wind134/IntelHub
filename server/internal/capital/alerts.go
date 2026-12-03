@@ -65,8 +65,8 @@ func (c *CNCollector) maybeEmitIntradayAlert(ctx context.Context, w WatchItem, r
 	toYi := row.TurnoverRMB / 1e8
 	title := fmt.Sprintf("【A股宽基盘中%s】%s(%s) 折算量比 %.1fx", tag, w.Name, w.Code, row.VolRatio20)
 	summary := fmt.Sprintf("当前成交额 ¥%.2f亿（折算量比 %.2fx），现价 ¥%.3f，疑似大资金盘中显著放量进场，具体净申赎待 19:30 交易所官方份额定性。", toYi, row.VolRatio20, row.ClosePrice)
-	rawMD := fmt.Sprintf(
-		"- **标的**：%s（`%s.%s` · %s）\n- **实时折算量比**：**%.2fx**（阈值 ≥ 2.5x）\n- **当前成交额**：¥%.2f 亿元\n- **最新价格**：¥%.4f\n- **说明**：盘中放量为阶段一实时观测信号，19:30 盘后将叠加官方份额变动定性是否为真实净申购。",
+	impactText := fmt.Sprintf(
+		"• 标的：%s（%s.%s · %s）\n• 实时折算量比：%.2fx（阈值 ≥ 2.5x）\n• 当前成交额：¥%.2f 亿元\n• 最新价格：¥%.4f\n• 说明：盘中放量为阶段一实时观测信号，19:30 盘后将叠加官方份额变动定性是否为真实净申购。",
 		w.Name, w.Code, w.Exchange, w.Category, row.VolRatio20, toYi, row.ClosePrice,
 	)
 
@@ -77,7 +77,7 @@ func (c *CNCollector) maybeEmitIntradayAlert(ctx context.Context, w WatchItem, r
 		RawTitle:           title,
 		ZhTitle:            title,
 		Summary:            summary,
-		ImpactAnalysis:     rawMD,
+		ImpactAnalysis:     impactText,
 		Entities:           []string{w.Name, w.Code, w.Category, "国家队ETF"},
 		Score:              score,
 		Tier:               model.TierFromScore(score),
@@ -172,7 +172,7 @@ func (c *CNCollector) maybeEmitEODSummaryAlert(ctx context.Context, todayBJ stri
 		} else if s.Flow1DYi == 0 {
 			sSign = ""
 		}
-		lines = append(lines, fmt.Sprintf("- **%s（%s）**：%s¥%.2f亿（量比 %.2fx）", s.Name, s.Code, sSign, math.Abs(s.Flow1DYi), s.VolRatio20))
+		lines = append(lines, fmt.Sprintf("• %s（%s）：%s¥%.2f亿（量比 %.2fx）", s.Name, s.Code, sSign, math.Abs(s.Flow1DYi), s.VolRatio20))
 		if len(briefParts) < 3 {
 			briefParts = append(briefParts, fmt.Sprintf("%s %s¥%.1f亿", s.Name, sSign, math.Abs(s.Flow1DYi)))
 		}
@@ -182,11 +182,11 @@ func (c *CNCollector) maybeEmitEODSummaryAlert(ctx context.Context, todayBJ stri
 		summary += " 盘后确认放量净申购：" + strings.Join(confirmedNames, "、") + "。"
 	}
 
-	rawMD := fmt.Sprintf("### %s 国家队核心宽基盘后份额定性（三源核验）\n- **核心宽基池日净申赎**：**%s¥%.2f 亿元**\n", todayBJ, sign, math.Abs(totalFlowYi))
+	impactText := fmt.Sprintf("%s 国家队核心宽基盘后份额定性（三源核验）\n• 核心宽基池日净申赎：%s¥%.2f 亿元\n", todayBJ, sign, math.Abs(totalFlowYi))
 	if len(confirmedNames) > 0 {
-		rawMD += fmt.Sprintf("- **确认放量净申购**：%s\n", strings.Join(confirmedNames, "、"))
+		impactText += fmt.Sprintf("• 确认放量净申购：%s\n", strings.Join(confirmedNames, "、"))
 	}
-	rawMD += "\n**当日变动前排明细（RMB）**：\n" + strings.Join(lines, "\n")
+	impactText += "\n当日变动前排明细（RMB）：\n" + strings.Join(lines, "\n")
 
 	ev := &model.IntelEvent{
 		EventCode:          fmt.Sprintf("CAP-CN-EOD-%s", strings.ReplaceAll(todayBJ, "-", "")),
@@ -195,7 +195,7 @@ func (c *CNCollector) maybeEmitEODSummaryAlert(ctx context.Context, todayBJ stri
 		RawTitle:           title,
 		ZhTitle:            title,
 		Summary:            summary,
-		ImpactAnalysis:     rawMD,
+		ImpactAnalysis:     impactText,
 		Entities:           []string{"国家队ETF", "沪深300", "中证500", "中证1000"},
 		Score:              9,
 		Tier:               model.TierFromScore(9),
