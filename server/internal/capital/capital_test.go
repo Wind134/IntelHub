@@ -485,3 +485,35 @@ func TestTushareQueryPagedAndBatchNAVNoPrevDayFallback(t *testing.T) {
 		t.Fatalf("must query only 20261202 without prevBusinessDay fallback, got dt=%q asked=%v", dt, askedDates)
 	}
 }
+
+func TestTencentFallbackBaselineAvoidsSelfVerification(t *testing.T) {
+	txMap := map[string]txQuote{
+		"510300": {Close: 4.0, TurnoverRMB: 1e9, MktCapYi: 100.0, QuoteDate: "2026-12-03"},
+		"159919": {Close: 2.0, TurnoverRMB: 5e8, MktCapYi: 20.0, QuoteDate: "2026-12-03"},
+	}
+	emMap := tencentQuotesToEM(txMap)
+
+	// SZ fallback must stay SINGLE_SOURCE without false VERIFIED from comparing txMap to itself.
+	sh, bk, status, note, ok := resolveCNPrimaryShareBaseline(
+		WatchItem{Code: "159919", Exchange: "SZ"},
+		emMap["159919"],
+		true,
+		txMap,
+		nil,
+	)
+	if !ok || sh <= 0 || bk != 0 || status != "SINGLE_SOURCE" || note != "腾讯CDN估算份额（东财降级）" {
+		t.Fatalf("unexpected fallback SZ baseline: ok=%v sh=%v bk=%v status=%q note=%q", ok, sh, bk, status, note)
+	}
+
+	// SH with missing quote shares should seed cleanly from SSE official map.
+	shSH, _, statusSH, _, okSH := resolveCNPrimaryShareBaseline(
+		WatchItem{Code: "510310", Exchange: "SH"},
+		emQuote{Close: 3.1},
+		true,
+		txMap,
+		map[string]float64{"510310": 5e9},
+	)
+	if !okSH || shSH != 5e9 || statusSH != "SINGLE_SOURCE" {
+		t.Fatalf("expected SSE share seeding on SH fallback, got ok=%v sh=%v status=%q", okSH, shSH, statusSH)
+	}
+}
