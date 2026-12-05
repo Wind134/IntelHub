@@ -53,8 +53,6 @@ func (r *LitestreamRestorer) RestoreStandbyDB(ctx context.Context) (RestoreResul
 			return res, nil
 		}
 		errs = append(errs, "litestream: "+err.Error())
-	} else {
-		errs = append(errs, "litestream: replica dir not configured")
 	}
 
 	if r.BackupDir != "" {

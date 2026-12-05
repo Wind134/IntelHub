@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -44,6 +45,11 @@ type HAConfig struct {
 	StandbyBackupDir     string              `yaml:"standby_backup_dir"`
 	StateFile            string              `yaml:"state_file"`
 	LitestreamBin        string              `yaml:"litestream_bin"`
+	SyncRemoteHost       string              `yaml:"sync_remote_host"`
+	SyncRemoteUser       string              `yaml:"sync_remote_user"`
+	SyncRemotePort       int                 `yaml:"sync_remote_port"`
+	SyncRemoteBin        string              `yaml:"sync_remote_bin"`
+	SyncRemoteOut        string              `yaml:"sync_remote_out"`
 	Cloudflare           CloudflareDNSConfig `yaml:"cloudflare"`
 }
 
@@ -111,6 +117,15 @@ func applyHADefaults(cfg *Config) {
 	}
 	if strings.TrimSpace(cfg.HA.StandbyBackupDir) == "" {
 		cfg.HA.StandbyBackupDir = cfg.Server.BackupDir
+	}
+	if cfg.HA.SyncRemotePort <= 0 {
+		cfg.HA.SyncRemotePort = 22
+	}
+	if strings.TrimSpace(cfg.HA.SyncRemoteBin) == "" {
+		cfg.HA.SyncRemoteBin = "~/.local/bin/intel-hub"
+	}
+	if strings.TrimSpace(cfg.HA.SyncRemoteOut) == "" {
+		cfg.HA.SyncRemoteOut = "~/backups/intel-hub/intel_hub_live.db"
 	}
 	if cfg.HA.Cloudflare.TTL <= 0 {
 		cfg.HA.Cloudflare.TTL = 1
@@ -433,6 +448,28 @@ func applyEnvOverrides(cfg *Config) {
 	if v := envStr("CF_STANDBY_TARGET"); v != "" {
 		cfg.HA.Cloudflare.StandbyTarget = v
 	}
+	if v := envStr("INTEL_HA_SYNC_HOST"); v != "" {
+		cfg.HA.SyncRemoteHost = v
+	}
+	if v := envStr("INTEL_HA_SYNC_USER"); v != "" {
+		cfg.HA.SyncRemoteUser = v
+	}
+	if v := envStr("INTEL_HA_SYNC_PORT"); v != "" {
+		if p, err := strconv.Atoi(v); err == nil && p > 0 {
+			cfg.HA.SyncRemotePort = p
+		}
+	}
+	if v := envStr("INTEL_HA_SYNC_BIN"); v != "" {
+		cfg.HA.SyncRemoteBin = v
+	}
+	if v := envStr("INTEL_HA_SYNC_OUT"); v != "" {
+		cfg.HA.SyncRemoteOut = v
+	}
+}
+
+// ExpandPath resolves a leading `~/` against the current user's home directory.
+func ExpandPath(p string) string {
+	return expandPath(p)
 }
 
 func expandPath(p string) string {

@@ -1,0 +1,11 @@
+[Unit]
+Description=Intel-Hub SQLite Online Snapshot Block-Delta Sync (wg0 SSH)
+After=network-online.target intel-hub.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.hermes/intel/ha.env
+ExecStart=%h/.local/bin/intel-hub ha-sync --config %h/.hermes/intel/config.yaml
+StandardOutput=journal
+StandardError=journal

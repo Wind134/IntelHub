@@ -428,6 +428,15 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 	if c.ts.Enabled() {
 		srcLabel = "上交所/东财/腾讯 + Tushare Pro fund_share 三源核验"
 	}
+	if !intradayOnly {
+		if settledSums, err := c.repo.ListCNETFSummaries(ctx); err == nil {
+			for _, s := range settledSums {
+				if !s.IsIntraday && s.LatestDate > latestDate {
+					latestDate = s.LatestDate
+				}
+			}
+		}
+	}
 	c.repo.SetSyncStatus(ctx, SyncStatus{
 		Market:      "cn_etf",
 		Status:      "ok",
@@ -692,8 +701,17 @@ func (c *CNCollector) fetchSSEScaleMapByDate(ctx context.Context, statDate strin
 	return out, resolvedDate, nil
 }
 
+// isActiveIntradayRow 仅跳过处于当前开盘交易时段内的今日盘中占位行；非交易时段或历史遗留盘中行均需正常官方清算。
+func isActiveIntradayRow(row CNETFDaily, todayBJ string, marketOpen bool) bool {
+	return row.IsIntraday && row.TradeDate == todayBJ && marketOpen
+}
+
 // backfillSSEHistoricalShares 按交易日回填沪市 ETF 自 sinceDate 起的官方精确每日份额与净申赎流向。
 func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches []WatchItem, sinceDate string) {
+	nowBJ := time.Now().In(shanghaiTZ)
+	todayBJ := nowBJ.Format("2006-01-02")
+	_, marketOpen := ElapsedCNTradingMinutes(nowBJ)
+
 	var shWatches []WatchItem
 	for _, w := range watches {
 		if w.Exchange == "SH" || strings.HasPrefix(w.Code, "5") {
@@ -712,7 +730,7 @@ func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches [
 			continue
 		}
 		for _, d := range series {
-			if sinceDate != "" && d.TradeDate < sinceDate {
+			if isActiveIntradayRow(d, todayBJ, marketOpen) || (sinceDate != "" && d.TradeDate < sinceDate) {
 				continue
 			}
 			if !strings.Contains(d.SourceNote, "上交所官方") {
@@ -753,13 +771,14 @@ func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches [
 		// 先填补每日官方总份额
 		touched := false
 		for i := range series {
-			if series[i].IsIntraday {
+			if isActiveIntradayRow(series[i], todayBJ, marketOpen) {
 				continue
 			}
 			if m, ok := dateShares[series[i].TradeDate]; ok {
 				if sh, exists := m[w.Code]; exists && sh > 0 {
 					series[i].TotalShares = sh
 					series[i].PrimaryShares = sh
+					series[i].IsIntraday = false
 					series[i].VerifyStatus = "VERIFIED"
 					series[i].SourceNote = "上交所官方历史每日份额"
 					touched = true
@@ -772,7 +791,7 @@ func (c *CNCollector) backfillSSEHistoricalShares(ctx context.Context, watches [
 		// 从基准日之后逐日精确重算 ΔS(t)、Flow_ETF(t) 及两阶段量比定性
 		var updates []CNETFDaily
 		for i := 1; i < len(series); i++ {
-			if series[i].IsIntraday {
+			if isActiveIntradayRow(series[i], todayBJ, marketOpen) {
 				continue
 			}
 			if series[i].TradeDate < sinceDate {
@@ -961,7 +980,10 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 	if !c.ts.Enabled() {
 		return
 	}
-	endDate := time.Now().In(shanghaiTZ).Format("2006-01-02")
+	nowBJ := time.Now().In(shanghaiTZ)
+	todayBJ := nowBJ.Format("2006-01-02")
+	_, marketOpen := ElapsedCNTradingMinutes(nowBJ)
+	endDate := todayBJ
 	startPull := "2026-10-20"
 	if t, err := time.Parse("2006-01-02", sinceDate); err == nil {
 		startPull = t.AddDate(0, 0, -12).Format("2006-01-02")
@@ -984,7 +1006,7 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 		isSZ := w.Exchange == "SZ" || !strings.HasPrefix(w.Code, "5")
 		var missing []string
 		for _, d := range series {
-			if d.IsIntraday || d.TradeDate < sinceDate {
+			if isActiveIntradayRow(d, todayBJ, marketOpen) || d.TradeDate < sinceDate {
 				continue
 			}
 			alreadyChecked := strings.Contains(d.SourceNote, "Tushare Pro") ||
@@ -1034,7 +1056,7 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 				needsFull := false
 				for i := range ws.series {
 					dt := ws.series[i].TradeDate
-					if ws.series[i].IsIntraday || !missSet[dt] {
+					if isActiveIntradayRow(ws.series[i], todayBJ, marketOpen) || !missSet[dt] {
 						continue
 					}
 					if tsSh := byDateShares[dt][tsCode]; tsSh > 0 {
@@ -1098,7 +1120,7 @@ func (c *CNCollector) backfillTushareHistoricalShares(ctx context.Context, watch
 		isSZ := w.Exchange == "SZ" || !strings.HasPrefix(w.Code, "5")
 		touched := false
 		for i := range series {
-			if series[i].IsIntraday || series[i].TradeDate < startPull {
+			if isActiveIntradayRow(series[i], todayBJ, marketOpen) || series[i].TradeDate < startPull {
 				continue
 			}
 			tsSh, ok := lookupTushareShare(sortedTSDates, shareMap, series[i].TradeDate)
@@ -1130,12 +1152,14 @@ func applyTushareShareRow(row *CNETFDaily, isSZ bool, tsSh float64, navBackup ma
 		diff := math.Abs(row.TotalShares-tsSh) / row.TotalShares
 		row.BackupShares = tsSh
 		if diff <= 0.005 {
+			row.IsIntraday = false
 			row.VerifyStatus = "VERIFIED"
 			row.SourceNote = "上交所官方 + Tushare Pro 三源核验通过"
 			return true
 		}
 		return false
 	}
+	row.IsIntraday = false
 	row.TotalShares = tsSh
 	row.PrimaryShares = tsSh
 	row.VerifyStatus = "VERIFIED"

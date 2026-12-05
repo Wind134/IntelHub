@@ -517,3 +517,25 @@ func TestTencentFallbackBaselineAvoidsSelfVerification(t *testing.T) {
 		t.Fatalf("expected SSE share seeding on SH fallback, got ok=%v sh=%v status=%q", okSH, shSH, statusSH)
 	}
 }
+
+func TestIsActiveIntradayRowAndTushareSettlement(t *testing.T) {
+	// Only today's intraday row during active trading hours is skipped; post-close or past-day rows must settle.
+	rowToday := CNETFDaily{TradeDate: "2026-12-04", IsIntraday: true}
+	if !isActiveIntradayRow(rowToday, "2026-12-04", true) {
+		t.Fatalf("expected today open-market intraday row to be active")
+	}
+	if isActiveIntradayRow(rowToday, "2026-12-04", false) {
+		t.Fatalf("expected post-close same-day intraday row not to be skipped")
+	}
+	if isActiveIntradayRow(rowToday, "2026-12-05", false) {
+		t.Fatalf("expected Friday intraday row on Saturday not to be skipped")
+	}
+
+	settled := CNETFDaily{TradeDate: "2026-12-04", IsIntraday: true}
+	if !applyTushareShareRow(&settled, true, 1.23e9, nil) {
+		t.Fatalf("expected applyTushareShareRow to apply SZ share")
+	}
+	if settled.IsIntraday || settled.TotalShares != 1.23e9 || settled.VerifyStatus != "VERIFIED" {
+		t.Fatalf("expected settled non-intraday row, got %+v", settled)
+	}
+}

@@ -139,11 +139,16 @@ ha:
   primary_service_name: "intel-hub.service"
   primary_litestream_svc: "litestream.service"
   standby_service_name: "intel-hub.service"
-  standby_litestream_dir: "~/litestream/intel-hub"
+  standby_litestream_dir: ""            # 若改用定时快照增量同步请留空；若用 Litestream 则填 ~/litestream/intel-hub
   standby_db_path: "~/.hermes/intel/intel_hub.db"
-  standby_backup_dir: "~/.hermes/intel/backups"
+  standby_backup_dir: "~/backups/intel-hub"
   state_file: "~/.hermes/intel/ha_state.json"
   litestream_bin: "~/.local/bin/litestream"
+  sync_remote_host: "<standby-wg0-ip>"  # 块级增量同步目标主机（建议使用 ENV 注入）
+  sync_remote_user: "<ssh-user>"
+  sync_remote_port: 22
+  sync_remote_bin: "~/.local/bin/intel-hub"
+  sync_remote_out: "~/backups/intel-hub/intel_hub_live.db"
   cloudflare:
     api_token: ""                       # 建议通过环境变量 CF_API_TOKEN 注入
     zone_id: ""                         # 建议通过环境变量 CF_ZONE_ID 注入

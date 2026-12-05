@@ -55,6 +55,12 @@ func main() {
 		runHAFailback(args)
 	case "ha-status":
 		runHAStatus(args)
+	case "ha-sync":
+		runHASync(args)
+	case "ha-sync-recv":
+		runHASyncRecv(args)
+	case "sync-capital":
+		runSyncCapital(args)
 	default:
 		printUsage()
 		os.Exit(1)
@@ -69,6 +75,9 @@ Usage:
   intel-hub ha-arbiter [--config path]                      备节点运行双路探活与自动接管仲裁器
   intel-hub ha-failback [--config path] [--dry-run]         主节点恢复后执行数据同步与安全回切
   intel-hub ha-status [--config path]                       查看当前 HA 状态与双路探活结果
+  intel-hub ha-sync [--config path]                         主节点生成在线快照并通过 SSH 块级增量同步至备节点
+  intel-hub ha-sync-recv [--out path]                       备节点接收块级增量并原子校验落盘
+  intel-hub sync-capital [--config path] [--market cn|hk|us|all] 手动触发一次三地资金流向同步与官方核验
   intel-hub query <subcmd> [flags]              Hermes / 运维免依赖只读查库工具
       recent [--hours 24] [--min-score 5]       列出近期高价值突发事件
       event <EVT-CODE>                          查看指定事件全文、核验状态与追问记录
@@ -630,6 +639,92 @@ func runHAStatus(args []string) {
 		out["live_wg_probe"] = prober.Probe(ctx, cfg.HA.PrimaryWGURL)
 	}
 	mustJSON(out, nil)
+}
+
+func runHASync(args []string) {
+	fs := flag.NewFlagSet("ha-sync", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config path")
+	remoteHost := fs.String("remote-host", "", "override standby ssh host")
+	remoteUser := fs.String("remote-user", "", "override standby ssh user")
+	remotePort := fs.Int("remote-port", 0, "override standby ssh port")
+	remoteBin := fs.String("remote-bin", "", "override remote intel-hub binary path")
+	remoteOut := fs.String("remote-out", "", "override remote target snapshot path")
+	_ = fs.Parse(args)
+
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		log.Fatalf("load config failed: %v", err)
+	}
+	if v := strings.TrimSpace(*remoteHost); v != "" {
+		cfg.HA.SyncRemoteHost = v
+	}
+	if v := strings.TrimSpace(*remoteUser); v != "" {
+		cfg.HA.SyncRemoteUser = v
+	}
+	if *remotePort > 0 {
+		cfg.HA.SyncRemotePort = *remotePort
+	}
+	if v := strings.TrimSpace(*remoteBin); v != "" {
+		cfg.HA.SyncRemoteBin = v
+	}
+	if v := strings.TrimSpace(*remoteOut); v != "" {
+		cfg.HA.SyncRemoteOut = v
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	stats, err := ha.SyncSnapshotOverSSH(ctx, cfg.HA, cfg.Server.DBPath)
+	mustJSON(stats, err)
+}
+
+func runHASyncRecv(args []string) {
+	// Stdout carries the binary delta protocol; keep logs strictly on stderr.
+	log.SetOutput(os.Stderr)
+	fs := flag.NewFlagSet("ha-sync-recv", flag.ExitOnError)
+	outPath := fs.String("out", "~/backups/intel-hub/intel_hub_live.db", "target snapshot db path")
+	_ = fs.Parse(args)
+
+	dest := config.ExpandPath(strings.TrimSpace(*outPath))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	stats, err := ha.ReceiveDeltaStream(ctx, dest, os.Stdin, os.Stdout)
+	if err != nil {
+		log.Fatalf("ha-sync-recv failed: %v", err)
+	}
+	log.Printf("[ha-sync-recv] updated %s (%d/%d chunks changed, %d bytes, %dms)",
+		dest, stats.ChangedChunks, stats.TotalChunks, stats.TotalBytes, stats.ElapsedMS)
+}
+
+func runSyncCapital(args []string) {
+	fs := flag.NewFlagSet("sync-capital", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config path")
+	market := fs.String("market", "cn", "market to sync: cn|hk|us|all")
+	_ = fs.Parse(args)
+
+	cfg, st := loadConfigAndStore(*cfgPath)
+	defer st.Close()
+
+	capRepo := capital.NewRepo(st)
+	if err := capRepo.Migrate(); err != nil {
+		log.Fatalf("capital migrate failed: %v", err)
+	}
+	engine := capital.NewEngine(capRepo, cfg.Server.TushareToken, cfg.Server.SECUserAgent)
+	feishu := notifier.NewFeishuNotifier(cfg.Notify)
+	fcm, _ := notifier.NewFCMNotifier(cfg.Notify.FCMServiceAccountPath, cfg.Notify.FCMProjectID)
+	srv := api.NewServer(cfg, st, api.NewHub(), scorer.NewClient(cfg.LLM), pipeline.NewEnricher(cfg.Search, st), feishu, fcm)
+	engine.SetAlertSink(func(ctx context.Context, ev *model.IntelEvent) {
+		if saved, err := st.InsertEvent(ctx, ev); err == nil && saved != nil {
+			srv.OnEventCreated(ctx, saved)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	defer cancel()
+	if err := engine.TriggerSync(ctx, *market); err != nil {
+		log.Fatalf("sync-capital(%s) failed: %v", *market, err)
+	}
+	statuses, err := capRepo.ListSyncStatuses(ctx)
+	mustJSON(statuses, err)
 }
 
 func mustJSON(v any, err error) {

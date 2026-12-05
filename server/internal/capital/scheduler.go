@@ -226,14 +226,14 @@ func (e *Engine) Start(ctx context.Context) {
 						}
 					}
 				}
+				// A股晨间 08:45 复核深交所/Tushare 隔夜终值（含周六核验周五终值）+ 工作日盘后 19:30 / 21:30 三源核验
+				isCNMorning := (isWeekday(nowBJ) || nowBJ.Weekday() == time.Saturday) && nowBJ.Hour() == 8 && nowBJ.Minute() >= 45
+				isCNEvening := isWeekday(nowBJ) && ((nowBJ.Hour() == 19 && nowBJ.Minute() >= 30) || (nowBJ.Hour() == 21 && nowBJ.Minute() >= 30))
+				if (isCNMorning || isCNEvening) && lastCNSlot != fmtSlot(todayBJ, nowBJ.Hour()) {
+					lastCNSlot = fmtSlot(todayBJ, nowBJ.Hour())
+					_ = e.TriggerSync(ctx, "cn")
+				}
 				if isWeekday(nowBJ) {
-					// A股晨间 08:45 复核深交所/Tushare 隔夜终值 + 盘后 19:30 / 21:30 三源核验
-					isCNMorning := nowBJ.Hour() == 8 && nowBJ.Minute() >= 45
-					isCNEvening := (nowBJ.Hour() == 19 && nowBJ.Minute() >= 30) || (nowBJ.Hour() == 21 && nowBJ.Minute() >= 30)
-					if (isCNMorning || isCNEvening) && lastCNSlot != fmtSlot(todayBJ, nowBJ.Hour()) {
-						lastCNSlot = fmtSlot(todayBJ, nowBJ.Hour())
-						_ = e.TriggerSync(ctx, "cn")
-					}
 					// 2. 港股（北京时间，周一至周五）：盘后 20:30 同步南向+CCASS T+2 快照
 					if nowBJ.Hour() == 20 && nowBJ.Minute() >= 30 && lastHK != todayBJ {
 						lastHK = todayBJ

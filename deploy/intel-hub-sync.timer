@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Intel-Hub SQLite Block-Delta Sync every 2 minutes
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+Unit=intel-hub-sync.service
+
+[Install]
+WantedBy=timers.target
