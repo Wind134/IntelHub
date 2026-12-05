@@ -154,7 +154,11 @@ func ReceiveDeltaStream(ctx context.Context, destPath string, in io.Reader, out 
 	}
 
 	staging := fmt.Sprintf("%s.incoming.%d", destPath, time.Now().UnixNano())
-	defer os.Remove(staging)
+	defer func() {
+		_ = os.Remove(staging)
+		_ = os.Remove(staging + "-wal")
+		_ = os.Remove(staging + "-shm")
+	}()
 	stFile, err := os.OpenFile(staging, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return DeltaStats{}, fmt.Errorf("create staging db: %w", err)
