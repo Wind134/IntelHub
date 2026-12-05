@@ -2,12 +2,15 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,11 +39,12 @@ type Server struct {
 	feishu   *notifier.FeishuNotifier
 	fcm      *notifier.FCMNotifier
 
-	policyMu    sync.RWMutex
-	policy      model.NotificationPolicy
-	authLimiter *authRateLimiter
-	digestMu    sync.Mutex
-	startedAt   time.Time
+	policyMu      sync.RWMutex
+	policy        model.NotificationPolicy
+	authLimiter   *authRateLimiter
+	streamTickets *streamTicketStore
+	digestMu      sync.Mutex
+	startedAt     time.Time
 }
 
 func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client, en *pipeline.Enricher, feishu *notifier.FeishuNotifier, fcm *notifier.FCMNotifier) *Server {
@@ -49,15 +53,16 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 		minScore = 8
 	}
 	return &Server{
-		cfg:         cfg,
-		store:       st,
-		hub:         hub,
-		scorer:      sc,
-		enricher:    en,
-		feishu:      feishu,
-		fcm:         fcm,
-		authLimiter: newAuthRateLimiter(),
-		startedAt:   time.Now(),
+		cfg:           cfg,
+		store:         st,
+		hub:           hub,
+		scorer:        sc,
+		enricher:      en,
+		feishu:        feishu,
+		fcm:           fcm,
+		authLimiter:   newAuthRateLimiter(),
+		streamTickets: newStreamTicketStore(),
+		startedAt:     time.Now(),
 		policy: model.NotificationPolicy{
 			MinPushScore:           minScore,
 			Categories:             []string{"finance", "ai", "bigtech", "world"},
@@ -321,59 +326,107 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/settings/models", s.auth(s.handleUpdateModels))
 	mux.HandleFunc("GET /api/v1/settings/notifications", s.auth(s.handleGetNotificationPolicy))
 	mux.HandleFunc("PATCH /api/v1/settings/notifications", s.auth(s.handleUpdateNotificationPolicy))
-	mux.HandleFunc("GET /api/v1/stream", s.auth(s.handleStream))
+	mux.HandleFunc("POST /api/v1/stream/ticket", s.auth(s.handleCreateStreamTicket))
+	mux.HandleFunc("GET /api/v1/stream", s.authStream(s.handleStream))
 
-	return withMaxBody(withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20)
+	return withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20)
+}
+
+func bearerTokenFromRequest(r *http.Request) string {
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
+func (s *Server) authenticateBearerToken(ctx context.Context, tok string) (authPrincipal, int, string, bool) {
+	// 1. Check user session token first (ihs_...)
+	if strings.HasPrefix(tok, "ihs_") {
+		sess, err := s.store.ValidateSessionToken(ctx, tok)
+		if err == nil && sess != nil {
+			return authPrincipal{
+				UserID:   sess.UserID,
+				Username: sess.Username,
+				IsLegacy: false,
+				RawToken: tok,
+			}, 0, "", true
+		}
+		return authPrincipal{}, http.StatusUnauthorized, "登录会话已失效，请重新登录", false
+	}
+
+	// 2. Fallback: legacy static INTEL_API_TOKEN (keeps Hermes CLI, sentinel, and old clients working).
+	// Once any account exists, an empty INTEL_API_TOKEN no longer grants anonymous access.
+	expected := strings.TrimSpace(s.cfg.Server.APIToken)
+	if expected == "" {
+		n, err := s.store.CountUsers(ctx)
+		if err != nil {
+			return authPrincipal{}, http.StatusInternalServerError, "鉴权状态校验失败", false
+		}
+		if n > 0 {
+			return authPrincipal{}, http.StatusUnauthorized, "unauthorized", false
+		}
+		return authPrincipal{IsLegacy: true}, 0, "", true
+	}
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(expected)) != 1 {
+		return authPrincipal{}, http.StatusUnauthorized, "unauthorized", false
+	}
+	return authPrincipal{IsLegacy: true, RawToken: tok}, 0, "", true
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		expected := strings.TrimSpace(s.cfg.Server.APIToken)
-		tok := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
-		if tok == "" {
-			tok = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
-
-		// 1. Check user session token first (ihs_...)
-		if strings.HasPrefix(tok, "ihs_") {
-			sess, err := s.store.ValidateSessionToken(r.Context(), tok)
-			if err == nil && sess != nil {
-				ctx := context.WithValue(r.Context(), authContextKey{}, authPrincipal{
-					UserID:   sess.UserID,
-					Username: sess.Username,
-					IsLegacy: false,
-					RawToken: tok,
-				})
-				next(w, r.WithContext(ctx))
-				return
-			}
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "登录会话已失效，请重新登录"})
+		tok := bearerTokenFromRequest(r)
+		principal, code, msg, ok := s.authenticateBearerToken(r.Context(), tok)
+		if !ok {
+			writeJSON(w, code, map[string]string{"error": msg})
 			return
 		}
-
-		// 2. Fallback: legacy static INTEL_API_TOKEN (keeps Hermes CLI, sentinel, and old clients working).
-		// Once any account exists, an empty INTEL_API_TOKEN no longer grants anonymous access.
-		if expected == "" {
-			n, err := s.store.CountUsers(r.Context())
-			if err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "鉴权状态校验失败"})
-				return
-			}
-			if n > 0 {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-				return
-			}
-			ctx := context.WithValue(r.Context(), authContextKey{}, authPrincipal{IsLegacy: true})
-			next(w, r.WithContext(ctx))
-			return
-		}
-		if subtle.ConstantTimeCompare([]byte(tok), []byte(expected)) != 1 {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		ctx := context.WithValue(r.Context(), authContextKey{}, authPrincipal{IsLegacy: true, RawToken: tok})
+		ctx := context.WithValue(r.Context(), authContextKey{}, principal)
 		next(w, r.WithContext(ctx))
 	}
+}
+
+func (s *Server) authStream(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if tok := bearerTokenFromRequest(r); tok != "" {
+			principal, code, msg, ok := s.authenticateBearerToken(r.Context(), tok)
+			if !ok {
+				writeJSON(w, code, map[string]string{"error": msg})
+				return
+			}
+			next(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, principal)))
+			return
+		}
+		if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
+			if principal, ok := s.streamTickets.consume(ticket); ok {
+				next(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, principal)))
+				return
+			}
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "stream ticket invalid or expired"})
+			return
+		}
+		// Explicitly reject query ?token= to keep long-lived tokens out of proxy logs.
+		principal, code, msg, ok := s.authenticateBearerToken(r.Context(), "")
+		if !ok {
+			writeJSON(w, code, map[string]string{"error": msg})
+			return
+		}
+		next(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, principal)))
+	}
+}
+
+func (s *Server) handleCreateStreamTicket(w http.ResponseWriter, r *http.Request) {
+	principal, _ := principalFromContext(r.Context())
+	ticket, err := s.streamTickets.issue(principal)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to issue stream ticket"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ticket":     ticket,
+		"expires_in": int(streamTicketTTL.Seconds()),
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -672,7 +725,7 @@ func (s *Server) handleUpdateModels(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	afterID, _ := strconv.ParseInt(r.URL.Query().Get("after_id"), 10, 64)
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Allow desktop/mobile native clients across Cloudflare edge
+		OriginPatterns: s.wsOriginPatterns(),
 	})
 	if err != nil {
 		return
@@ -973,17 +1026,178 @@ func withMaxBody(next http.Handler, n int64) http.Handler {
 	})
 }
 
-func withCORS(next http.Handler) http.Handler {
+func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if origin != "" {
+			if !s.isAllowedOrigin(origin) {
+				if r.Method == http.MethodOptions {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				next.ServeHTTP(w, r)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+const (
+	streamTicketTTL  = 30 * time.Second
+	maxStreamTickets = 2048
+)
+
+type streamTicketEntry struct {
+	principal authPrincipal
+	expiresAt time.Time
+}
+
+type streamTicketStore struct {
+	mu      sync.Mutex
+	tickets map[string]streamTicketEntry
+}
+
+func newStreamTicketStore() *streamTicketStore {
+	return &streamTicketStore{tickets: make(map[string]streamTicketEntry)}
+}
+
+func (st *streamTicketStore) issue(p authPrincipal) (string, error) {
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	token := "iht_" + base64.RawURLEncoding.EncodeToString(raw)
+	now := time.Now()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for k, v := range st.tickets {
+		if now.After(v.expiresAt) {
+			delete(st.tickets, k)
+		}
+	}
+	for len(st.tickets) >= maxStreamTickets {
+		var oldestKey string
+		var oldestExp time.Time
+		for k, v := range st.tickets {
+			if oldestKey == "" || v.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = v.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(st.tickets, oldestKey)
+	}
+	st.tickets[token] = streamTicketEntry{
+		principal: p,
+		expiresAt: now.Add(streamTicketTTL),
+	}
+	return token, nil
+}
+
+func (st *streamTicketStore) consume(token string) (authPrincipal, bool) {
+	if !strings.HasPrefix(token, "iht_") {
+		return authPrincipal{}, false
+	}
+	now := time.Now()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	entry, ok := st.tickets[token]
+	if !ok {
+		return authPrincipal{}, false
+	}
+	delete(st.tickets, token)
+	if now.After(entry.expiresAt) {
+		return authPrincipal{}, false
+	}
+	return entry.principal, true
+}
+
+func normalizeOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	return scheme + "://" + strings.ToLower(u.Host), true
+}
+
+func isLoopbackOrigin(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func (s *Server) isAllowedOrigin(origin string) bool {
+	norm, ok := normalizeOrigin(origin)
+	if !ok {
+		return false
+	}
+	if len(s.cfg.Server.AllowedOrigins) > 0 {
+		for _, allowed := range s.cfg.Server.AllowedOrigins {
+			if aNorm, aOK := normalizeOrigin(allowed); aOK && aNorm == norm {
+				return true
+			}
+		}
+		return false
+	}
+	if isLoopbackOrigin(norm) {
+		return true
+	}
+	if pub, pubOK := normalizeOrigin(s.cfg.Server.PublicURL); pubOK && pub == norm {
+		return true
+	}
+	return false
+}
+
+func (s *Server) wsOriginPatterns() []string {
+	if len(s.cfg.Server.AllowedOrigins) > 0 {
+		var patterns []string
+		for _, allowed := range s.cfg.Server.AllowedOrigins {
+			if norm, ok := normalizeOrigin(allowed); ok {
+				patterns = append(patterns, norm)
+			}
+		}
+		return patterns
+	}
+	patterns := []string{
+		"http://localhost",
+		"http://localhost:*",
+		"https://localhost",
+		"https://localhost:*",
+		"http://127.0.0.1",
+		"http://127.0.0.1:*",
+		"https://127.0.0.1",
+		"https://127.0.0.1:*",
+		"http://[::1]",
+		"http://[::1]:*",
+		"https://[::1]",
+		"https://[::1]:*",
+	}
+	if pub, ok := normalizeOrigin(s.cfg.Server.PublicURL); ok {
+		patterns = append(patterns, pub)
+	}
+	return patterns
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

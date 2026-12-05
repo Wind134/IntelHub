@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -461,10 +462,17 @@ const (
 	// 2026-12 起东财 /api/qt/ulist.np/get 在本机各出口（直连/代理/VPS）均被断连，
 	// 改用 /api/qt/ulist/get + 完整参数后可用；该接口单次 secids 超过约 13 只时也会被断，
 	// 因此按 12 只一批请求后合并。
-	emUlistEndpoint = "https://push2.eastmoney.com/api/qt/ulist/get"
-	emUlistToken    = "bd1d9ddb04089700cf9c27f6f7426281"
-	emUlistBatch    = 12
+	emUlistEndpoint     = "https://push2.eastmoney.com/api/qt/ulist/get"
+	defaultEMUlistToken = "bd1d9ddb04089700cf9c27f6f7426281"
+	emUlistBatch        = 12
 )
+
+func eastmoneyUlistToken() string {
+	if v := strings.TrimSpace(os.Getenv("INTEL_EASTMONEY_UT_TOKEN")); v != "" {
+		return v
+	}
+	return defaultEMUlistToken
+}
 
 type emUlistRow struct {
 	Code     string `json:"f12"`
@@ -527,7 +535,7 @@ func fetchEastmoneyUlist(ctx context.Context, client *http.Client, endpoint stri
 func fetchEMUlistBatch(ctx context.Context, client *http.Client, endpoint string, secids []string, fields string) ([]emUlistRow, error) {
 	u := endpoint + "?fltt=2&invt=2&fields=" + url.QueryEscape(fields) +
 		"&secids=" + url.QueryEscape(strings.Join(secids, ",")) +
-		"&pn=1&pz=60&po=1&np=1&ut=" + emUlistToken + "&dect=1"
+		"&pn=1&pz=60&po=1&np=1&ut=" + url.QueryEscape(eastmoneyUlistToken()) + "&dect=1"
 
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {

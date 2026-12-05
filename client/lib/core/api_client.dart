@@ -447,9 +447,16 @@ class IntelApiClient {
     }
     final params = <String, String>{
       if (afterId > 0) 'after_id': '$afterId',
-      if (apiToken.trim().isNotEmpty) 'token': apiToken.trim(),
     };
-    final uri = Uri.parse('$wsBase/api/v1/stream').replace(queryParameters: params);
-    return IOWebSocketChannel.connect(uri, pingInterval: const Duration(seconds: 25));
+    final uri = Uri.parse('$wsBase/api/v1/stream')
+        .replace(queryParameters: params.isEmpty ? null : params);
+    final headers = <String, dynamic>{
+      if (apiToken.trim().isNotEmpty) 'Authorization': 'Bearer ${apiToken.trim()}',
+    };
+    return IOWebSocketChannel.connect(
+      uri,
+      headers: headers.isEmpty ? null : headers,
+      pingInterval: const Duration(seconds: 25),
+    );
   }
 }
