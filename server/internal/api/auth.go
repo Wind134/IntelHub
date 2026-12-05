@@ -238,7 +238,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	user, err := s.store.GetUserByUsername(r.Context(), req.Username)
-	if err != nil || !store.VerifyPassword(req.Password, user.PasswordHash) {
+	hashToVerify := store.DummyPasswordHash
+	if err == nil && user != nil {
+		hashToVerify = user.PasswordHash
+	}
+	passwordOK := store.VerifyPassword(req.Password, hashToVerify)
+	if err != nil || user == nil || !passwordOK {
 		s.authLimiter.recordFail(ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "用户名或密码错误"})
 		return

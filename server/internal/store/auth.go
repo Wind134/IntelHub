@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -21,6 +22,10 @@ import (
 const (
 	pbkdf2Iterations = 210000
 	sessionTTL       = 30 * 24 * time.Hour
+
+	// DummyPasswordHash matches the real PBKDF2 cost so unknown usernames take
+	// the same verification time as existing accounts.
+	DummyPasswordHash = "pbkdf2_sha256$210000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 
 type UserAccount struct {
@@ -377,14 +382,20 @@ func (s *Store) ValidateSessionToken(ctx context.Context, rawToken string) (*Use
 	if err != nil {
 		return nil, err
 	}
-	// Rolling session renewal if more than 24h since last refresh
-	if now-sess.LastUsedAt > 86400 {
+	// Rolling session renewal if more than 24h since last refresh.
+	if !s.IsReadOnly() && now-sess.LastUsedAt > 86400 {
 		newExp := time.Now().Add(sessionTTL).Unix()
-		go func(id int64, ts, exp int64) {
-			s.writeMu.Lock()
-			_, _ = s.writeDB.Exec(`UPDATE user_sessions SET last_used_at = ?, expires_at = ? WHERE id = ?`, ts, exp, id)
-			s.writeMu.Unlock()
-		}(sess.ID, now, newExp)
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		s.writeMu.Lock()
+		_, uerr := s.writeDB.ExecContext(rctx, `UPDATE user_sessions SET last_used_at = ?, expires_at = ? WHERE id = ?`, now, newExp, sess.ID)
+		s.writeMu.Unlock()
+		cancel()
+		if uerr != nil {
+			log.Printf("[auth] session renewal failed id=%d: %v", sess.ID, uerr)
+		} else {
+			sess.LastUsedAt = now
+			sess.ExpiresAt = newExp
+		}
 	}
 	return &sess, nil
 }

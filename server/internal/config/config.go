@@ -133,15 +133,16 @@ func applyHADefaults(cfg *Config) {
 }
 
 type ServerConfig struct {
-	ListenAddr     string `yaml:"listen_addr"`
-	CapitalWebAddr string `yaml:"capital_web_addr"`
-	DBPath         string `yaml:"db_path"`
-	APIToken       string `yaml:"api_token"`
-	PublicURL      string `yaml:"public_url"`
-	BackupDir      string `yaml:"backup_dir"`
-	BackupRemote   string `yaml:"backup_remote"`
-	TushareToken   string `yaml:"tushare_token"`
-	SECUserAgent   string `yaml:"sec_user_agent"`
+	ListenAddr     string   `yaml:"listen_addr"`
+	CapitalWebAddr string   `yaml:"capital_web_addr"`
+	DBPath         string   `yaml:"db_path"`
+	APIToken       string   `yaml:"api_token"`
+	PublicURL      string   `yaml:"public_url"`
+	AllowedOrigins []string `yaml:"allowed_origins"`
+	BackupDir      string   `yaml:"backup_dir"`
+	BackupRemote   string   `yaml:"backup_remote"`
+	TushareToken   string   `yaml:"tushare_token"`
+	SECUserAgent   string   `yaml:"sec_user_agent"`
 }
 
 type BudgetConfig struct {
@@ -374,6 +375,17 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("INTEL_PUBLIC_URL"); v != "" {
 		cfg.Server.PublicURL = v
+	}
+	if v := envStr("INTEL_ALLOWED_ORIGINS"); v != "" {
+		var origins []string
+		for _, o := range strings.Split(v, ",") {
+			if o = strings.TrimSpace(o); o != "" {
+				origins = append(origins, o)
+			}
+		}
+		if len(origins) > 0 {
+			cfg.Server.AllowedOrigins = origins
+		}
 	}
 	if v := envStr("INTEL_LLM_BASE_URL", "OPENCODE_GO_BASE_URL"); v != "" {
 		cfg.LLM.BaseURL = v
