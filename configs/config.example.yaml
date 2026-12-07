@@ -73,6 +73,19 @@ filters:
   min_text_length: 15
   simhash_threshold: 3
   cooldown_minutes: 30
+  semantic_dedup:
+    enabled: true
+    window_hours: 72
+    max_candidates: 800
+    # 默认复用 ~/.hermes/.env 中的 OPENCODE_GO_API_KEY（亦可设置 INTEL_EMBEDDING_* 覆盖为任意 OpenAI 兼容或本地 Ollama 服务）
+    embedding_base_url: "https://opencode.ai/inference/go/openai/v1"
+    embedding_model: "qwen3-embedding-8b"
+    embedding_dimensions: 512
+    high_sim_threshold: 0.88
+    gray_sim_threshold: 0.75
+    llm_judge_enabled: true
+    update_notify_mode: "major_only" # major_only（仅9-10分重大进展补推）| silent（全静默折叠）| all（8分以上进展均补推）
+    retention_days: 30
   exclude_keywords:
     - "生活"
     - "生活方式"

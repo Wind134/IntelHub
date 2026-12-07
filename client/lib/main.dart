@@ -870,11 +870,11 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     } catch (_) {}
   }
 
-  bool _shouldFireLocalAlert(IntelEvent ev) {
+  bool _shouldFireLocalAlert(IntelEvent ev, {bool ignoreDedup = false}) {
     if (ev.score < _minPushScore) return false;
     if (!_localNotifyCategories.contains(ev.category)) return false;
     if (ev.pushStatus == 'cooled_down') return false;
-    if (_notifiedIds.contains(ev.id)) return false;
+    if (!ignoreDedup && _notifiedIds.contains(ev.id)) return false;
     if (_quietHoursEnabled && NativeNotifier.isInQuietHours(_quietHoursRange)) {
       if (!(_criticalBypassQuiet && ev.score >= 9)) {
         return false;
@@ -991,6 +991,8 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     if (type == 'event.created' && _shouldFireLocalAlert(ev)) {
       _notifiedIds.add(ev.id);
       if (_notifiedIds.length > 400) _notifiedIds.clear();
+      NativeNotifier.instance.showBreakingAlert(ev);
+    } else if (type == 'event.major_update' && _shouldFireLocalAlert(ev, ignoreDedup: true)) {
       NativeNotifier.instance.showBreakingAlert(ev);
     }
   }

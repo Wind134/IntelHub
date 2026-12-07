@@ -200,24 +200,7 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 		go func(e model.IntelEvent) {
 			nctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
-			devices, err := s.store.ListFCMDevices(nctx)
-			if err != nil {
-				return
-			}
-			nowBJ := time.Now().In(shanghaiLoc)
-			var eligible []model.ClientDevice
-			for _, dev := range devices {
-				if e.Score < dev.MinPushScore {
-					continue
-				}
-				if !categoryAllowed(policy.Categories, e.Category) || !categoryAllowed(dev.Categories, e.Category) {
-					continue
-				}
-				if inQuietHours(dev.QuietHours, nowBJ) && e.Score < 9 {
-					continue
-				}
-				eligible = append(eligible, dev)
-			}
+			eligible := s.collectEligibleFCMDevices(nctx, policy, &e)
 			if len(eligible) > 0 {
 				s.dispatchFCMToDevices(nctx, "fcm", eligible, &e)
 			}
@@ -225,7 +208,35 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 	}
 }
 
+func (s *Server) collectEligibleFCMDevices(ctx context.Context, policy model.NotificationPolicy, ev *model.IntelEvent) []model.ClientDevice {
+	devices, err := s.store.ListFCMDevices(ctx)
+	if err != nil {
+		return nil
+	}
+	nowBJ := time.Now().In(shanghaiLoc)
+	var eligible []model.ClientDevice
+	for _, dev := range devices {
+		if ev.Score < dev.MinPushScore {
+			continue
+		}
+		if !categoryAllowed(policy.Categories, ev.Category) || !categoryAllowed(dev.Categories, ev.Category) {
+			continue
+		}
+		if inQuietHours(dev.QuietHours, nowBJ) && ev.Score < 9 {
+			continue
+		}
+		eligible = append(eligible, dev)
+	}
+	return eligible
+}
+
 func (s *Server) dispatchFCMToDevices(ctx context.Context, tag string, devices []model.ClientDevice, ev *model.IntelEvent) (sent int, pruned int, lastErr error) {
+	return s.dispatchFCMWithSender(ctx, tag, devices, ev, func(c context.Context, d model.ClientDevice) error {
+		return s.fcm.SendToDevice(c, d, ev)
+	})
+}
+
+func (s *Server) dispatchFCMWithSender(ctx context.Context, tag string, devices []model.ClientDevice, ev *model.IntelEvent, sendFn func(context.Context, model.ClientDevice) error) (sent int, pruned int, lastErr error) {
 	if s.fcm == nil || !s.fcm.Enabled() || len(devices) == 0 {
 		return 0, 0, nil
 	}
@@ -239,7 +250,7 @@ func (s *Server) dispatchFCMToDevices(ctx context.Context, tag string, devices [
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			err := s.fcm.SendToDevice(ctx, d, ev)
+			err := sendFn(ctx, d)
 			if err == nil {
 				mu.Lock()
 				sent++
@@ -275,6 +286,40 @@ func (s *Server) OnEventCorroborated(ctx context.Context, ev *model.IntelEvent) 
 		SeqID: ev.ID,
 		Event: ev,
 	})
+}
+
+// OnEventMajorUpdate broadcasts a major (9-10) progress update across WS, Feishu thread, and Android FCM.
+func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, updateSummary string) {
+	s.hub.Broadcast(model.StreamMessage{
+		Type:  "event.major_update",
+		SeqID: ev.ID,
+		Event: ev,
+	})
+	if shouldSuppressPush(ev.PushStatus) {
+		return
+	}
+	policy := s.GetNotificationPolicy()
+	if policy.EnableFeishu && ev.Score >= policy.MinPushScore && categoryAllowed(policy.Categories, ev.Category) && s.feishu != nil && s.feishu.Enabled() {
+		go func(e model.IntelEvent, summary string) {
+			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := s.feishu.SendProgressUpdate(nctx, &e, summary); err != nil {
+				log.Printf("[feishu] progress update failed: %v", err)
+			}
+		}(*ev, updateSummary)
+	}
+	if ev.Score >= policy.MinPushScore && s.fcm != nil && s.fcm.Enabled() {
+		go func(e model.IntelEvent, summary string) {
+			nctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			eligible := s.collectEligibleFCMDevices(nctx, policy, &e)
+			if len(eligible) > 0 {
+				s.dispatchFCMWithSender(nctx, "fcm:major_update", eligible, &e, func(c context.Context, d model.ClientDevice) error {
+					return s.fcm.SendMajorUpdateToDevice(c, d, &e, summary)
+				})
+			}
+		}(*ev, updateSummary)
+	}
 }
 
 // OnEventVerified implements pipeline.EventSink when 9+ breaking fact-checking completes.

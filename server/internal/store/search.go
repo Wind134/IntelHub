@@ -200,3 +200,66 @@ func isCJK(r rune) bool {
 		(r >= 0x3400 && r <= 0x4DBF) ||
 		(r >= 0xF900 && r <= 0xFAFF)
 }
+
+// BuildFTSRecallQuery converts a title/summary into a relaxed OR-based FTS5 query
+// (salient ASCII words + CJK bigrams) suitable for BM25 top-K candidate recall.
+func BuildFTSRecallQuery(text string, maxTerms int) string {
+	if maxTerms <= 0 {
+		maxTerms = 24
+	}
+	seen := make(map[string]struct{}, maxTerms)
+	terms := make([]string, 0, maxTerms)
+	add := func(tok string) {
+		if len(terms) >= maxTerms || tok == "" {
+			return
+		}
+		if _, ok := seen[tok]; ok {
+			return
+		}
+		seen[tok] = struct{}{}
+		terms = append(terms, `"`+tok+`"`)
+	}
+
+	var asciiBuf strings.Builder
+	var cjkRun []rune
+	flushASCII := func() {
+		if asciiBuf.Len() >= 2 {
+			clean := sanitizeFTSTerm(asciiBuf.String())
+			if len(clean) >= 2 && !isFTSOperator(strings.ToUpper(clean)) {
+				add(clean)
+			}
+		}
+		asciiBuf.Reset()
+	}
+	flushCJK := func() {
+		if len(cjkRun) >= 2 {
+			for i := 0; i+1 < len(cjkRun) && len(terms) < maxTerms; i++ {
+				add(string(cjkRun[i : i+2]))
+			}
+		}
+		cjkRun = cjkRun[:0]
+	}
+
+	for _, r := range strings.ToLower(text) {
+		switch {
+		case isCJK(r):
+			flushASCII()
+			cjkRun = append(cjkRun, r)
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			flushCJK()
+			asciiBuf.WriteRune(r)
+		default:
+			flushASCII()
+			flushCJK()
+		}
+		if len(terms) >= maxTerms {
+			break
+		}
+	}
+	flushASCII()
+	flushCJK()
+	if len(terms) == 0 {
+		return ""
+	}
+	return strings.Join(terms, " OR ")
+}
