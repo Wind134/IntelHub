@@ -459,6 +459,111 @@ func (c *Client) ScoreEvent(ctx context.Context, item model.RawItem, extraContex
 	return heuristicScore(item), 0, fmt.Errorf("llm scoring fallback used: %w", lastErr)
 }
 
+// DedupJudgeCandidate describes an existing event passed into the gray-zone LLM adjudicator.
+type DedupJudgeCandidate struct {
+	EventCode   string
+	ZhTitle     string
+	Impact      string
+	SourceName  string
+	PublishedAt int64
+	CosineSim   float64
+	HasCosine   bool
+}
+
+// DedupJudgeResult holds the structured verdict from gray-zone duplicate adjudication.
+type DedupJudgeResult struct {
+	Verdict     string `json:"verdict"`
+	MatchedCode string `json:"matched_code"`
+	Reason      string `json:"reason"`
+	UpdateNote  string `json:"update_note"`
+}
+
+// JudgeDuplicate adjudicates whether a candidate item is a DUPLICATE, substantive UPDATE, or NEW event.
+func (c *Client) JudgeDuplicate(ctx context.Context, newEv model.ScoreResult, raw model.RawItem, candidates []DedupJudgeCandidate) (DedupJudgeResult, int64, error) {
+	if len(candidates) == 0 {
+		return DedupJudgeResult{Verdict: "NEW"}, 0, nil
+	}
+	c.mu.RLock()
+	provider := c.cfg.Provider
+	apiKey := c.cfg.APIKey
+	baseURL := c.cfg.BaseURL
+	fastModel := c.cfg.FastModel
+	fallbackModel := c.cfg.FallbackModel
+	c.mu.RUnlock()
+
+	if strings.TrimSpace(apiKey) == "" {
+		return DedupJudgeResult{Verdict: "NEW"}, 0, nil
+	}
+
+	validCodes := make(map[string]bool, len(candidates))
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	var sb strings.Builder
+	pubNew := time.Now().In(shanghai).Format("01-02 15:04")
+	if raw.PublishedAt > 0 {
+		pubNew = time.Unix(raw.PublishedAt, 0).In(shanghai).Format("01-02 15:04")
+	}
+	sb.WriteString(fmt.Sprintf("【新消息】\n来源：%s | 时间：%s | 分类：%s | 评分：%d\n标题：%s\n原题：%s\n要点：%s\n\n【历史候选事件】\n",
+		raw.SourceName, pubNew, newEv.Category, newEv.Score, newEv.ZhTitle, truncateRunes(raw.Title, 140), truncateRunes(newEv.Impact, 180)))
+	for i, cand := range candidates {
+		validCodes[cand.EventCode] = true
+		pubStr := ""
+		if cand.PublishedAt > 0 {
+			pubStr = time.Unix(cand.PublishedAt, 0).In(shanghai).Format("01-02 15:04")
+		}
+		simStr := ""
+		if cand.HasCosine {
+			simStr = fmt.Sprintf(" | 相似度：%.2f", cand.CosineSim)
+		}
+		sb.WriteString(fmt.Sprintf("%d. [%s] (%s | %s%s) %s — %s\n",
+			i+1, cand.EventCode, cand.SourceName, pubStr, simStr, cand.ZhTitle, truncateRunes(cand.Impact, 160)))
+	}
+
+	sysPrompt := `你是突发情报去重与事件聚类裁判。判断【新消息】与【历史候选事件】的关系，严格仅输出一个 JSON 对象，不要包含 Markdown 代码块或多余文字：
+{"verdict":"DUPLICATE|UPDATE|NEW","matched_code":"候选编号EVT-...或空字符串","reason":"15字内依据","update_note":"仅UPDATE时填写40字内新增进展，否则留空"}
+判定规则：
+1. DUPLICATE：与某候选报道的是同一新闻事件（不同媒体转述、中英翻译、快讯重写、换角度评论或滞后复述，无实质新事实）。
+2. UPDATE：与某候选属于同一持续事件，但带来了明确的新进展、官方确认/辟谣、关键数字修正或重大反转。
+3. NEW：独立新事件（即便涉及同公司/同行业或句式相似，只要核心主体或事件不同就必须判 NEW）。
+4. 若判 DUPLICATE 或 UPDATE，matched_code 必须严格从上述候选编号中选一个；判 NEW 时 matched_code 留空。`
+
+	models := []string{fastModel}
+	if fallbackModel != "" && fallbackModel != fastModel {
+		models = append(models, fallbackModel)
+	}
+
+	var lastErr error
+	for _, mdl := range models {
+		if mdl == "" {
+			continue
+		}
+		msgs := []chatMsg{
+			{Role: "system", Content: sysPrompt},
+			{Role: "user", Content: sb.String()},
+		}
+		content, usage, estimated, err := c.completeOnce(ctx, baseURL, apiKey, mdl, "intel-hub-dedup", msgs, 0.0)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		c.emitUsage(model.LLMUsageRecord{
+			Provider:         provider,
+			Model:            mdl,
+			Scene:            "dedup_judge",
+			PromptTokens:     usage.PromptTokens,
+			CompletionTokens: usage.CompletionTokens,
+			TotalTokens:      usage.TotalTokens,
+			Estimated:        estimated,
+		})
+		res, err := parseDedupJudgeJSON(content, validCodes)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		return res, usage.TotalTokens, nil
+	}
+	return DedupJudgeResult{Verdict: "NEW"}, 0, fmt.Errorf("dedup judge failed: %w", lastErr)
+}
+
 // StreamAsk streams a deep analysis answer under the default ask_event scene.
 func (c *Client) StreamAsk(ctx context.Context, systemPrompt, userPrompt string, history []model.EventThread, onDelta func(delta string) error) (fullText string, modelUsed string, err error) {
 	return c.StreamAskWithScene(ctx, "ask_event", systemPrompt, userPrompt, history, onDelta)
@@ -874,7 +979,7 @@ func estimateTextTokens(s string) int64 {
 	return est
 }
 
-func parseScoreJSON(raw string) (model.ScoreResult, error) {
+func extractJSONObject(raw string) string {
 	raw = strings.TrimSpace(raw)
 	raw = strings.TrimPrefix(raw, "```json")
 	raw = strings.TrimPrefix(raw, "```")
@@ -885,9 +990,40 @@ func parseScoreJSON(raw string) (model.ScoreResult, error) {
 	if start >= 0 && end > start {
 		raw = raw[start : end+1]
 	}
+	return raw
+}
+
+func parseScoreJSON(raw string) (model.ScoreResult, error) {
 	var res model.ScoreResult
-	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+	if err := json.Unmarshal([]byte(extractJSONObject(raw)), &res); err != nil {
 		return res, err
+	}
+	return res, nil
+}
+
+func parseDedupJudgeJSON(raw string, validCodes map[string]bool) (DedupJudgeResult, error) {
+	var res DedupJudgeResult
+	if err := json.Unmarshal([]byte(extractJSONObject(raw)), &res); err != nil {
+		return DedupJudgeResult{Verdict: "NEW"}, err
+	}
+	res.Verdict = strings.ToUpper(strings.TrimSpace(res.Verdict))
+	res.MatchedCode = strings.TrimSpace(res.MatchedCode)
+	res.Reason = strings.TrimSpace(res.Reason)
+	res.UpdateNote = strings.TrimSpace(res.UpdateNote)
+
+	switch res.Verdict {
+	case "DUPLICATE", "UPDATE":
+		if !validCodes[res.MatchedCode] {
+			return DedupJudgeResult{Verdict: "NEW", Reason: "invalid_matched_code"}, nil
+		}
+		if res.Verdict == "DUPLICATE" {
+			res.UpdateNote = ""
+		}
+	case "NEW":
+		res.MatchedCode = ""
+		res.UpdateNote = ""
+	default:
+		return DedupJudgeResult{Verdict: "NEW", Reason: "invalid_verdict"}, nil
 	}
 	return res, nil
 }

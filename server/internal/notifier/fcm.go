@@ -104,6 +104,25 @@ func (f *FCMNotifier) ProjectID() string {
 
 // SendToDevice dispatches a high-priority Android notification mapped to the right Notification Channel.
 func (f *FCMNotifier) SendToDevice(ctx context.Context, device model.ClientDevice, ev *model.IntelEvent) error {
+	titlePrefix := "🟠"
+	if ev.Score >= 9 {
+		titlePrefix = "🔴"
+	}
+	title := fmt.Sprintf("%s [%d/10 %s] %s", titlePrefix, ev.Score, categoryLabel(ev.Category), ev.ZhTitle)
+	return f.sendMessage(ctx, device, ev, title, ev.ImpactAnalysis, "event.created")
+}
+
+// SendMajorUpdateToDevice dispatches a high-priority Android alert for a major (9-10) progress update.
+func (f *FCMNotifier) SendMajorUpdateToDevice(ctx context.Context, device model.ClientDevice, ev *model.IntelEvent, updateSummary string) error {
+	bodyText := strings.TrimSpace(updateSummary)
+	if bodyText == "" {
+		bodyText = ev.ImpactAnalysis
+	}
+	title := fmt.Sprintf("🔄 【重大进展】%s", ev.ZhTitle)
+	return f.sendMessage(ctx, device, ev, title, bodyText, "event.major_update")
+}
+
+func (f *FCMNotifier) sendMessage(ctx context.Context, device model.ClientDevice, ev *model.IntelEvent, title, bodyText, eventType string) error {
 	if !f.Enabled() || device.FCMToken == "" {
 		return nil
 	}
@@ -113,20 +132,19 @@ func (f *FCMNotifier) SendToDevice(ctx context.Context, device model.ClientDevic
 	}
 
 	channelID := "intel_high"
-	titlePrefix := "🟠"
-	if ev.Score >= 9 {
+	if ev.Score >= 9 || eventType == "event.major_update" {
 		channelID = "intel_critical"
-		titlePrefix = "🔴"
 	}
 
 	payload := map[string]any{
 		"message": map[string]any{
 			"token": device.FCMToken,
 			"notification": map[string]any{
-				"title": fmt.Sprintf("%s [%d/10 %s] %s", titlePrefix, ev.Score, categoryLabel(ev.Category), ev.ZhTitle),
-				"body":  ev.ImpactAnalysis,
+				"title": title,
+				"body":  bodyText,
 			},
 			"data": map[string]string{
+				"event_type": eventType,
 				"event_code": ev.EventCode,
 				"event_id":   fmt.Sprintf("%d", ev.ID),
 				"category":   ev.Category,

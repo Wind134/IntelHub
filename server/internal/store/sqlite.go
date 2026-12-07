@@ -363,6 +363,15 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value      TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS event_embeddings (
+    event_id   INTEGER PRIMARY KEY REFERENCES intel_events(id) ON DELETE CASCADE,
+    model      TEXT NOT NULL,
+    dims       INTEGER NOT NULL,
+    vector     BLOB NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_event_emb_created ON event_embeddings(created_at DESC);
 `
 	if _, err := s.writeDB.Exec(schema); err != nil {
 		return err
@@ -600,8 +609,8 @@ func (s *Store) UpdateEventVerification(ctx context.Context, eventID int64, stat
 
 // ListRecentEventsForDedup fetches events created within window for post-scoring cross-source corroboration.
 func (s *Store) ListRecentEventsForDedup(ctx context.Context, window time.Duration, limit int) ([]model.IntelEvent, error) {
-	if limit <= 0 || limit > 300 {
-		limit = 120
+	if limit <= 0 || limit > 1000 {
+		limit = 200
 	}
 	cutoff := time.Now().Add(-window).Unix()
 	rows, err := s.readDB.QueryContext(ctx, selectEventCols+` FROM intel_events e WHERE e.created_at >= ? ORDER BY e.created_at DESC LIMIT ?`, cutoff, limit)
@@ -618,6 +627,341 @@ func (s *Store) ListRecentEventsForDedup(ctx context.Context, window time.Durati
 		list = append(list, *ev)
 	}
 	return list, rows.Err()
+}
+
+// EventEmbeddingRow represents a stored vector record for an event.
+type EventEmbeddingRow struct {
+	EventID   int64
+	Model     string
+	Dims      int
+	Vector    []byte
+	CreatedAt int64
+}
+
+// UpsertEventEmbedding stores or replaces the vector embedding for an event.
+func (s *Store) UpsertEventEmbedding(ctx context.Context, eventID int64, modelName string, dims int, vecBlob []byte, createdAt int64) error {
+	if eventID <= 0 || modelName == "" || dims <= 0 || len(vecBlob) == 0 {
+		return nil
+	}
+	if createdAt <= 0 {
+		createdAt = time.Now().Unix()
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, `
+		INSERT INTO event_embeddings (event_id, model, dims, vector, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(event_id) DO UPDATE SET
+			model = excluded.model,
+			dims = excluded.dims,
+			vector = excluded.vector,
+			created_at = excluded.created_at
+	`, eventID, modelName, dims, vecBlob, createdAt)
+	return err
+}
+
+// ListRecentEmbeddings loads recent embeddings strictly matching (model, dims) for in-memory cosine search.
+func (s *Store) ListRecentEmbeddings(ctx context.Context, window time.Duration, limit int, modelName string, dims int) ([]EventEmbeddingRow, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 1000
+	}
+	cutoff := time.Now().Add(-window).Unix()
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT event_id, model, dims, vector, created_at
+		FROM event_embeddings
+		WHERE created_at >= ? AND model = ? AND dims = ?
+		ORDER BY created_at DESC
+		LIMIT ?
+	`, cutoff, modelName, dims, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []EventEmbeddingRow
+	for rows.Next() {
+		var r EventEmbeddingRow
+		if err := rows.Scan(&r.EventID, &r.Model, &r.Dims, &r.Vector, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListEventsMissingEmbeddings returns recent events (sinceTS) that lack an embedding for (modelName, dims).
+func (s *Store) ListEventsMissingEmbeddings(ctx context.Context, sinceTS int64, modelName string, dims int, limit int) ([]model.IntelEvent, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 500
+	}
+	rows, err := s.readDB.QueryContext(ctx, selectEventCols+`
+		FROM intel_events e
+		LEFT JOIN event_embeddings emb ON emb.event_id = e.id AND emb.model = ? AND emb.dims = ?
+		WHERE e.created_at >= ? AND e.score >= 5 AND emb.event_id IS NULL
+		ORDER BY e.created_at DESC
+		LIMIT ?
+	`, modelName, dims, sinceTS, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.IntelEvent
+	for rows.Next() {
+		ev, err := scanEvent(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *ev)
+	}
+	return out, rows.Err()
+}
+
+// PruneOldEmbeddings deletes vector blobs older than retentionDays (events themselves stay archived).
+func (s *Store) PruneOldEmbeddings(ctx context.Context, retentionDays int) (int64, error) {
+	if retentionDays <= 0 {
+		retentionDays = 30
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	cutoff := time.Now().Add(-time.Duration(retentionDays) * 24 * time.Hour).Unix()
+	res, err := s.writeDB.ExecContext(ctx, `DELETE FROM event_embeddings WHERE created_at < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// SearchCandidateEventsByFTS recalls recent events within cutoffTS via relaxed OR BM25 search.
+func (s *Store) SearchCandidateEventsByFTS(ctx context.Context, queryText string, cutoffTS int64, limit int) ([]model.IntelEvent, error) {
+	ftsQ := BuildFTSRecallQuery(queryText, 24)
+	if ftsQ == "" {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	rows, err := s.readDB.QueryContext(ctx, selectEventCols+`
+		FROM intel_events_fts
+		JOIN intel_events e ON e.id = intel_events_fts.rowid
+		WHERE intel_events_fts MATCH ? AND e.created_at >= ?
+		ORDER BY bm25(intel_events_fts, 12.0, 10.0, 6.0, 2.0, 5.0, 8.0, 4.0) ASC, e.created_at DESC
+		LIMIT ?
+	`, ftsQ, cutoffTS, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.IntelEvent
+	for rows.Next() {
+		ev, err := scanEvent(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *ev)
+	}
+	return out, rows.Err()
+}
+
+// ListRecentEventsByEntities recalls recent events sharing any normalized entity within cutoffTS.
+func (s *Store) ListRecentEventsByEntities(ctx context.Context, entities []string, cutoffTS int64, limit int) ([]model.IntelEvent, error) {
+	if len(entities) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 50 {
+		limit = 15
+	}
+	placeholders := make([]string, 0, len(entities))
+	args := make([]any, 0, len(entities)+2)
+	for _, ent := range entities {
+		norm := strings.ToUpper(strings.TrimSpace(ent))
+		if norm == "" {
+			continue
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, norm)
+	}
+	if len(placeholders) == 0 {
+		return nil, nil
+	}
+	args = append(args, cutoffTS, limit)
+	q := selectEventCols + `
+		FROM intel_events e
+		WHERE e.created_at >= ? AND EXISTS (
+			SELECT 1 FROM event_entities ee
+			WHERE ee.event_id = e.id AND ee.entity_norm IN (` + strings.Join(placeholders, ",") + `)
+		)
+		ORDER BY e.created_at DESC
+		LIMIT ?`
+	// Reorder args to match (cutoffTS, entities..., limit)
+	ordered := make([]any, 0, len(args))
+	ordered = append(ordered, cutoffTS)
+	ordered = append(ordered, args[:len(placeholders)]...)
+	ordered = append(ordered, limit)
+	rows, err := s.readDB.QueryContext(ctx, q, ordered...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.IntelEvent
+	for rows.Next() {
+		ev, err := scanEvent(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *ev)
+	}
+	return out, rows.Err()
+}
+
+// GetEventsByIDs fetches events by a slice of IDs and returns a map keyed by event ID.
+func (s *Store) GetEventsByIDs(ctx context.Context, ids []int64) (map[int64]model.IntelEvent, error) {
+	out := make(map[int64]model.IntelEvent, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	placeholders := make([]string, 0, len(ids))
+	args := make([]any, 0, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	if len(placeholders) == 0 {
+		return out, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, selectEventCols+` FROM intel_events e WHERE e.id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		ev, err := scanEvent(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out[ev.ID] = *ev
+	}
+	return out, rows.Err()
+}
+
+// EventMergeUpdate describes an atomic corroboration, progress update, or score promotion applied to an existing event.
+type EventMergeUpdate struct {
+	VerificationStatus string
+	VerificationNote   string
+	PromoteScore       int
+	PromotePushStatus  string
+	AddEntities        []string
+}
+
+// MergeEventUpdate atomically updates verification notes, optional score/tier promotion, and extra entities on an existing event.
+func (s *Store) MergeEventUpdate(ctx context.Context, eventID int64, upd EventMergeUpdate) (*model.IntelEvent, error) {
+	s.writeMu.Lock()
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		s.writeMu.Unlock()
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var curScore int
+	var curTier, curPush, curVerStatus, curVerNote, curEntJSON, eventCode, zhTitle, rawTitle, summary, impact string
+	var publishedAt int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT event_code, zh_title, raw_title, summary, impact_analysis, entities_json,
+		       score, tier, push_status, verification_status, verification_note, published_at
+		FROM intel_events WHERE id = ?
+	`, eventID).Scan(&eventCode, &zhTitle, &rawTitle, &summary, &impact, &curEntJSON,
+		&curScore, &curTier, &curPush, &curVerStatus, &curVerNote, &publishedAt); err != nil {
+		s.writeMu.Unlock()
+		return nil, err
+	}
+
+	newScore := curScore
+	newTier := curTier
+	if upd.PromoteScore > curScore {
+		newScore = upd.PromoteScore
+		newTier = model.TierFromScore(newScore)
+	}
+	newPush := curPush
+	if upd.PromotePushStatus != "" {
+		newPush = upd.PromotePushStatus
+	}
+	newVerStatus := curVerStatus
+	if upd.VerificationStatus != "" {
+		newVerStatus = upd.VerificationStatus
+	}
+	newVerNote := curVerNote
+	if upd.VerificationNote != "" {
+		newVerNote = upd.VerificationNote
+	}
+
+	var curEntities []string
+	_ = json.Unmarshal([]byte(curEntJSON), &curEntities)
+	entSeen := make(map[string]struct{}, len(curEntities)+len(upd.AddEntities))
+	for _, e := range curEntities {
+		if norm := strings.ToUpper(strings.TrimSpace(e)); norm != "" {
+			entSeen[norm] = struct{}{}
+		}
+	}
+	var added []string
+	for _, e := range upd.AddEntities {
+		norm := strings.ToUpper(strings.TrimSpace(e))
+		if norm == "" {
+			continue
+		}
+		if _, ok := entSeen[norm]; ok {
+			continue
+		}
+		entSeen[norm] = struct{}{}
+		curEntities = append(curEntities, norm)
+		added = append(added, norm)
+	}
+	entJSONBytes, _ := json.Marshal(curEntities)
+	if len(curEntities) == 0 {
+		entJSONBytes = []byte("[]")
+	}
+
+	nowUnix := time.Now().Unix()
+	searchTokens := BuildCJKSearchTokens(eventCode, zhTitle, rawTitle, summary, impact, strings.Join(curEntities, " "))
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE intel_events
+		SET score = ?, tier = ?, push_status = ?, verification_status = ?, verification_note = ?,
+		    entities_json = ?, search_tokens = ?, updated_at = ?
+		WHERE id = ?
+	`, newScore, newTier, newPush, newVerStatus, newVerNote, string(entJSONBytes), searchTokens, nowUnix, eventID); err != nil {
+		s.writeMu.Unlock()
+		return nil, err
+	}
+
+	for _, norm := range added {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT OR IGNORE INTO event_entities (entity_norm, event_id, published_at, score)
+			VALUES (?, ?, ?, ?)
+		`, norm, eventID, publishedAt, newScore); err != nil {
+			s.writeMu.Unlock()
+			return nil, err
+		}
+	}
+	if newScore != curScore {
+		_, _ = tx.ExecContext(ctx, `UPDATE event_entities SET score = ? WHERE event_id = ?`, newScore, eventID)
+	}
+	// If promoted from P2 (<8) to P1 (>=8), remove pending digest_queue entry so it won't double-appear in P2 queue.
+	if curScore < 8 && newScore >= 8 {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM digest_queue WHERE event_id = ? AND digested_at IS NULL`, eventID)
+	}
+
+	if err := tx.Commit(); err != nil {
+		s.writeMu.Unlock()
+		return nil, err
+	}
+	s.writeMu.Unlock()
+	return s.GetEventByID(ctx, eventID)
 }
 
 // PurgeLowScoreEvents permanently deletes stored events with score < minScore (cascading entities/FTS/digest).
@@ -1364,6 +1708,10 @@ func llmSceneLabel(scene string) string {
 		return "历史库研判"
 	case "daily_digest":
 		return "每日内参生成"
+	case "embedding":
+		return "语义向量去重"
+	case "dedup_judge":
+		return "去重灰区裁判"
 	default:
 		return scene
 	}

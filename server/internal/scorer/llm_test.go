@@ -153,3 +153,51 @@ func TestParseScoreJSONVerifyQuery(t *testing.T) {
 		t.Fatalf("unexpected parsed result: %+v", res)
 	}
 }
+
+func TestJudgeDuplicateVerdictsAndWhitelistGuardrail(t *testing.T) {
+	var replyContent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"role": "assistant", "content": replyContent}},
+			},
+			"usage": map[string]any{"prompt_tokens": 80, "completion_tokens": 25, "total_tokens": 105},
+		})
+	}))
+	defer srv.Close()
+
+	c := NewClient(config.LLMConfig{
+		Provider:  "opencode-go",
+		BaseURL:   srv.URL,
+		APIKey:    "k",
+		FastModel: "deepseek-v4.1-flash",
+	})
+	var gotUsage model.LLMUsageRecord
+	c.SetUsageHook(func(rec model.LLMUsageRecord) { gotUsage = rec })
+
+	cands := []DedupJudgeCandidate{
+		{EventCode: "EVT-20261207-0001", ZhTitle: "英伟达遭反垄断调查", Impact: "美司法部发出传票", SourceName: "reuters", CosineSim: 0.81, HasCosine: true},
+	}
+	newEv := model.ScoreResult{Score: 9, Category: "finance", ZhTitle: "英伟达回应传票称未收到正式文件", Impact: "官方回应缓解市场恐慌"}
+	raw := model.RawItem{SourceName: "bloomberg", Title: "Nvidia denies receiving DOJ subpoena"}
+
+	// Case 1: valid UPDATE verdict
+	replyContent = "```json\n{\"verdict\":\"UPDATE\",\"matched_code\":\"EVT-20261207-0001\",\"reason\":\"官方回应进展\",\"update_note\":\"英伟达官方澄清尚未收到正式传票\"}\n```"
+	res, toks, err := c.JudgeDuplicate(context.Background(), newEv, raw, cands)
+	if err != nil || toks != 105 {
+		t.Fatalf("JudgeDuplicate failed: toks=%d err=%v", toks, err)
+	}
+	if res.Verdict != "UPDATE" || res.MatchedCode != "EVT-20261207-0001" || res.UpdateNote == "" {
+		t.Fatalf("unexpected judge result: %+v", res)
+	}
+	if gotUsage.Scene != "dedup_judge" || gotUsage.TotalTokens != 105 {
+		t.Fatalf("unexpected dedup_judge usage: %+v", gotUsage)
+	}
+
+	// Case 2: hallucinated matched_code outside candidate whitelist -> safe fallback to NEW
+	replyContent = `{"verdict":"DUPLICATE","matched_code":"EVT-99999999-9999","reason":"hallucinated"}`
+	res2, _, err := c.JudgeDuplicate(context.Background(), newEv, raw, cands)
+	if err != nil || res2.Verdict != "NEW" || res2.MatchedCode != "" {
+		t.Fatalf("expected hallucinated code to fall back to NEW, got %+v err=%v", res2, err)
+	}
+}

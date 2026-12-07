@@ -214,13 +214,92 @@ type FinnhubConfig struct {
 }
 
 type FilterConfig struct {
-	ExcludeKeywords  []string `yaml:"exclude_keywords"`
-	IncludeKeywords  []string `yaml:"include_keywords"`
-	BreakingVerbs    []string `yaml:"breaking_verbs"`
-	DomainEntities   []string `yaml:"domain_entities"`
-	MinTextLength    int      `yaml:"min_text_length"`
-	SimHashThreshold int      `yaml:"simhash_threshold"`
-	CooldownMinutes  int      `yaml:"cooldown_minutes"`
+	ExcludeKeywords  []string            `yaml:"exclude_keywords"`
+	IncludeKeywords  []string            `yaml:"include_keywords"`
+	BreakingVerbs    []string            `yaml:"breaking_verbs"`
+	DomainEntities   []string            `yaml:"domain_entities"`
+	MinTextLength    int                 `yaml:"min_text_length"`
+	SimHashThreshold int                 `yaml:"simhash_threshold"`
+	CooldownMinutes  int                 `yaml:"cooldown_minutes"`
+	SemanticDedup    SemanticDedupConfig `yaml:"semantic_dedup"`
+}
+
+// SemanticDedupConfig controls hybrid semantic deduplication (Embedding + FTS5/Entity RRF + gray-zone LLM judge).
+type SemanticDedupConfig struct {
+	Enabled             *bool   `yaml:"enabled"`
+	WindowHours         int     `yaml:"window_hours"`
+	MaxCandidates       int     `yaml:"max_candidates"`
+	EmbeddingBaseURL    string  `yaml:"embedding_base_url"`
+	EmbeddingAPIKey     string  `yaml:"embedding_api_key"`
+	EmbeddingModel      string  `yaml:"embedding_model"`
+	EmbeddingDimensions int     `yaml:"embedding_dimensions"`
+	HighSimThreshold    float64 `yaml:"high_sim_threshold"`
+	GraySimThreshold    float64 `yaml:"gray_sim_threshold"`
+	LLMJudgeEnabled     *bool   `yaml:"llm_judge_enabled"`
+	UpdateNotifyMode    string  `yaml:"update_notify_mode"` // major_only | silent
+	RetentionDays       int     `yaml:"retention_days"`
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// IsEnabled reports whether semantic dedup is active (defaults to true).
+func (c SemanticDedupConfig) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
+}
+
+// IsLLMJudgeEnabled reports whether gray-zone LLM adjudication is active (defaults to true).
+func (c SemanticDedupConfig) IsLLMJudgeEnabled() bool {
+	return c.LLMJudgeEnabled == nil || *c.LLMJudgeEnabled
+}
+
+// NormalizedUpdateNotifyMode returns "silent", "all", or "major_only" (default).
+func (c SemanticDedupConfig) NormalizedUpdateNotifyMode() string {
+	switch strings.ToLower(strings.TrimSpace(c.UpdateNotifyMode)) {
+	case "silent":
+		return "silent"
+	case "all":
+		return "all"
+	default:
+		return "major_only"
+	}
+}
+
+func applySemanticDedupDefaults(cfg *Config) {
+	sd := &cfg.Filters.SemanticDedup
+	if sd.Enabled == nil {
+		sd.Enabled = boolPtr(true)
+	}
+	if sd.LLMJudgeEnabled == nil {
+		sd.LLMJudgeEnabled = boolPtr(true)
+	}
+	if sd.WindowHours <= 0 {
+		sd.WindowHours = 72
+	}
+	if sd.MaxCandidates <= 0 {
+		sd.MaxCandidates = 800
+	}
+	if strings.TrimSpace(sd.EmbeddingBaseURL) == "" {
+		sd.EmbeddingBaseURL = "https://opencode.ai/inference/go/openai/v1"
+	}
+	if strings.TrimSpace(sd.EmbeddingModel) == "" {
+		sd.EmbeddingModel = "qwen3-embedding-8b"
+	}
+	if sd.EmbeddingDimensions <= 0 {
+		sd.EmbeddingDimensions = 512
+	}
+	if sd.HighSimThreshold <= 0 || sd.HighSimThreshold > 1 {
+		sd.HighSimThreshold = 0.88
+	}
+	if sd.GraySimThreshold <= 0 || sd.GraySimThreshold >= sd.HighSimThreshold {
+		sd.GraySimThreshold = 0.75
+		if sd.GraySimThreshold >= sd.HighSimThreshold {
+			sd.GraySimThreshold = sd.HighSimThreshold - 0.12
+		}
+	}
+	sd.UpdateNotifyMode = sd.NormalizedUpdateNotifyMode()
+	if sd.RetentionDays <= 0 {
+		sd.RetentionDays = 30
+	}
 }
 
 type NotifyConfig struct {
@@ -290,6 +369,19 @@ func DefaultConfig() *Config {
 			MinTextLength:    15,
 			SimHashThreshold: 3,
 			CooldownMinutes:  30,
+			SemanticDedup: SemanticDedupConfig{
+				Enabled:             boolPtr(true),
+				WindowHours:         72,
+				MaxCandidates:       800,
+				EmbeddingBaseURL:    "https://opencode.ai/inference/go/openai/v1",
+				EmbeddingModel:      "qwen3-embedding-8b",
+				EmbeddingDimensions: 512,
+				HighSimThreshold:    0.88,
+				GraySimThreshold:    0.72,
+				LLMJudgeEnabled:     boolPtr(true),
+				UpdateNotifyMode:    "major_only",
+				RetentionDays:       30,
+			},
 		},
 		Notify: NotifyConfig{
 			FeishuMinScore: 8,
@@ -317,6 +409,7 @@ func Load(path string, envFiles ...string) (*Config, error) {
 
 	applyEnvOverrides(cfg)
 	applyHADefaults(cfg)
+	applySemanticDedupDefaults(cfg)
 	cfg.Server.DBPath = expandPath(cfg.Server.DBPath)
 	cfg.Server.BackupDir = expandPath(cfg.Server.BackupDir)
 	cfg.Notify.FCMServiceAccountPath = expandPath(cfg.Notify.FCMServiceAccountPath)
@@ -392,6 +485,30 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("INTEL_LLM_API_KEY", "OPENCODE_GO_API_KEY", "OPENAI_API_KEY"); v != "" {
 		cfg.LLM.APIKey = v
+	}
+	if v := envStr("INTEL_EMBEDDING_BASE_URL"); v != "" {
+		cfg.Filters.SemanticDedup.EmbeddingBaseURL = v
+	}
+	if v := envStr("INTEL_EMBEDDING_API_KEY"); v != "" {
+		cfg.Filters.SemanticDedup.EmbeddingAPIKey = v
+	}
+	if v := envStr("INTEL_EMBEDDING_MODEL"); v != "" {
+		cfg.Filters.SemanticDedup.EmbeddingModel = v
+	}
+	if v := envStr("INTEL_EMBEDDING_DIMENSIONS"); v != "" {
+		if d, err := strconv.Atoi(v); err == nil && d > 0 {
+			cfg.Filters.SemanticDedup.EmbeddingDimensions = d
+		}
+	}
+	if strings.TrimSpace(cfg.Filters.SemanticDedup.EmbeddingAPIKey) == "" {
+		if strings.Contains(strings.ToLower(cfg.Filters.SemanticDedup.EmbeddingBaseURL), "opencode.ai") {
+			cfg.Filters.SemanticDedup.EmbeddingAPIKey = envStr("OPENCODE_GO_API_KEY", "INTEL_LLM_API_KEY")
+		} else {
+			cfg.Filters.SemanticDedup.EmbeddingAPIKey = envStr("OPENAI_API_KEY", "OPENCODE_GO_API_KEY", "INTEL_LLM_API_KEY")
+		}
+		if strings.TrimSpace(cfg.Filters.SemanticDedup.EmbeddingAPIKey) == "" {
+			cfg.Filters.SemanticDedup.EmbeddingAPIKey = strings.TrimSpace(cfg.LLM.APIKey)
+		}
 	}
 	if v := envStr("BRAVE_API_KEY"); v != "" {
 		cfg.Search.BraveAPIKey = v

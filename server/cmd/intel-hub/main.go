@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -61,6 +62,10 @@ func main() {
 		runHASyncRecv(args)
 	case "sync-capital":
 		runSyncCapital(args)
+	case "backfill-embeddings":
+		runBackfillEmbeddings(args)
+	case "dedup-eval":
+		runDedupEval(args)
 	default:
 		printUsage()
 		os.Exit(1)
@@ -90,7 +95,9 @@ Usage:
   intel-hub migrate-hermes [--watcher-dir path] 导入 ~/.hermes/watcher-state/*.json 历史水位线
   intel-hub backup [--out path]                 执行 SQLite VACUUM INTO 一致性热备快照
   intel-hub budget                              查看当月低成本 API 账单与 $3 熔断进度
-  intel-hub test-push [--score 9]               生成一条测试突发事件，验证 WS/FCM/飞书通知`)
+  intel-hub test-push [--score 9]               生成一条测试突发事件，验证 WS/FCM/飞书通知
+  intel-hub backfill-embeddings [--days 3] [--limit 500] 批量补齐历史事件语义向量
+  intel-hub dedup-eval [--db path] [--days 7] [--judge]  在历史数据上只读回放评测语义去重阈值`)
 }
 
 func loadConfigAndStore(cfgPath string) (*config.Config, *store.Store) {
@@ -177,6 +184,11 @@ func runServe(args []string) {
 		}
 	}
 	engine := pipeline.NewEngine(cfg, st, llm, enricher, srv)
+	if !st.IsReadOnly() && engine.Embedder() != nil {
+		engine.Embedder().SetUsageHook(func(rec model.LLMUsageRecord) {
+			_ = st.RecordLLMUsage(context.Background(), rec)
+		})
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -187,6 +199,13 @@ func runServe(args []string) {
 		log.Printf("[intel-hub] standby read-only mode enabled (collectors, migrations, and writes disabled; node=%s)", cfg.EffectiveNodeID())
 		capEngine = capital.NewEngine(capRepo, "", "")
 	} else {
+		warmed := engine.WarmupVectors(ctx)
+		if cfg.Filters.SemanticDedup.IsEnabled() {
+			log.Printf("[semantic-dedup] ready (model=%s dims=%d cached=%d high=%.2f gray=%.2f notify=%s)",
+				engine.Embedder().Model(), engine.Embedder().Dims(), warmed,
+				cfg.Filters.SemanticDedup.HighSimThreshold, cfg.Filters.SemanticDedup.GraySimThreshold,
+				cfg.Filters.SemanticDedup.NormalizedUpdateNotifyMode())
+		}
 		// Start collectors only on primary active node
 		feedPoller := collector.NewFeedPoller(cfg.Feeds, st, engine.ProcessBatch)
 		feedPoller.Start(ctx)
@@ -306,6 +325,9 @@ func runMaintenanceLoop(ctx context.Context, cfg *config.Config, st *store.Store
 				lastBackupDay = today
 				if deleted, err := st.PruneOldFingerprints(ctx, 7); err == nil {
 					log.Printf("[maint] pruned %d expired dedup fingerprints", deleted)
+				}
+				if deleted, err := st.PruneOldEmbeddings(ctx, cfg.Filters.SemanticDedup.RetentionDays); err == nil && deleted > 0 {
+					log.Printf("[maint] pruned %d expired event embeddings", deleted)
 				}
 				if cfg.Server.BackupDir != "" {
 					snap := filepath.Join(cfg.Server.BackupDir, fmt.Sprintf("intel_hub_%s.db", now.Format("20060102")))
@@ -725,6 +747,332 @@ func runSyncCapital(args []string) {
 	}
 	statuses, err := capRepo.ListSyncStatuses(ctx)
 	mustJSON(statuses, err)
+}
+
+func runBackfillEmbeddings(args []string) {
+	fs := flag.NewFlagSet("backfill-embeddings", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config path")
+	days := fs.Int("days", 3, "lookback days to backfill")
+	limit := fs.Int("limit", 500, "maximum events to backfill")
+	batchSize := fs.Int("batch", 16, "embedding batch size")
+	_ = fs.Parse(args)
+
+	cfg, st := loadConfigAndStore(*cfgPath)
+	defer st.Close()
+
+	emb := scorer.NewEmbeddingClient(cfg.Filters.SemanticDedup)
+	if !emb.Enabled() {
+		log.Fatal("embedding client is disabled or missing API key (check OPENCODE_GO_API_KEY / INTEL_EMBEDDING_API_KEY)")
+	}
+	emb.SetUsageHook(func(rec model.LLMUsageRecord) {
+		_ = st.RecordLLMUsage(context.Background(), rec)
+	})
+
+	ctx := context.Background()
+	sinceTS := time.Now().Add(-time.Duration(*days) * 24 * time.Hour).Unix()
+	missing, err := st.ListEventsMissingEmbeddings(ctx, sinceTS, emb.Model(), emb.Dims(), *limit)
+	if err != nil {
+		log.Fatalf("list missing embeddings: %v", err)
+	}
+	if *batchSize <= 0 {
+		*batchSize = 16
+	}
+	embedded := 0
+	failed := 0
+	for start := 0; start < len(missing); start += *batchSize {
+		end := start + *batchSize
+		if end > len(missing) {
+			end = len(missing)
+		}
+		chunk := missing[start:end]
+		texts := make([]string, len(chunk))
+		for i, ev := range chunk {
+			texts[i] = pipeline.BuildCanonicalEmbeddingText(ev.Category, ev.ZhTitle, ev.ImpactAnalysis, ev.Entities)
+		}
+		vecs, _, err := emb.EmbedBatch(ctx, texts)
+		if err != nil {
+			log.Printf("[backfill] batch %d..%d failed: %v", start, end, err)
+			failed += len(chunk)
+		} else {
+			for i, ev := range chunk {
+				if err := st.UpsertEventEmbedding(ctx, ev.ID, emb.Model(), emb.Dims(), scorer.EncodeFloat32LE(vecs[i]), ev.CreatedAt); err != nil {
+					log.Printf("[backfill] save event=%d failed: %v", ev.ID, err)
+					failed++
+					continue
+				}
+				embedded++
+			}
+		}
+		if end < len(missing) {
+			time.Sleep(300 * time.Millisecond)
+		}
+	}
+
+	mustJSON(map[string]any{
+		"model":         emb.Model(),
+		"dims":          emb.Dims(),
+		"total_missing": len(missing),
+		"embedded":      embedded,
+		"failed":        failed,
+	}, nil)
+}
+
+func runDedupEval(args []string) {
+	fs := flag.NewFlagSet("dedup-eval", flag.ExitOnError)
+	cfgPath := fs.String("config", "", "config path")
+	dbPath := fs.String("db", "", "override sqlite db path (read-only)")
+	days := fs.Int("days", 7, "lookback days")
+	limit := fs.Int("limit", 400, "maximum events to evaluate")
+	highTh := fs.Float64("high", 0, "override high_sim_threshold")
+	grayTh := fs.Float64("gray", 0, "override gray_sim_threshold")
+	runJudge := fs.Bool("judge", false, "also invoke LLM judge on gray-zone samples (max 25)")
+	_ = fs.Parse(args)
+
+	cfg, err := config.Load(*cfgPath, "~/.hermes/.env", "~/.hermes/intel/.env")
+	if err != nil {
+		log.Fatalf("load config failed: %v", err)
+	}
+	if *highTh > 0 {
+		cfg.Filters.SemanticDedup.HighSimThreshold = *highTh
+	}
+	if *grayTh > 0 {
+		cfg.Filters.SemanticDedup.GraySimThreshold = *grayTh
+	}
+	targetDB := cfg.Server.DBPath
+	if strings.TrimSpace(*dbPath) != "" {
+		targetDB = config.ExpandPath(strings.TrimSpace(*dbPath))
+	}
+	st, err := store.OpenReadOnly(targetDB)
+	if err != nil {
+		log.Fatalf("open readonly db (%s): %v", targetDB, err)
+	}
+	defer st.Close()
+
+	ctx := context.Background()
+	events, err := st.ListRecentEventsForDedup(ctx, time.Duration(*days)*24*time.Hour, *limit)
+	if err != nil {
+		log.Fatalf("list events: %v", err)
+	}
+	// Replay chronologically (oldest -> newest)
+	sort.Slice(events, func(i, j int) bool {
+		if events[i].CreatedAt != events[j].CreatedAt {
+			return events[i].CreatedAt < events[j].CreatedAt
+		}
+		return events[i].ID < events[j].ID
+	})
+
+	sdCfg := cfg.Filters.SemanticDedup
+	emb := scorer.NewEmbeddingClient(sdCfg)
+	llm := scorer.NewClient(cfg.LLM)
+
+	vecByID := make(map[int64][]float32, len(events))
+	if rows, rerr := st.ListRecentEmbeddings(ctx, time.Duration(*days+1)*24*time.Hour, len(events)+100, emb.Model(), emb.Dims()); rerr == nil {
+		for _, row := range rows {
+			if vec := scorer.DecodeFloat32LE(row.Vector); len(vec) == row.Dims {
+				vecByID[row.EventID] = vec
+			}
+		}
+	}
+
+	// Compute missing vectors in-memory only (read-only dry run)
+	var needEmbed []model.IntelEvent
+	if emb.Enabled() {
+		for _, ev := range events {
+			if _, ok := vecByID[ev.ID]; !ok {
+				needEmbed = append(needEmbed, ev)
+			}
+		}
+		for start := 0; start < len(needEmbed); start += 16 {
+			end := start + 16
+			if end > len(needEmbed) {
+				end = len(needEmbed)
+			}
+			chunk := needEmbed[start:end]
+			texts := make([]string, len(chunk))
+			for i, ev := range chunk {
+				texts[i] = pipeline.BuildCanonicalEmbeddingText(ev.Category, ev.ZhTitle, ev.ImpactAnalysis, ev.Entities)
+			}
+			vecs, _, berr := emb.EmbedBatch(ctx, texts)
+			if berr != nil {
+				log.Printf("[dedup-eval] embed batch %d..%d warning: %v", start, end, berr)
+				continue
+			}
+			for i, ev := range chunk {
+				vecByID[ev.ID] = vecs[i]
+			}
+			if end < len(needEmbed) {
+				time.Sleep(250 * time.Millisecond)
+			}
+		}
+	}
+
+	type evalPair struct {
+		NewCode        string  `json:"new_code"`
+		NewTitle       string  `json:"new_title"`
+		NewSource      string  `json:"new_source"`
+		MatchCode      string  `json:"match_code"`
+		MatchTitle     string  `json:"match_title"`
+		MatchSource    string  `json:"match_source"`
+		CosineSim      float64 `json:"cosine_sim"`
+		TitleSim       float64 `json:"title_sim"`
+		SharedEntities int     `json:"shared_entities"`
+		GuardDemoted   bool    `json:"guard_demoted,omitempty"`
+		JudgeVerdict   string  `json:"judge_verdict,omitempty"`
+		JudgeReason    string  `json:"judge_reason,omitempty"`
+	}
+
+	vc := pipeline.NewVectorCache(emb.Model(), emb.Dims(), len(events)+16)
+	seenByID := make(map[int64]model.IntelEvent, len(events))
+	windowSec := int64(sdCfg.WindowHours) * 3600
+	if windowSec <= 0 {
+		windowSec = 72 * 3600
+	}
+
+	hist := map[string]int{">=0.90": 0, "0.85-0.90": 0, "0.80-0.85": 0, "0.75-0.80": 0, "0.70-0.75": 0, "<0.70": 0}
+	var directPairs []evalPair
+	var grayPairs []evalPair
+	guardDemotedCount := 0
+	judgeCalls := 0
+	judgeBreakdown := map[string]int{"DUPLICATE": 0, "UPDATE": 0, "NEW": 0}
+
+	for _, ev := range events {
+		vec := vecByID[ev.ID]
+		scored := model.ScoreResult{
+			Score:    ev.Score,
+			Category: ev.Category,
+			ZhTitle:  ev.ZhTitle,
+			Impact:   ev.ImpactAnalysis,
+			Entities: pipeline.CanonicalizeEntities(ev.Entities),
+		}
+		raw := model.RawItem{
+			SourceName:  ev.SourceName,
+			Title:       ev.RawTitle,
+			PublishedAt: ev.PublishedAt,
+		}
+
+		cutoff := ev.CreatedAt - windowSec
+		var cands []pipeline.DedupCandidate
+		if len(vec) > 0 {
+			hits := vc.SearchTopK(vec, cutoff, 5)
+			if len(hits) > 0 {
+				topSim := hits[0].Sim
+				switch {
+				case topSim >= 0.90:
+					hist[">=0.90"]++
+				case topSim >= 0.85:
+					hist["0.85-0.90"]++
+				case topSim >= 0.80:
+					hist["0.80-0.85"]++
+				case topSim >= 0.75:
+					hist["0.75-0.80"]++
+				case topSim >= 0.70:
+					hist["0.70-0.75"]++
+				default:
+					hist["<0.70"]++
+				}
+			}
+			for _, h := range hits {
+				prev, ok := seenByID[h.EventID]
+				if !ok {
+					continue
+				}
+				cands = append(cands, pipeline.BuildEvalCandidate(prev, h.Sim, true, scored))
+			}
+		}
+
+		action, directCand, grayCands := pipeline.ClassifyDedupCandidates(cands, scored, raw, sdCfg)
+		switch action {
+		case pipeline.ActionDirectDuplicate:
+			if directCand != nil {
+				directPairs = append(directPairs, evalPair{
+					NewCode:        ev.EventCode,
+					NewTitle:       ev.ZhTitle,
+					NewSource:      ev.SourceName,
+					MatchCode:      directCand.Event.EventCode,
+					MatchTitle:     directCand.Event.ZhTitle,
+					MatchSource:    directCand.Event.SourceName,
+					CosineSim:      directCand.CosineSim,
+					TitleSim:       directCand.TitleSim,
+					SharedEntities: directCand.SharedEntities,
+				})
+			}
+		case pipeline.ActionGrayZoneJudge:
+			if len(grayCands) > 0 {
+				top := grayCands[0]
+				demoted := top.HasCosine && top.CosineSim >= sdCfg.HighSimThreshold
+				if demoted {
+					guardDemotedCount++
+				}
+				pair := evalPair{
+					NewCode:        ev.EventCode,
+					NewTitle:       ev.ZhTitle,
+					NewSource:      ev.SourceName,
+					MatchCode:      top.Event.EventCode,
+					MatchTitle:     top.Event.ZhTitle,
+					MatchSource:    top.Event.SourceName,
+					CosineSim:      top.CosineSim,
+					TitleSim:       top.TitleSim,
+					SharedEntities: top.SharedEntities,
+					GuardDemoted:   demoted,
+				}
+				if *runJudge && judgeCalls < 25 {
+					judgeCalls++
+					jCands := make([]scorer.DedupJudgeCandidate, 0, len(grayCands))
+					for _, gc := range grayCands {
+						jCands = append(jCands, scorer.DedupJudgeCandidate{
+							EventCode:   gc.Event.EventCode,
+							ZhTitle:     gc.Event.ZhTitle,
+							Impact:      gc.Event.ImpactAnalysis,
+							SourceName:  gc.Event.SourceName,
+							PublishedAt: gc.Event.PublishedAt,
+							CosineSim:   gc.CosineSim,
+							HasCosine:   gc.HasCosine,
+						})
+					}
+					if jRes, _, jerr := llm.JudgeDuplicate(ctx, scored, raw, jCands); jerr == nil {
+						pair.JudgeVerdict = jRes.Verdict
+						pair.JudgeReason = jRes.Reason
+						judgeBreakdown[jRes.Verdict]++
+					}
+				}
+				grayPairs = append(grayPairs, pair)
+			}
+		}
+
+		// Add accepted unique stories into replay index
+		if action != pipeline.ActionDirectDuplicate {
+			seenByID[ev.ID] = ev
+			if len(vec) > 0 {
+				vc.Add(ev.ID, ev.CreatedAt, vec)
+			}
+		}
+	}
+
+	totalDirect := len(directPairs)
+	totalGray := len(grayPairs)
+	if len(directPairs) > 25 {
+		directPairs = directPairs[:25]
+	}
+	if len(grayPairs) > 25 {
+		grayPairs = grayPairs[:25]
+	}
+
+	mustJSON(map[string]any{
+		"db":                   targetDB,
+		"model":                emb.Model(),
+		"dims":                 emb.Dims(),
+		"high_sim_threshold":   sdCfg.HighSimThreshold,
+		"gray_sim_threshold":   sdCfg.GraySimThreshold,
+		"events_evaluated":     len(events),
+		"vectors_available":    len(vecByID),
+		"cosine_histogram":     hist,
+		"direct_duplicates":    totalDirect,
+		"gray_zone_count":      totalGray,
+		"safety_guard_demoted": guardDemotedCount,
+		"judge_breakdown":      judgeBreakdown,
+		"direct_samples":       directPairs,
+		"gray_samples":         grayPairs,
+	}, nil)
 }
 
 func mustJSON(v any, err error) {

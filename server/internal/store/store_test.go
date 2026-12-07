@@ -243,3 +243,103 @@ func TestOpenReadOnlyRejectsWrites(t *testing.T) {
 		t.Fatalf("expected write on read-only connection to fail")
 	}
 }
+
+func TestSemanticEmbeddingsRecallAndAtomicMergePromotion(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "semantic_test.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	ev1, err := st.InsertEvent(ctx, &model.IntelEvent{
+		SourceName:     "cls",
+		Category:       "finance",
+		RawTitle:       "Fed hints rate cut in September",
+		ZhTitle:        "美联储暗示九月降息",
+		Summary:        "美联储官员释放鸽派信号。",
+		ImpactAnalysis: "美债收益率回落，科技股走强。",
+		Entities:       []string{"FED"},
+		Score:          7,
+		PushStatus:     "digested",
+		PublishedAt:    now - 1200,
+	})
+	if err != nil {
+		t.Fatalf("insert ev1: %v", err)
+	}
+	ev2, err := st.InsertEvent(ctx, &model.IntelEvent{
+		SourceName:     "ithome",
+		Category:       "ai",
+		RawTitle:       "OpenAI launches new voice mode",
+		ZhTitle:        "OpenAI 发布新版语音模式",
+		Summary:        "延迟大幅下降。",
+		ImpactAnalysis: "提升实时多模态交互体验。",
+		Entities:       []string{"OPENAI"},
+		Score:          6,
+		PushStatus:     "digested",
+		PublishedAt:    now - 600,
+	})
+	if err != nil {
+		t.Fatalf("insert ev2: %v", err)
+	}
+
+	// Strict (model, dims) vector space isolation
+	blob := make([]byte, 4*2)
+	if err := st.UpsertEventEmbedding(ctx, ev1.ID, "qwen3-embedding-8b", 2, blob, now-1200); err != nil {
+		t.Fatalf("upsert emb ev1: %v", err)
+	}
+	if err := st.UpsertEventEmbedding(ctx, ev2.ID, "other-model", 2, blob, now-600); err != nil {
+		t.Fatalf("upsert emb ev2: %v", err)
+	}
+	rows, err := st.ListRecentEmbeddings(ctx, 24*time.Hour, 100, "qwen3-embedding-8b", 2)
+	if err != nil || len(rows) != 1 || rows[0].EventID != ev1.ID {
+		t.Fatalf("expected only ev1 for (qwen3-embedding-8b, 2), got %+v err=%v", rows, err)
+	}
+	missing, err := st.ListEventsMissingEmbeddings(ctx, now-3600, "qwen3-embedding-8b", 2, 100)
+	if err != nil || len(missing) != 1 || missing[0].ID != ev2.ID {
+		t.Fatalf("expected ev2 missing for qwen3-embedding-8b, got %+v err=%v", missing, err)
+	}
+
+	// Relaxed FTS5 OR recall + Entity recall
+	ftsHits, err := st.SearchCandidateEventsByFTS(ctx, "美联储 九月降息 鲍威尔", now-3600, 5)
+	if err != nil || len(ftsHits) == 0 || ftsHits[0].ID != ev1.ID {
+		t.Fatalf("expected FTS recall hit ev1, got %+v err=%v", ftsHits, err)
+	}
+	entHits, err := st.ListRecentEventsByEntities(ctx, []string{"FED", "USD"}, now-3600, 5)
+	if err != nil || len(entHits) != 1 || entHits[0].ID != ev1.ID {
+		t.Fatalf("expected entity recall hit ev1, got %+v err=%v", entHits, err)
+	}
+
+	// MergeEventUpdate: promote score 7 -> 9, clear pending digest_queue entry, and merge new entities
+	pendingBefore, _ := st.PendingDigestItems(ctx)
+	if len(pendingBefore) != 2 {
+		t.Fatalf("expected 2 pending digest items before promotion, got %d", len(pendingBefore))
+	}
+	promoted, err := st.MergeEventUpdate(ctx, ev1.ID, EventMergeUpdate{
+		VerificationStatus: "confirmed",
+		VerificationNote:   "多源信息校对印证：另见 reuters 同步报道",
+		PromoteScore:       9,
+		PromotePushStatus:  "pushed",
+		AddEntities:        []string{"FED", "SP500"},
+	})
+	if err != nil || promoted == nil {
+		t.Fatalf("MergeEventUpdate failed: %v", err)
+	}
+	if promoted.Score != 9 || promoted.Tier != model.TierFromScore(9) || promoted.PushStatus != "pushed" || len(promoted.Entities) != 2 {
+		t.Fatalf("unexpected promoted event: %+v", promoted)
+	}
+	pendingAfter, _ := st.PendingDigestItems(ctx)
+	if len(pendingAfter) != 1 || pendingAfter[0].EventID != ev2.ID {
+		t.Fatalf("expected ev1 removed from pending digest_queue after promotion, got %+v", pendingAfter)
+	}
+
+	// PruneOldEmbeddings removes expired vectors only
+	if err := st.UpsertEventEmbedding(ctx, ev2.ID, "qwen3-embedding-8b", 2, blob, now-40*24*3600); err != nil {
+		t.Fatalf("upsert old emb: %v", err)
+	}
+	pruned, err := st.PruneOldEmbeddings(ctx, 30)
+	if err != nil || pruned != 1 {
+		t.Fatalf("expected 1 pruned old embedding, got %d err=%v", pruned, err)
+	}
+}

@@ -78,22 +78,53 @@ func (f *FeishuNotifier) SendVerificationUpdate(ctx context.Context, ev *model.I
 			},
 		},
 	}
+	return f.deliverFollowupCard(ctx, ev, verifyCard)
+}
 
-	if strings.TrimSpace(f.cfg.FeishuWebhook) != "" {
-		return f.sendWebhook(ctx, verifyCard)
+// SendProgressUpdate notifies Feishu of a high-impact (9-10) substantive update to an existing event.
+func (f *FeishuNotifier) SendProgressUpdate(ctx context.Context, ev *model.IntelEvent, updateSummary string) error {
+	if !f.Enabled() {
+		return nil
 	}
+	summary := strings.TrimSpace(updateSummary)
+	if summary == "" {
+		summary = strings.TrimSpace(ev.VerificationNote)
+	}
+	if summary == "" {
+		return nil
+	}
+	card := map[string]any{
+		"config": map[string]any{"wide_screen_mode": true},
+		"header": map[string]any{
+			"template": "red",
+			"title": map[string]any{
+				"tag":     "plain_text",
+				"content": fmt.Sprintf("🔄 重大进展 [%d/10] | %s", ev.Score, ev.ZhTitle),
+			},
+		},
+		"elements": []any{
+			map[string]any{
+				"tag":     "markdown",
+				"content": fmt.Sprintf("**最新进展**\n%s\n\n**事件编号**：`#%s`", summary, ev.EventCode),
+			},
+		},
+	}
+	return f.deliverFollowupCard(ctx, ev, card)
+}
 
-	// Prefer attaching inside the original message's thread (话题回复) so main chat stays clean.
-	// If the chat is a 1-on-1 DM where reply_in_thread is unsupported, seamlessly PATCH the original card in-place!
+func (f *FeishuNotifier) deliverFollowupCard(ctx context.Context, ev *model.IntelEvent, card map[string]any) error {
+	if strings.TrimSpace(f.cfg.FeishuWebhook) != "" {
+		return f.sendWebhook(ctx, card)
+	}
 	if strings.TrimSpace(ev.FeishuMessageID) != "" {
-		if err := f.replyInThread(ctx, ev.FeishuMessageID, verifyCard); err == nil {
+		if err := f.replyInThread(ctx, ev.FeishuMessageID, card); err == nil {
 			return nil
 		}
 		if err := f.patchAppCard(ctx, ev.FeishuMessageID, buildFeishuCard(ev)); err == nil {
 			return nil
 		}
 	}
-	_, err := f.sendAppMessage(ctx, verifyCard)
+	_, err := f.sendAppMessage(ctx, card)
 	return err
 }
 

@@ -19,13 +19,32 @@ var (
 	multiSpaceRe = regexp.MustCompile(`\s+`)
 	horizSpaceRe = regexp.MustCompile(`[ \t\f\v]+`)
 	multiBlankRe = regexp.MustCompile(`\n{3,}`)
+	wirePrefixRe = regexp.MustCompile(`^(?:\s*(?:【[^】]{1,24}】|\[[^\]]{1,24}\]|(?:财联社|金十数据|格隆汇|华尔街见闻|证券时报|第一财经|每经AI快讯|界面新闻|澎湃新闻|新华社|央视新闻|中新经纬|新浪财经)?\s*(?:\d{1,2}月\d{1,2}日(?:电|讯|消息)?|快讯)\s*[，,：:|｜\-—]*|(?i:breaking|urgent|alert|update|just in|exclusive)\s*[:：\-—]+)\s*)+`)
 	dropParams   = map[string]bool{
 		"utm_source": true, "utm_medium": true, "utm_campaign": true,
 		"utm_term": true, "utm_content": true, "utm_id": true,
 		"mod": true, "f": true, "oc": true, "fbclid": true,
 		"gclid": true, "spm": true, "from": true, "ref": true,
+		"igshid": true, "mkt_tok": true, "share_token": true, "tt_from": true,
+		"s": true, "t": true, "feature": true, "si": true, "smid": true,
+		"taid": true, "guccounter": true, "guce_referrer": true, "guce_referrer_sig": true,
+		"_hsenc": true, "_hsmi": true,
 	}
 )
+
+// StripWirePrefix removes common Chinese/English newsroom dateline and tag prefixes so
+// L2 SimHash and title comparison match the actual story rather than outlet boilerplate.
+func StripWirePrefix(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	cleaned := strings.TrimSpace(wirePrefixRe.ReplaceAllString(trimmed, ""))
+	if cleaned == "" {
+		return trimmed
+	}
+	return cleaned
+}
 
 // CleanText strips HTML tags, unescapes entities, collapses whitespace into a single line, and optionally converts Traditional Chinese.
 func CleanText(s string, convertT2S bool) string {
