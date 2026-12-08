@@ -377,7 +377,7 @@ func DefaultConfig() *Config {
 				EmbeddingModel:      "qwen3-embedding-8b",
 				EmbeddingDimensions: 512,
 				HighSimThreshold:    0.88,
-				GraySimThreshold:    0.72,
+				GraySimThreshold:    0.75,
 				LLMJudgeEnabled:     boolPtr(true),
 				UpdateNotifyMode:    "major_only",
 				RetentionDays:       30,
