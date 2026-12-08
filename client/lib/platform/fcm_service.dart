@@ -4,6 +4,27 @@ import 'dart:io';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const String kNotifiedEventIdsKey = 'notified_event_ids_v1';
+
+/// Persists notified event IDs (bounded to latest 200) across background/foreground isolates.
+Future<void> recordPersistedNotifiedEventId(int eventId) async {
+  if (eventId <= 0) return;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final cur = (prefs.getStringList(kNotifiedEventIdsKey) ?? const <String>[]).toList();
+    final idStr = eventId.toString();
+    if (!cur.contains(idStr)) {
+      cur.add(idStr);
+      if (cur.length > 200) {
+        cur.removeRange(0, cur.length - 200);
+      }
+      await prefs.setStringList(kNotifiedEventIdsKey, cur);
+    }
+  } catch (_) {}
+}
 
 /// Top-level background handler required by firebase_messaging when the app is terminated/backgrounded.
 @pragma('vm:entry-point')
@@ -11,6 +32,10 @@ Future<void> intelFcmBackgroundHandler(RemoteMessage message) async {
   try {
     if (Firebase.apps.isEmpty) {
       await Firebase.initializeApp();
+    }
+    final evId = int.tryParse(message.data['event_id']?.toString() ?? '') ?? 0;
+    if (evId > 0) {
+      await recordPersistedNotifiedEventId(evId);
     }
   } catch (_) {}
   debugPrint('[FCM:bg] received event_code=${message.data['event_code']}');

@@ -37,7 +37,7 @@ func newTestFCMNotifier(t *testing.T, endpoint string) *FCMNotifier {
 
 func TestFCMSendToDevicePayloadAndErrorClassification(t *testing.T) {
 	var mode atomic.Int32
-	var gotPriority, gotTTL string
+	var gotPriority, gotTTL, gotTag string
 	var gotDirectBoot bool
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +49,9 @@ func TestFCMSendToDevicePayloadAndErrorClassification(t *testing.T) {
 						Priority     string `json:"priority"`
 						TTL          string `json:"ttl"`
 						DirectBootOK bool   `json:"direct_boot_ok"`
+						Notification struct {
+							Tag string `json:"tag"`
+						} `json:"notification"`
 					} `json:"android"`
 				} `json:"message"`
 			}
@@ -56,6 +59,7 @@ func TestFCMSendToDevicePayloadAndErrorClassification(t *testing.T) {
 			gotPriority = body.Message.Android.Priority
 			gotTTL = body.Message.Android.TTL
 			gotDirectBoot = body.Message.Android.DirectBootOK
+			gotTag = body.Message.Android.Notification.Tag
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"name":"projects/test-project/messages/1"}`))
 		case 1:
@@ -75,8 +79,8 @@ func TestFCMSendToDevicePayloadAndErrorClassification(t *testing.T) {
 	if err := f.SendToDevice(context.Background(), dev, ev); err != nil {
 		t.Fatalf("expected success on 200, got %v", err)
 	}
-	if gotPriority != "HIGH" || gotTTL != "3600s" || !gotDirectBoot {
-		t.Fatalf("unexpected android payload: priority=%q ttl=%q direct_boot=%v", gotPriority, gotTTL, gotDirectBoot)
+	if gotPriority != "HIGH" || gotTTL != "3600s" || !gotDirectBoot || gotTag != "EVT-1" {
+		t.Fatalf("unexpected android payload: priority=%q ttl=%q direct_boot=%v tag=%q", gotPriority, gotTTL, gotDirectBoot, gotTag)
 	}
 
 	mode.Store(1)

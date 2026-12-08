@@ -172,6 +172,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   bool _criticalBypassQuiet = true;
   int _lastEventId = 0;
   final Set<int> _notifiedIds = <int>{};
+  bool _appInForeground = true;
   String _deviceId = '';
   String _fcmToken = '';
   bool _serverFcmEnabled = false;
@@ -330,12 +331,14 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _appInForeground = state == AppLifecycleState.resumed;
     if (state == AppLifecycleState.resumed) {
       if (!_authenticated || !_sessionReady) return;
+      _syncPersistedNotifiedIds();
       if (!_wsConnected && _api.baseUrl.trim().isNotEmpty) {
         _connectWebSocket();
       }
-      _pollMissedAlerts();
+      _pollMissedAlerts(allowLocalAlert: !_androidFcmPrimary);
       if (Platform.isAndroid && _androidKeepAlive && _api.baseUrl.trim().isNotEmpty) {
         NativeNotifier.instance.startAndroidKeepAlive(_wsConnected ? '实时在线 · 突发秒级监测中' : '正在重连…');
       }
@@ -375,6 +378,10 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     _quietHoursRange = prefs.getString('quiet_hours_range') ?? '00:30-07:30';
     _criticalBypassQuiet = prefs.getBool('critical_bypass_quiet') ?? true;
     _lastEventId = prefs.getInt('last_seen_event_id') ?? 0;
+    for (final s in prefs.getStringList(kNotifiedEventIdsKey) ?? const <String>[]) {
+      final parsed = int.tryParse(s);
+      if (parsed != null && parsed > 0) _notifiedIds.add(parsed);
+    }
     var savedDeviceId = prefs.getString('client_device_id') ?? '';
     if (savedDeviceId.isEmpty) {
       final rnd = Random.secure().nextInt(900000) + 100000;
@@ -456,7 +463,7 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
             return;
           }
           if (!_wsConnected) {
-            _pollMissedAlerts();
+            _pollMissedAlerts(allowLocalAlert: true);
           }
         },
       );
@@ -941,10 +948,38 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
     _fallbackPollTimer = Timer.periodic(const Duration(minutes: 2), (_) => _pollMissedAlerts());
   }
 
-  /// Fetches any events with id > _lastEventId missed during sleep/Doze and coalesces burst notifications.
-  Future<void> _pollMissedAlerts() async {
-    if (_api.baseUrl.trim().isEmpty || _lastEventId <= 0) return;
+  bool get _androidFcmPrimary => Platform.isAndroid && FcmService.instance.isAvailable;
+
+  Future<void> _syncPersistedNotifiedIds() async {
     try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      for (final s in prefs.getStringList(kNotifiedEventIdsKey) ?? const <String>[]) {
+        final id = int.tryParse(s);
+        if (id != null && id > 0) _notifiedIds.add(id);
+      }
+    } catch (_) {}
+  }
+
+  void _markNotified(int id) {
+    if (id <= 0) return;
+    _notifiedIds.add(id);
+    if (_notifiedIds.length > 400) {
+      final keep = _notifiedIds.toList()..sort();
+      _notifiedIds
+        ..clear()
+        ..addAll(keep.skip(keep.length - 200));
+    }
+    unawaited(recordPersistedNotifiedEventId(id));
+  }
+
+  /// Fetches any events with id > _lastEventId missed during sleep/Doze and refreshes the feed.
+  /// When Android FCM is active, background alerts are delivered by FCM so polling stays silent.
+  Future<void> _pollMissedAlerts({bool? allowLocalAlert}) async {
+    if (_api.baseUrl.trim().isEmpty || _lastEventId <= 0) return;
+    final shouldAlert = allowLocalAlert ?? !_androidFcmPrimary;
+    try {
+      await _syncPersistedNotifiedIds();
       final missed = await _api.fetchEvents(afterId: _lastEventId, limit: 30);
       if (missed.isEmpty) {
         if (!_wsConnected) _connectWebSocket();
@@ -955,9 +990,11 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
       for (final ev in missed) {
         if (ev.id > maxId) maxId = ev.id;
         _upsertIntoLive(ev);
-        if (_shouldFireLocalAlert(ev)) {
-          _notifiedIds.add(ev.id);
+        if (shouldAlert && _shouldFireLocalAlert(ev)) {
+          _markNotified(ev.id);
           toNotify.add(ev);
+        } else {
+          _notifiedIds.add(ev.id);
         }
       }
       await _persistLastEventId(maxId);
@@ -988,11 +1025,17 @@ class _IntelShellPageState extends State<IntelShellPage> with WindowListener, Wi
   void _handleStreamEvent(String type, IntelEvent ev) {
     _persistLastEventId(ev.id);
     setState(() => _upsertIntoLive(ev));
+    // On Android with FCM active, OS tray already displays background FCM notifications;
+    // suppress duplicate local alerts while backgrounded so only one notification appears.
+    if (_androidFcmPrimary && !_appInForeground) {
+      _markNotified(ev.id);
+      return;
+    }
     if (type == 'event.created' && _shouldFireLocalAlert(ev)) {
-      _notifiedIds.add(ev.id);
-      if (_notifiedIds.length > 400) _notifiedIds.clear();
+      _markNotified(ev.id);
       NativeNotifier.instance.showBreakingAlert(ev);
     } else if (type == 'event.major_update' && _shouldFireLocalAlert(ev, ignoreDedup: true)) {
+      _markNotified(ev.id);
       NativeNotifier.instance.showBreakingAlert(ev);
     }
   }

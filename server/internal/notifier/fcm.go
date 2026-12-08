@@ -157,6 +157,7 @@ func (f *FCMNotifier) sendMessage(ctx context.Context, device model.ClientDevice
 				"direct_boot_ok": true,
 				"notification": map[string]any{
 					"channel_id":              channelID,
+					"tag":                     ev.EventCode,
 					"icon":                    "ic_stat_intel",
 					"color":                   "#0066FF",
 					"notification_priority":   "PRIORITY_MAX",

@@ -213,6 +213,7 @@ class NativeNotifier {
             isCritical ? 'intel_critical' : 'intel_high',
             isCritical ? '特急突发红警 (9-10分)' : '重要突发快讯 (8分)',
             icon: 'ic_stat_intel',
+            tag: ev.eventCode.isNotEmpty ? ev.eventCode : null,
             importance: isCritical ? Importance.max : Importance.high,
             priority: isCritical ? Priority.max : Priority.high,
             visibility: NotificationVisibility.public,
