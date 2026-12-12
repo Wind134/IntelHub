@@ -835,22 +835,38 @@ class _WinCaptionPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final p = Paint()
       ..color = color
-      ..strokeWidth = 1.05
+      ..strokeWidth = 1.0
+      ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke
       ..isAntiAlias = true;
 
     switch (type) {
       case 'min':
-        canvas.drawLine(Offset(0, size.height / 2), Offset(size.width, size.height / 2), p);
+        canvas.drawLine(Offset(0.5, size.height / 2), Offset(size.width - 0.5, size.height / 2), p);
       case 'max':
-        canvas.drawRect(Rect.fromLTWH(0.5, 0.5, size.width - 1, size.height - 1), p);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(0.5, 0.5, size.width - 1, size.height - 1),
+            const Radius.circular(1.3),
+          ),
+          p,
+        );
       case 'restore':
-        canvas.drawRect(Rect.fromLTWH(0.5, 2.5, 7, 7), p);
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            const Rect.fromLTWH(0.5, 2.5, 7, 7),
+            const Radius.circular(1.2),
+          ),
+          p,
+        );
         final path = Path()
           ..moveTo(2.5, 2.5)
-          ..lineTo(2.5, 0.5)
-          ..lineTo(9.5, 0.5)
-          ..lineTo(9.5, 7.5)
+          ..lineTo(2.5, 1.5)
+          ..quadraticBezierTo(2.5, 0.5, 3.5, 0.5)
+          ..lineTo(8.5, 0.5)
+          ..quadraticBezierTo(9.5, 0.5, 9.5, 1.5)
+          ..lineTo(9.5, 6.5)
+          ..quadraticBezierTo(9.5, 7.5, 8.5, 7.5)
           ..lineTo(7.5, 7.5);
         canvas.drawPath(path, p);
       case 'close':

@@ -901,26 +901,45 @@ class _WinCaptionButton extends StatefulWidget {
 
 class _WinCaptionButtonState extends State<_WinCaptionButton> {
   bool _hovered = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
-    final bg = _hovered
-        ? (widget.isClose ? const Color(0xFFC42B1C) : t.surfaceSubtleHover)
-        : Colors.transparent;
-    final fg = _hovered && widget.isClose ? Colors.white : t.textPrimary;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color bg;
+    if (widget.isClose) {
+      bg = _pressed
+          ? const Color(0xFFB32619)
+          : (_hovered ? const Color(0xFFC42B1C) : Colors.transparent);
+    } else {
+      bg = _pressed
+          ? (isDark ? const Color(0x0DFFFFFF) : const Color(0x0F000000))
+          : (_hovered
+              ? (isDark ? const Color(0x12FFFFFF) : const Color(0x0A000000))
+              : Colors.transparent);
+    }
+    final fg = (_hovered || _pressed) && widget.isClose ? Colors.white : t.textPrimary;
 
     return Tooltip(
       message: widget.tooltip,
-      waitDuration: const Duration(milliseconds: 500),
+      waitDuration: const Duration(milliseconds: 550),
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
+        onExit: (_) => setState(() {
+          _hovered = false;
+          _pressed = false;
+        }),
         child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
           onTap: widget.onTap,
-          child: Container(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 85),
             width: 46,
-            height: 32,
+            height: 40,
             color: bg,
             alignment: Alignment.center,
             child: WinCaptionGlyph(type: widget.glyphType, color: fg),

@@ -91,6 +91,30 @@ class AppTheme {
       textTheme: _buildTextTheme(tokens.textPrimary, tokens.textSecondary),
       primaryTextTheme: _buildTextTheme(tokens.textPrimary, tokens.textSecondary),
       dividerColor: tokens.borderSubtle,
+      tooltipTheme: tokens.isDesktopWinUI
+          ? TooltipThemeData(
+              decoration: BoxDecoration(
+                color: tokens.surfaceCard,
+                borderRadius: BorderRadius.circular(5),
+                border: Border.all(color: tokens.borderControl),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.12),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              textStyle: TextStyle(
+                fontSize: 12,
+                color: tokens.textPrimary,
+                fontFamily: _fontFamily,
+                fontFamilyFallback: _fontFallback,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              waitDuration: const Duration(milliseconds: 550),
+            )
+          : null,
       appBarTheme: AppBarTheme(
         backgroundColor: tokens.bgCanvas,
         foregroundColor: tokens.textPrimary,
