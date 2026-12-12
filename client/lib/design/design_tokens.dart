@@ -215,20 +215,25 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     sheetRadius: 24,
   );
 
-  /// WinUI 3 subtle control elevation border (slightly stronger bottom stroke) or uniform M3 outline.
+  /// Uniform border compatible with BorderRadius across all Flutter render backends.
+  /// Pair with [cardShadows] on desktop for the WinUI 3 subtle darker bottom bevel.
   Border cardBorder({bool selected = false}) {
     if (selected) {
-      return Border.all(color: accent.withValues(alpha: isDesktopWinUI ? 0.35 : 0.45), width: 1);
-    }
-    if (isDesktopWinUI) {
-      return Border(
-        top: BorderSide(color: borderSubtle, width: 1),
-        left: BorderSide(color: borderSubtle, width: 1),
-        right: BorderSide(color: borderSubtle, width: 1),
-        bottom: BorderSide(color: borderStrongBottom, width: 1),
-      );
+      return Border.all(color: accent.withValues(alpha: isDesktopWinUI ? 0.18 : 0.45), width: 1);
     }
     return Border.all(color: borderSubtle, width: 1);
+  }
+
+  /// Subtle 1px bottom elevation bevel that strictly follows rounded corners on WinUI 3 cards.
+  List<BoxShadow>? cardShadows({bool selected = false}) {
+    if (!isDesktopWinUI || selected) return null;
+    return [
+      BoxShadow(
+        color: borderStrongBottom.withValues(alpha: 0.55),
+        offset: const Offset(0, 1),
+        blurRadius: 0,
+      ),
+    ];
   }
 
   // Concise semantic getters shared by Desktop WinUI & Mobile M3 widgets

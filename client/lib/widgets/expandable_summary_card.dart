@@ -73,8 +73,9 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
       width: double.infinity,
       decoration: BoxDecoration(
         color: t.cardBg,
-        borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 20),
+        borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 20),
         border: widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle, width: 1),
+        boxShadow: widget.isDesktop ? t.cardShadows() : null,
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(

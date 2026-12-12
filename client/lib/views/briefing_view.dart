@@ -198,9 +198,9 @@ class _BriefingViewState extends State<BriefingView> {
                             children: [
                               Material(
                                 color: selected ? t.selectedBg : t.cardBg,
-                                borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 18),
+                                borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
                                 child: InkWell(
-                                  borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 18),
+                                  borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
                                   hoverColor: t.hoverBg,
                                   onTap: () {
                                     store.selectDigest(d);
@@ -213,10 +213,11 @@ class _BriefingViewState extends State<BriefingView> {
                                   child: Container(
                                     padding: EdgeInsets.all(widget.isDesktop ? 13 : 16),
                                     decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 18),
+                                      borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
                                       border: selected
-                                          ? Border(bottom: BorderSide(color: t.borderSubtle))
+                                          ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
                                           : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
+                                      boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
                                     ),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,

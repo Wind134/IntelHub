@@ -80,12 +80,7 @@ class _WinButtonState extends State<WinButton> {
         } else {
           bg = _hovered ? t.hoverBg : t.cardBg;
           fg = disabled ? t.textTertiary : t.textPrimary;
-          border = Border(
-            top: BorderSide(color: t.borderControl, width: 1),
-            left: BorderSide(color: t.borderControl, width: 1),
-            right: BorderSide(color: t.borderControl, width: 1),
-            bottom: BorderSide(color: t.borderControlBottom, width: 1),
-          );
+          border = Border.all(color: t.borderControl, width: 1);
         }
     }
 
@@ -116,6 +111,15 @@ class _WinButtonState extends State<WinButton> {
               color: bg,
               borderRadius: BorderRadius.circular(5),
               border: border,
+              boxShadow: widget.variant == WinButtonVariant.standard && !widget.active
+                  ? [
+                      BoxShadow(
+                        color: t.borderControlBottom.withValues(alpha: 0.45),
+                        offset: const Offset(0, 1),
+                        blurRadius: 0,
+                      ),
+                    ]
+                  : null,
             ),
             child: Row(
               mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
@@ -288,15 +292,16 @@ class _WinTextBoxState extends State<WinTextBox> {
       decoration: BoxDecoration(
         color: inputBg,
         borderRadius: BorderRadius.circular(5),
-        border: Border(
-          top: BorderSide(color: t.borderControl, width: 1),
-          left: BorderSide(color: t.borderControl, width: 1),
-          right: BorderSide(color: t.borderControl, width: 1),
-          bottom: BorderSide(
-            color: _focused ? Colors.transparent : t.borderControlBottom,
-            width: 1,
-          ),
-        ),
+        border: Border.all(color: t.borderControl, width: 1),
+        boxShadow: _focused
+            ? null
+            : [
+                BoxShadow(
+                  color: t.borderControlBottom.withValues(alpha: 0.55),
+                  offset: const Offset(0, 1),
+                  blurRadius: 0,
+                ),
+              ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -503,12 +508,14 @@ class _WinComboBoxState<T> extends State<WinComboBox<T>> {
           decoration: BoxDecoration(
             color: _hovered ? t.hoverBg : t.cardBg,
             borderRadius: BorderRadius.circular(5),
-            border: Border(
-              top: BorderSide(color: t.borderControl, width: 1),
-              left: BorderSide(color: t.borderControl, width: 1),
-              right: BorderSide(color: t.borderControl, width: 1),
-              bottom: BorderSide(color: t.borderControlBottom, width: 1),
-            ),
+            border: Border.all(color: t.borderControl, width: 1),
+            boxShadow: [
+              BoxShadow(
+                color: t.borderControlBottom.withValues(alpha: 0.45),
+                offset: const Offset(0, 1),
+                blurRadius: 0,
+              ),
+            ],
           ),
           child: Row(
             mainAxisSize: widget.width == null ? MainAxisSize.min : MainAxisSize.max,
@@ -611,8 +618,9 @@ class WinSettingsRowCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
       decoration: BoxDecoration(
         color: t.cardBg,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(8),
         border: t.cardBorder(),
+        boxShadow: t.cardShadows(),
       ),
       child: Row(
         children: [

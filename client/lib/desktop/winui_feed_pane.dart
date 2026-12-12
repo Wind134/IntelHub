@@ -395,15 +395,11 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
               padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
               decoration: BoxDecoration(
                 color: bg,
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(8),
                 border: widget.selected
-                    ? Border(
-                        top: const BorderSide(color: Colors.transparent, width: 1),
-                        left: const BorderSide(color: Colors.transparent, width: 1),
-                        right: const BorderSide(color: Colors.transparent, width: 1),
-                        bottom: BorderSide(color: t.borderSubtle, width: 1),
-                      )
+                    ? Border.all(color: t.accent.withValues(alpha: 0.14), width: 1)
                     : t.cardBorder(),
+                boxShadow: t.cardShadows(selected: widget.selected),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
