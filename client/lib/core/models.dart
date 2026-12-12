@@ -156,6 +156,103 @@ class IntelEvent {
         return '大厂动态';
     }
   }
+
+  /// Short category label used on high-density cards and tabs.
+  String get shortCategoryLabel {
+    switch (category) {
+      case 'finance':
+        return '金融';
+      case 'ai':
+        return 'AI';
+      case 'world':
+        return '全球';
+      default:
+        return '大厂';
+    }
+  }
+
+  /// Zero-backend-change structured impact view for the 3-row InfoBar card.
+  StructuredImpact get structuredImpact => StructuredImpact.fromEvent(this);
+}
+
+class StructuredImpact {
+  final String fact;
+  final String sectors;
+  final String logic;
+
+  const StructuredImpact({
+    required this.fact,
+    required this.sectors,
+    required this.logic,
+  });
+
+  bool get isEmpty => fact.isEmpty && sectors.isEmpty && logic.isEmpty;
+
+  factory StructuredImpact.fromEvent(IntelEvent ev) {
+    final impact = ev.impactAnalysis.trim();
+    final summary = ev.summary.trim();
+    final entityText = ev.entities.take(5).join(' · ');
+
+    if (impact.isEmpty && summary.isEmpty) {
+      return const StructuredImpact(fact: '', sectors: '', logic: '');
+    }
+
+    String fact = '';
+    String sectors = '';
+    String logic = '';
+
+    final lines = impact
+        .split(RegExp(r'\r?\n'))
+        .map((e) => e.trim().replaceFirst(RegExp(r'^[•\-\*]\s*'), ''))
+        .where((e) => e.isNotEmpty)
+        .toList();
+
+    for (final line in lines) {
+      final lower = line.toLowerCase();
+      if (fact.isEmpty && (line.startsWith('核心事实') || line.startsWith('事实') || line.startsWith('标的'))) {
+        fact = _stripPrefix(line);
+      } else if (sectors.isEmpty && (line.startsWith('受影响板块') || line.startsWith('影响板块') || line.startsWith('板块') || lower.startsWith('sectors'))) {
+        sectors = _stripPrefix(line);
+      } else if (logic.isEmpty && (line.startsWith('推演逻辑') || line.startsWith('逻辑推演') || line.startsWith('核心影响') || line.startsWith('说明'))) {
+        logic = _stripPrefix(line);
+      }
+    }
+
+    if (fact.isEmpty) {
+      if (summary.isNotEmpty) {
+        final firstSentence = _firstSentence(summary);
+        fact = firstSentence.isNotEmpty ? firstSentence : ev.zhTitle;
+      } else {
+        fact = ev.zhTitle;
+      }
+    }
+    if (sectors.isEmpty) {
+      sectors = entityText.isNotEmpty ? entityText : ev.categoryLabel;
+    }
+    if (logic.isEmpty) {
+      logic = impact.isNotEmpty ? impact : summary;
+    }
+
+    return StructuredImpact(fact: fact, sectors: sectors, logic: logic);
+  }
+
+  static String _stripPrefix(String line) {
+    final idx = line.indexOf('：');
+    if (idx > 0 && idx < 12) return line.substring(idx + 1).trim();
+    final idxEn = line.indexOf(':');
+    if (idxEn > 0 && idxEn < 12) return line.substring(idxEn + 1).trim();
+    return line;
+  }
+
+  static String _firstSentence(String text) {
+    final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (clean.length <= 88) return clean;
+    final match = RegExp(r'[。！？!?；;]').firstMatch(clean);
+    if (match != null && match.end >= 18 && match.end <= 110) {
+      return clean.substring(0, match.end).trim();
+    }
+    return '${clean.substring(0, 86).trim()}…';
+  }
 }
 
 class EventThreadMsg {

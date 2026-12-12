@@ -1,0 +1,358 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+/// Semantic design tokens shared across Windows (WinUI 3 / Fluent 2) and Android (Material 3 Expressive).
+/// Components consume only semantic tokens here so desktop and mobile stay visually native without duplicating logic.
+@immutable
+class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
+  final bool isDesktopWinUI;
+  final Color bgCanvas;
+  final Color surfaceLayer;
+  final Color surfaceCard;
+  final Color surfaceCardHover;
+  final Color surfaceCardSelected;
+  final Color surfaceLow;
+  final Color surfaceInfoBar;
+  final Color accent;
+  final Color onAccent;
+  final Color accentContainer;
+  final Color onAccentContainer;
+  final Color amber;
+  final Color onAmber;
+  final Color amberSoft;
+  final Color neutralBadgeBg;
+  final Color neutralBadgeFg;
+  final Color green;
+  final Color greenSoft;
+  final Color danger;
+  final Color textPrimary;
+  final Color textSecondary;
+  final Color textFaint;
+  final Color textReadTitle;
+  final Color borderSubtle;
+  final Color borderStrongBottom;
+  final double panelRadius;
+  final double cardRadius;
+  final double sheetRadius;
+
+  const IntelDesignTokens({
+    required this.isDesktopWinUI,
+    required this.bgCanvas,
+    required this.surfaceLayer,
+    required this.surfaceCard,
+    required this.surfaceCardHover,
+    required this.surfaceCardSelected,
+    required this.surfaceLow,
+    required this.surfaceInfoBar,
+    required this.accent,
+    required this.onAccent,
+    required this.accentContainer,
+    required this.onAccentContainer,
+    required this.amber,
+    required this.onAmber,
+    required this.amberSoft,
+    required this.neutralBadgeBg,
+    required this.neutralBadgeFg,
+    required this.green,
+    required this.greenSoft,
+    required this.danger,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.textFaint,
+    required this.textReadTitle,
+    required this.borderSubtle,
+    required this.borderStrongBottom,
+    required this.panelRadius,
+    required this.cardRadius,
+    required this.sheetRadius,
+  });
+
+  static bool get useWinUIPlatform => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+
+  static IntelDesignTokens of(BuildContext context) {
+    final ext = Theme.of(context).extension<IntelDesignTokens>();
+    if (ext != null) return ext;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return forPlatform(isDark: dark);
+  }
+
+  static IntelDesignTokens forPlatform({required bool isDark, bool? desktopOverride}) {
+    final desktop = desktopOverride ?? useWinUIPlatform;
+    if (desktop) {
+      return isDark ? winuiDark : winuiLight;
+    }
+    return isDark ? m3Dark : m3Light;
+  }
+
+  // ==================== WinUI 3 / Fluent 2 Tokens ====================
+  static const IntelDesignTokens winuiLight = IntelDesignTokens(
+    isDesktopWinUI: true,
+    bgCanvas: Color(0xFFF3F3F3),
+    surfaceLayer: Color(0xFFFFFFFF),
+    surfaceCard: Color(0xFFFFFFFF),
+    surfaceCardHover: Color(0xFFF9F9F9),
+    surfaceCardSelected: Color(0x110067C0),
+    surfaceLow: Color(0xFFF6F6F6),
+    surfaceInfoBar: Color(0xFFF0F6FC),
+    accent: Color(0xFF0067C0),
+    onAccent: Color(0xFFFFFFFF),
+    accentContainer: Color(0xFFE5F1FB),
+    onAccentContainer: Color(0xFF004E96),
+    amber: Color(0xFF9D5D00),
+    onAmber: Color(0xFFFFFFFF),
+    amberSoft: Color(0xFFFFF4CE),
+    neutralBadgeBg: Color(0xFFEDEDED),
+    neutralBadgeFg: Color(0xFF5C5C5C),
+    green: Color(0xFF0F7B0F),
+    greenSoft: Color(0xFFDFF6DD),
+    danger: Color(0xFFC42B1C),
+    textPrimary: Color(0xE4000000),
+    textSecondary: Color(0x9E000000),
+    textFaint: Color(0x73000000),
+    textReadTitle: Color(0x9E000000),
+    borderSubtle: Color(0x14000000),
+    borderStrongBottom: Color(0x29000000),
+    panelRadius: 8,
+    cardRadius: 8,
+    sheetRadius: 12,
+  );
+
+  static const IntelDesignTokens winuiDark = IntelDesignTokens(
+    isDesktopWinUI: true,
+    bgCanvas: Color(0xFF202020),
+    surfaceLayer: Color(0xFF2B2B2B),
+    surfaceCard: Color(0xFF323232),
+    surfaceCardHover: Color(0xFF383838),
+    surfaceCardSelected: Color(0x1C4CC2FF),
+    surfaceLow: Color(0xFF262626),
+    surfaceInfoBar: Color(0x144CC2FF),
+    accent: Color(0xFF4CC2FF),
+    onAccent: Color(0xFF001C30),
+    accentContainer: Color(0x264CC2FF),
+    onAccentContainer: Color(0xFF8CD7FF),
+    amber: Color(0xFFFCE100),
+    onAmber: Color(0xFF1F1900),
+    amberSoft: Color(0x21FCE100),
+    neutralBadgeBg: Color(0xFF3A3A3A),
+    neutralBadgeFg: Color(0xFFAAB2BF),
+    green: Color(0xFF6CCB5F),
+    greenSoft: Color(0x266CCB5F),
+    danger: Color(0xFFFF6B6B),
+    textPrimary: Color(0xF2FFFFFF),
+    textSecondary: Color(0xB8FFFFFF),
+    textFaint: Color(0x80FFFFFF),
+    textReadTitle: Color(0xA3FFFFFF),
+    borderSubtle: Color(0x17FFFFFF),
+    borderStrongBottom: Color(0x2EFFFFFF),
+    panelRadius: 8,
+    cardRadius: 8,
+    sheetRadius: 12,
+  );
+
+  // ==================== Android Material 3 Expressive Tokens ====================
+  static const IntelDesignTokens m3Light = IntelDesignTokens(
+    isDesktopWinUI: false,
+    bgCanvas: Color(0xFFF5F7FA),
+    surfaceLayer: Color(0xFFFFFFFF),
+    surfaceCard: Color(0xFFFFFFFF),
+    surfaceCardHover: Color(0xFFF2F5FA),
+    surfaceCardSelected: Color(0x141A65D6),
+    surfaceLow: Color(0xFFF0F3F8),
+    surfaceInfoBar: Color(0xFFDBE8FF),
+    accent: Color(0xFF1A65D6),
+    onAccent: Color(0xFFFFFFFF),
+    accentContainer: Color(0xFFDBE8FF),
+    onAccentContainer: Color(0xFF0E3D8A),
+    amber: Color(0xFFD95F02),
+    onAmber: Color(0xFFFFFFFF),
+    amberSoft: Color(0xFFFFEDE0),
+    neutralBadgeBg: Color(0xFFEDF0F5),
+    neutralBadgeFg: Color(0xFF5D697C),
+    green: Color(0xFF0E8A4E),
+    greenSoft: Color(0xFFE1F6EB),
+    danger: Color(0xFFD92D20),
+    textPrimary: Color(0xFF121826),
+    textSecondary: Color(0xFF526077),
+    textFaint: Color(0xFF8390A5),
+    textReadTitle: Color(0xFF7B8698),
+    borderSubtle: Color(0xFFE3E8F0),
+    borderStrongBottom: Color(0xFFD5DCE8),
+    panelRadius: 18,
+    cardRadius: 18,
+    sheetRadius: 24,
+  );
+
+  static const IntelDesignTokens m3Dark = IntelDesignTokens(
+    isDesktopWinUI: false,
+    bgCanvas: Color(0xFF0F131A),
+    surfaceLayer: Color(0xFF1A202B),
+    surfaceCard: Color(0xFF1A202B),
+    surfaceCardHover: Color(0xFF212937),
+    surfaceCardSelected: Color(0x266AA7FF),
+    surfaceLow: Color(0xFF151A24),
+    surfaceInfoBar: Color(0xFF1B365D),
+    accent: Color(0xFF6AA7FF),
+    onAccent: Color(0xFF071B36),
+    accentContainer: Color(0xFF1B365D),
+    onAccentContainer: Color(0xFFCFE2FF),
+    amber: Color(0xFFFB923C),
+    onAmber: Color(0xFF2B1200),
+    amberSoft: Color(0x2EFB923C),
+    neutralBadgeBg: Color(0xFF262F3F),
+    neutralBadgeFg: Color(0xFF9AA7BC),
+    green: Color(0xFF34D399),
+    greenSoft: Color(0x2434D399),
+    danger: Color(0xFFF87171),
+    textPrimary: Color(0xFFF1F5F9),
+    textSecondary: Color(0xFF9AA7BC),
+    textFaint: Color(0xFF6D7A90),
+    textReadTitle: Color(0xFF738096),
+    borderSubtle: Color(0xFF242D3D),
+    borderStrongBottom: Color(0xFF2F3B50),
+    panelRadius: 18,
+    cardRadius: 18,
+    sheetRadius: 24,
+  );
+
+  /// WinUI 3 subtle control elevation border (slightly stronger bottom stroke) or uniform M3 outline.
+  Border cardBorder({bool selected = false}) {
+    if (selected) {
+      return Border.all(color: accent.withValues(alpha: isDesktopWinUI ? 0.35 : 0.45), width: 1);
+    }
+    if (isDesktopWinUI) {
+      return Border(
+        top: BorderSide(color: borderSubtle, width: 1),
+        left: BorderSide(color: borderSubtle, width: 1),
+        right: BorderSide(color: borderSubtle, width: 1),
+        bottom: BorderSide(color: borderStrongBottom, width: 1),
+      );
+    }
+    return Border.all(color: borderSubtle, width: 1);
+  }
+
+  // Concise semantic getters shared by Desktop WinUI & Mobile M3 widgets
+  bool get isDesktop => isDesktopWinUI;
+  Color get micaBg => bgCanvas;
+  Color get layerBg => surfaceLayer;
+  Color get cardBg => surfaceCard;
+  Color get hoverBg => surfaceCardHover;
+  Color get selectedBg => surfaceCardSelected;
+  Color get chipBg => surfaceLow;
+  Color get accentSoft => accentContainer;
+  Color get accentOnContainer => onAccentContainer;
+  Color get borderStrong => borderStrongBottom;
+  Color get textTertiary => textFaint;
+  Color get readTitle => textReadTitle;
+  Color get scoreHighBg => amber;
+  Color get scoreHighFg => onAmber;
+  Color get scoreMidBg => accentContainer;
+  Color get scoreMidFg => onAccentContainer;
+  Color get scoreLowBg => neutralBadgeBg;
+  Color get scoreLowFg => neutralBadgeFg;
+
+  @override
+  IntelDesignTokens copyWith({
+    bool? isDesktopWinUI,
+    Color? bgCanvas,
+    Color? surfaceLayer,
+    Color? surfaceCard,
+    Color? surfaceCardHover,
+    Color? surfaceCardSelected,
+    Color? surfaceLow,
+    Color? surfaceInfoBar,
+    Color? accent,
+    Color? onAccent,
+    Color? accentContainer,
+    Color? onAccentContainer,
+    Color? amber,
+    Color? onAmber,
+    Color? amberSoft,
+    Color? neutralBadgeBg,
+    Color? neutralBadgeFg,
+    Color? green,
+    Color? greenSoft,
+    Color? danger,
+    Color? textPrimary,
+    Color? textSecondary,
+    Color? textFaint,
+    Color? textReadTitle,
+    Color? borderSubtle,
+    Color? borderStrongBottom,
+    double? panelRadius,
+    double? cardRadius,
+    double? sheetRadius,
+  }) {
+    return IntelDesignTokens(
+      isDesktopWinUI: isDesktopWinUI ?? this.isDesktopWinUI,
+      bgCanvas: bgCanvas ?? this.bgCanvas,
+      surfaceLayer: surfaceLayer ?? this.surfaceLayer,
+      surfaceCard: surfaceCard ?? this.surfaceCard,
+      surfaceCardHover: surfaceCardHover ?? this.surfaceCardHover,
+      surfaceCardSelected: surfaceCardSelected ?? this.surfaceCardSelected,
+      surfaceLow: surfaceLow ?? this.surfaceLow,
+      surfaceInfoBar: surfaceInfoBar ?? this.surfaceInfoBar,
+      accent: accent ?? this.accent,
+      onAccent: onAccent ?? this.onAccent,
+      accentContainer: accentContainer ?? this.accentContainer,
+      onAccentContainer: onAccentContainer ?? this.onAccentContainer,
+      amber: amber ?? this.amber,
+      onAmber: onAmber ?? this.onAmber,
+      amberSoft: amberSoft ?? this.amberSoft,
+      neutralBadgeBg: neutralBadgeBg ?? this.neutralBadgeBg,
+      neutralBadgeFg: neutralBadgeFg ?? this.neutralBadgeFg,
+      green: green ?? this.green,
+      greenSoft: greenSoft ?? this.greenSoft,
+      danger: danger ?? this.danger,
+      textPrimary: textPrimary ?? this.textPrimary,
+      textSecondary: textSecondary ?? this.textSecondary,
+      textFaint: textFaint ?? this.textFaint,
+      textReadTitle: textReadTitle ?? this.textReadTitle,
+      borderSubtle: borderSubtle ?? this.borderSubtle,
+      borderStrongBottom: borderStrongBottom ?? this.borderStrongBottom,
+      panelRadius: panelRadius ?? this.panelRadius,
+      cardRadius: cardRadius ?? this.cardRadius,
+      sheetRadius: sheetRadius ?? this.sheetRadius,
+    );
+  }
+
+  @override
+  IntelDesignTokens lerp(ThemeExtension<IntelDesignTokens>? other, double t) {
+    if (other is! IntelDesignTokens) return this;
+    return IntelDesignTokens(
+      isDesktopWinUI: t < 0.5 ? isDesktopWinUI : other.isDesktopWinUI,
+      bgCanvas: Color.lerp(bgCanvas, other.bgCanvas, t)!,
+      surfaceLayer: Color.lerp(surfaceLayer, other.surfaceLayer, t)!,
+      surfaceCard: Color.lerp(surfaceCard, other.surfaceCard, t)!,
+      surfaceCardHover: Color.lerp(surfaceCardHover, other.surfaceCardHover, t)!,
+      surfaceCardSelected: Color.lerp(surfaceCardSelected, other.surfaceCardSelected, t)!,
+      surfaceLow: Color.lerp(surfaceLow, other.surfaceLow, t)!,
+      surfaceInfoBar: Color.lerp(surfaceInfoBar, other.surfaceInfoBar, t)!,
+      accent: Color.lerp(accent, other.accent, t)!,
+      onAccent: Color.lerp(onAccent, other.onAccent, t)!,
+      accentContainer: Color.lerp(accentContainer, other.accentContainer, t)!,
+      onAccentContainer: Color.lerp(onAccentContainer, other.onAccentContainer, t)!,
+      amber: Color.lerp(amber, other.amber, t)!,
+      onAmber: Color.lerp(onAmber, other.onAmber, t)!,
+      amberSoft: Color.lerp(amberSoft, other.amberSoft, t)!,
+      neutralBadgeBg: Color.lerp(neutralBadgeBg, other.neutralBadgeBg, t)!,
+      neutralBadgeFg: Color.lerp(neutralBadgeFg, other.neutralBadgeFg, t)!,
+      green: Color.lerp(green, other.green, t)!,
+      greenSoft: Color.lerp(greenSoft, other.greenSoft, t)!,
+      danger: Color.lerp(danger, other.danger, t)!,
+      textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
+      textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
+      textFaint: Color.lerp(textFaint, other.textFaint, t)!,
+      textReadTitle: Color.lerp(textReadTitle, other.textReadTitle, t)!,
+      borderSubtle: Color.lerp(borderSubtle, other.borderSubtle, t)!,
+      borderStrongBottom: Color.lerp(borderStrongBottom, other.borderStrongBottom, t)!,
+      panelRadius: panelRadius + (other.panelRadius - panelRadius) * t,
+      cardRadius: cardRadius + (other.cardRadius - cardRadius) * t,
+      sheetRadius: sheetRadius + (other.sheetRadius - sheetRadius) * t,
+    );
+  }
+}
+
+extension IntelDesignTokensContext on BuildContext {
+  IntelDesignTokens get intelTokens => IntelDesignTokens.of(this);
+}

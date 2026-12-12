@@ -1,0 +1,338 @@
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+import '../core/fluid_motion.dart';
+import '../core/markdown_view.dart';
+import '../core/models.dart';
+import '../design/design_tokens.dart';
+import '../state/workspace_store.dart';
+
+/// Unified Daily Briefing / Digest View (WinUI master-detail on Desktop, M3 cards + reader on Mobile).
+class BriefingView extends StatefulWidget {
+  const BriefingView({
+    super.key,
+    required this.store,
+    required this.isDesktop,
+    required this.onShowToast,
+  });
+
+  final IntelWorkspaceStore store;
+  final bool isDesktop;
+  final void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast;
+
+  @override
+  State<BriefingView> createState() => _BriefingViewState();
+}
+
+class _BriefingViewState extends State<BriefingView> {
+  final ScrollController _listCtrl = ScrollController();
+  final ScrollController _readerCtrl = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.store.loadedDigestsOnce) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => widget.store.loadDigests());
+    }
+  }
+
+  @override
+  void dispose() {
+    _listCtrl.dispose();
+    _readerCtrl.dispose();
+    super.dispose();
+  }
+
+  List<String> _recentMonths() {
+    final now = DateTime.now();
+    return List.generate(6, (i) {
+      final d = DateTime(now.year, now.month - i, 1);
+      return DateFormat('yyyy-MM').format(d);
+    });
+  }
+
+  Future<void> _generateToday() async {
+    try {
+      final msg = await widget.store.generateTodayDigest();
+      if (msg.isNotEmpty) widget.onShowToast(msg);
+    } catch (e) {
+      widget.onShowToast('生成今日内参失败：$e');
+    }
+  }
+
+  void _openMobileReader(DailyDigest digest) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (ctx) {
+          final t = ctx.intelTokens;
+          return Scaffold(
+            backgroundColor: t.micaBg,
+            appBar: AppBar(
+              backgroundColor: t.micaBg,
+              surfaceTintColor: Colors.transparent,
+              title: Text(digest.digestDate, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+            ),
+            body: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              children: [
+                Text(
+                  digest.title,
+                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: t.textPrimary, height: 1.35),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '提炼 ${digest.eventCount} 条重点情报',
+                  style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: t.cardBg,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: t.borderSubtle),
+                  ),
+                  child: IntelMarkdownView(data: digest.contentMd),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final store = widget.store;
+    final months = _recentMonths();
+
+    final listPanel = Container(
+      decoration: widget.isDesktop
+          ? BoxDecoration(
+              color: t.layerBg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: t.borderSubtle),
+            )
+          : null,
+      clipBehavior: widget.isDesktop ? Clip.antiAlias : Clip.none,
+      child: Column(
+        children: [
+          Container(
+            padding: EdgeInsets.fromLTRB(widget.isDesktop ? 12 : 16, 10, widget.isDesktop ? 12 : 16, 10),
+            decoration: BoxDecoration(
+              color: widget.isDesktop ? t.cardBg : t.micaBg,
+              border: widget.isDesktop ? Border(bottom: BorderSide(color: t.borderSubtle)) : null,
+            ),
+            child: Row(
+              children: [
+                Text(
+                  '每日内参',
+                  style: TextStyle(
+                    fontSize: widget.isDesktop ? 15 : 21,
+                    fontWeight: FontWeight.w800,
+                    color: t.textPrimary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                DropdownButtonHideUnderline(
+                  child: DropdownButton<String>(
+                    value: months.contains(store.digestMonthFilter) ? store.digestMonthFilter : '',
+                    isDense: true,
+                    style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                    items: [
+                      const DropdownMenuItem(value: '', child: Text('全部月份')),
+                      for (final m in months) DropdownMenuItem(value: m, child: Text(m)),
+                    ],
+                    onChanged: (m) => store.loadDigests(month: m ?? ''),
+                  ),
+                ),
+                const Spacer(),
+                FilledButton.tonalIcon(
+                  onPressed: store.generatingDigest ? null : _generateToday,
+                  icon: store.generatingDigest
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+                        )
+                      : const Icon(Icons.auto_awesome_rounded, size: 15),
+                  label: Text(store.generatingDigest ? '生成中…' : '生成今日'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 999),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: store.loadingDigests && store.digests.isEmpty
+                ? Center(child: CircularProgressIndicator(color: t.accent))
+                : store.digests.isEmpty
+                    ? Center(
+                        child: Text('暂无每日内参，点击右上角可手动提炼今日内参', style: TextStyle(color: t.textSecondary)),
+                      )
+                    : ListView.separated(
+                        controller: _listCtrl,
+                        padding: EdgeInsets.all(widget.isDesktop ? 8 : 14),
+                        itemCount: store.digests.length,
+                        separatorBuilder: (_, __) => SizedBox(height: widget.isDesktop ? 6 : 10),
+                        itemBuilder: (_, i) {
+                          final d = store.digests[i];
+                          final selected = widget.isDesktop && store.selectedDigest?.id == d.id;
+                          return Material(
+                            color: selected ? t.selectedBg : t.cardBg,
+                            borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
+                              hoverColor: t.hoverBg,
+                              onTap: () {
+                                store.selectDigest(d);
+                                if (widget.isDesktop) {
+                                  if (_readerCtrl.hasClients) _readerCtrl.jumpTo(0);
+                                } else {
+                                  _openMobileReader(d);
+                                }
+                              },
+                              child: Container(
+                                padding: EdgeInsets.all(widget.isDesktop ? 12 : 16),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
+                                  border: selected
+                                      ? Border.all(color: t.accent.withValues(alpha: 0.45))
+                                      : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: t.accentSoft,
+                                            borderRadius: BorderRadius.circular(widget.isDesktop ? 4 : 999),
+                                          ),
+                                          child: Text(
+                                            d.digestDate,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: t.accent,
+                                            ),
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          '${d.eventCount} 条情报',
+                                          style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      d.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: widget.isDesktop ? 13.5 : 15.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: t.textPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+          ),
+        ],
+      ),
+    );
+
+    if (!widget.isDesktop) {
+      return SafeArea(
+        bottom: false,
+        child: RefreshIndicator(
+          color: t.accent,
+          onRefresh: () => store.loadDigests(),
+          child: listPanel,
+        ),
+      );
+    }
+
+    final active = store.selectedDigest;
+    return Row(
+      children: [
+        SizedBox(width: 340, child: listPanel),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: t.layerBg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: t.borderSubtle),
+            ),
+            child: active == null
+                ? Center(child: Text('从左侧选择一份内参阅读', style: TextStyle(color: t.textSecondary)))
+                : FluidScrollArea(
+                    controller: _readerCtrl,
+                    child: ListView(
+                      controller: _readerCtrl,
+                      padding: const EdgeInsets.all(26),
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: t.accentSoft,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                active.digestDate,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: t.accent),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Text(
+                              '提炼 ${active.eventCount} 条重点情报',
+                              style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        SelectableText(
+                          active.title,
+                          style: TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: t.textPrimary,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Container(
+                          padding: const EdgeInsets.all(20),
+                          decoration: BoxDecoration(
+                            color: t.cardBg,
+                            borderRadius: BorderRadius.circular(8),
+                            border: t.cardBorder(),
+                          ),
+                          child: IntelMarkdownView(data: active.contentMd),
+                        ),
+                      ],
+                    ),
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+}
