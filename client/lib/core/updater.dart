@@ -149,17 +149,52 @@ class AppUpdater {
     String githubToken = '',
     required void Function(double progress) onProgress,
   }) async {
-    final url = release.assetDownloadUrl;
-    if (url == null || url.isEmpty) {
-      throw const HttpException('当前版本未找到 Windows .exe 安装包');
-    }
     final userProfile = Platform.environment['USERPROFILE'] ?? Directory.systemTemp.path;
     final downloadsDir = Directory('$userProfile${Platform.pathSeparator}Downloads');
-    if (!downloadsDir.existsSync()) {
-      downloadsDir.createSync(recursive: true);
+    return downloadReleaseAsset(
+      release: release,
+      destDir: downloadsDir,
+      fallbackFileName: 'informationHub-Setup-${release.tagName}-win64.exe',
+      missingAssetMessage: '当前版本未找到 Windows .exe 安装包',
+      githubToken: githubToken,
+      onProgress: onProgress,
+    );
+  }
+
+  /// Downloads the Android APK into [destDir] (usually app cache/ota) for FileProvider install.
+  static Future<String> downloadAndroidApk({
+    required ReleaseInfo release,
+    required Directory destDir,
+    String githubToken = '',
+    required void Function(double progress) onProgress,
+  }) async {
+    return downloadReleaseAsset(
+      release: release,
+      destDir: destDir,
+      fallbackFileName: 'informationHub-${release.tagName}-android-arm64.apk',
+      missingAssetMessage: '当前版本未找到 Android .apk 安装包',
+      githubToken: githubToken,
+      onProgress: onProgress,
+    );
+  }
+
+  static Future<String> downloadReleaseAsset({
+    required ReleaseInfo release,
+    required Directory destDir,
+    required String fallbackFileName,
+    required String missingAssetMessage,
+    String githubToken = '',
+    required void Function(double progress) onProgress,
+  }) async {
+    final url = release.assetDownloadUrl;
+    if (url == null || url.isEmpty) {
+      throw HttpException(missingAssetMessage);
     }
-    final fileName = release.assetName ?? 'informationHub-Setup-${release.tagName}-win64.exe';
-    final destPath = '${downloadsDir.path}${Platform.pathSeparator}$fileName';
+    if (!destDir.existsSync()) {
+      destDir.createSync(recursive: true);
+    }
+    final fileName = release.assetName?.isNotEmpty == true ? release.assetName! : fallbackFileName;
+    final destPath = '${destDir.path}${Platform.pathSeparator}$fileName';
     final destFile = File(destPath);
     final partFile = File('$destPath.part');
 

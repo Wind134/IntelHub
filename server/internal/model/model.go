@@ -89,6 +89,27 @@ type EventThread struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// EventArticle stores on-demand extracted full-text Markdown & optional Chinese translation.
+type EventArticle struct {
+	EventID      int64    `json:"event_id"`
+	EventCode    string   `json:"event_code"`
+	CanonicalURL string   `json:"canonical_url"`
+	Status       string   `json:"status"` // ok | paywall | failed
+	Title        string   `json:"title,omitempty"`
+	Byline       string   `json:"byline,omitempty"`
+	SiteName     string   `json:"site_name,omitempty"`
+	LeadImage    string   `json:"lead_image,omitempty"`
+	Language     string   `json:"language"` // zh | en | other
+	ContentMD    string   `json:"content_md"`
+	TranslatedMD string   `json:"translated_md,omitempty"`
+	Images       []string `json:"images,omitempty"`
+	CharCount    int      `json:"char_count"`
+	ErrorMsg     string   `json:"error_msg,omitempty"`
+	FetchedAt    int64    `json:"fetched_at"`
+	TranslatedAt int64    `json:"translated_at,omitempty"`
+	Cached       bool     `json:"cached"`
+}
+
 // ClientDevice tracks a registered Windows or Android app instance.
 type ClientDevice struct {
 	DeviceID       string   `json:"device_id"`

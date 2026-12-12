@@ -34,6 +34,10 @@ class FlutterWindow : public Win32Window {
   // Native Win32 DPAPI secure credential storage channel.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       secure_channel_;
+
+  // Native Win32 system font enumeration channel.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      font_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

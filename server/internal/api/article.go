@@ -1,0 +1,328 @@
+package api
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"intel-hub/internal/model"
+	"intel-hub/internal/pipeline"
+)
+
+const (
+	articleImageProxyTTL  = 24 * time.Hour
+	articleImageMaxBytes  = 5 * 1024 * 1024
+	articleRetryCooldown  = 10 * time.Minute
+	articleCachePruneAge  = 14 * 24 * time.Hour
+	imageSignSettingKey   = "article_image_hmac_key"
+)
+
+var reMDImgLink = regexp.MustCompile(`(!\[[^\]]*\]\()([^)\s]+)(\))`)
+
+type articleFetchCall struct {
+	done chan struct{}
+	art  *model.EventArticle
+}
+
+func (s *Server) initArticleImageSignKey() []byte {
+	if s.store != nil {
+		if saved, err := s.store.GetSetting(context.Background(), imageSignSettingKey); err == nil && len(saved) >= 32 {
+			if raw, derr := hex.DecodeString(strings.TrimSpace(saved)); derr == nil && len(raw) >= 16 {
+				return raw
+			}
+		}
+		if !s.store.IsReadOnly() {
+			key := make([]byte, 32)
+			if _, err := rand.Read(key); err == nil {
+				_ = s.store.SetSetting(context.Background(), imageSignSettingKey, hex.EncodeToString(key))
+				return key
+			}
+		}
+	}
+	seed := "intel-hub-img-proxy-fallback"
+	if s.cfg != nil && strings.TrimSpace(s.cfg.Server.APIToken) != "" {
+		seed = s.cfg.Server.APIToken + "|img-proxy"
+	}
+	sum := sha256.Sum256([]byte(seed))
+	return sum[:]
+}
+
+func (s *Server) signArticleImage(imgURL, referer string, exp int64) string {
+	mac := hmac.New(sha256.New, s.imageSignKey)
+	mac.Write([]byte(imgURL))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(referer))
+	mac.Write([]byte("|"))
+	mac.Write([]byte(strconv.FormatInt(exp, 10)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) buildSignedImageProxyPath(imgURL, articleURL string) string {
+	imgURL = strings.TrimSpace(imgURL)
+	if imgURL == "" || strings.HasPrefix(imgURL, "/api/v1/article-image") {
+		return imgURL
+	}
+	ref := extractRefererOrigin(articleURL)
+	exp := time.Now().Add(articleImageProxyTTL).Unix()
+	sig := s.signArticleImage(imgURL, ref, exp)
+	q := url.Values{}
+	q.Set("url", imgURL)
+	if ref != "" {
+		q.Set("ref", ref)
+	}
+	q.Set("exp", strconv.FormatInt(exp, 10))
+	q.Set("sig", sig)
+	return "/api/v1/article-image?" + q.Encode()
+}
+
+func extractRefererOrigin(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + "/"
+}
+
+func (s *Server) rewriteArticleForClient(src *model.EventArticle) *model.EventArticle {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	rewriteMD := func(md string) string {
+		if md == "" {
+			return ""
+		}
+		return reMDImgLink.ReplaceAllStringFunc(md, func(m string) string {
+			sub := reMDImgLink.FindStringSubmatch(m)
+			if len(sub) != 4 {
+				return m
+			}
+			imgURL := strings.TrimSpace(sub[2])
+			if !strings.HasPrefix(strings.ToLower(imgURL), "http://") && !strings.HasPrefix(strings.ToLower(imgURL), "https://") {
+				return m
+			}
+			return sub[1] + s.buildSignedImageProxyPath(imgURL, src.CanonicalURL) + sub[3]
+		})
+	}
+	cp.ContentMD = rewriteMD(src.ContentMD)
+	cp.TranslatedMD = rewriteMD(src.TranslatedMD)
+	if src.LeadImage != "" {
+		cp.LeadImage = s.buildSignedImageProxyPath(src.LeadImage, src.CanonicalURL)
+	}
+	if len(src.Images) > 0 {
+		cp.Images = make([]string, len(src.Images))
+		for i, u := range src.Images {
+			cp.Images[i] = s.buildSignedImageProxyPath(u, src.CanonicalURL)
+		}
+	}
+	return &cp
+}
+
+func (s *Server) loadOrFetchEventArticle(ctx context.Context, ev *model.IntelEvent, forceRefresh bool) *model.EventArticle {
+	if !forceRefresh {
+		if cached, err := s.store.GetEventArticle(ctx, ev.ID); err == nil && cached != nil {
+			if cached.Status == "ok" && cached.ContentMD != "" {
+				return cached
+			}
+			if time.Since(time.Unix(cached.FetchedAt, 0)) < articleRetryCooldown {
+				return cached
+			}
+		}
+	}
+
+	// Singleflight deduplication per event ID
+	s.articleFetchMu.Lock()
+	if inFlight, ok := s.articleFetchWait[ev.ID]; ok {
+		s.articleFetchMu.Unlock()
+		select {
+		case <-inFlight.done:
+			return inFlight.art
+		case <-ctx.Done():
+			return &model.EventArticle{
+				EventID:      ev.ID,
+				EventCode:    ev.EventCode,
+				CanonicalURL: ev.CanonicalURL,
+				Status:       "failed",
+				Language:     "zh",
+				ErrorMsg:     "请求已取消",
+				FetchedAt:    time.Now().Unix(),
+			}
+		}
+	}
+	call := &articleFetchCall{done: make(chan struct{})}
+	s.articleFetchWait[ev.ID] = call
+	s.articleFetchMu.Unlock()
+
+	defer func() {
+		s.articleFetchMu.Lock()
+		delete(s.articleFetchWait, ev.ID)
+		s.articleFetchMu.Unlock()
+		close(call.done)
+	}()
+
+	art := pipeline.FetchFullArticle(ctx, ev.CanonicalURL, false)
+	art.EventID = ev.ID
+	art.EventCode = ev.EventCode
+	if art.Title == "" {
+		art.Title = ev.ZhTitle
+	}
+	if art.SiteName == "" {
+		art.SiteName = ev.SourceName
+	}
+	art.Cached = false
+
+	// Preserve existing translation if we refreshed and content didn't change meaningfully
+	if prev, err := s.store.GetEventArticle(ctx, ev.ID); err == nil && prev != nil && prev.TranslatedMD != "" && art.Status == "ok" && prev.ContentMD == art.ContentMD {
+		art.TranslatedMD = prev.TranslatedMD
+		art.TranslatedAt = prev.TranslatedAt
+	}
+
+	_ = s.store.UpsertEventArticle(context.Background(), art)
+	call.art = art
+	return art
+}
+
+func (s *Server) handleGetEventArticle(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	ev, err := s.store.GetEventByCode(r.Context(), code)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "event not found"})
+		return
+	}
+	forceRefresh := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true"
+	art := s.loadOrFetchEventArticle(r.Context(), ev, forceRefresh)
+	writeJSON(w, http.StatusOK, s.rewriteArticleForClient(art))
+}
+
+func (s *Server) handleTranslateEventArticle(w http.ResponseWriter, r *http.Request) {
+	code := r.PathValue("code")
+	ev, err := s.store.GetEventByCode(r.Context(), code)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "event not found"})
+		return
+	}
+	var req struct {
+		Force bool `json:"force"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	art := s.loadOrFetchEventArticle(r.Context(), ev, false)
+	if art.Status != "ok" || strings.TrimSpace(art.ContentMD) == "" {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": art.ErrorMsg,
+		})
+		return
+	}
+	if !req.Force && strings.TrimSpace(art.TranslatedMD) != "" {
+		art.Cached = true
+		writeJSON(w, http.StatusOK, s.rewriteArticleForClient(art))
+		return
+	}
+
+	tctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	translated, _, err := s.scorer.TranslateArticleToZh(tctx, art.Title, art.ContentMD)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			"error": fmt.Sprintf("全文翻译失败：%v", err),
+		})
+		return
+	}
+
+	art.TranslatedMD = translated
+	art.TranslatedAt = time.Now().Unix()
+	art.Cached = false
+	_ = s.store.SaveArticleTranslation(context.Background(), ev.ID, translated)
+
+	writeJSON(w, http.StatusOK, s.rewriteArticleForClient(art))
+}
+
+// handleArticleImageProxy proxies HMAC-signed article images with SSRF checks, Referer injection,
+// MIME whitelist (rejecting SVG/HTML), and 5MB cap so clients never hit 403 hotlink blocks.
+func (s *Server) handleArticleImageProxy(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	rawImgURL := strings.TrimSpace(q.Get("url"))
+	ref := strings.TrimSpace(q.Get("ref"))
+	expStr := strings.TrimSpace(q.Get("exp"))
+	sig := strings.TrimSpace(q.Get("sig"))
+
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if rawImgURL == "" || err != nil || sig == "" || time.Now().Unix() > exp {
+		http.Error(w, "invalid or expired image signature", http.StatusForbidden)
+		return
+	}
+	expected := s.signArticleImage(rawImgURL, ref, exp)
+	if !hmac.Equal([]byte(sig), []byte(expected)) {
+		http.Error(w, "invalid image signature", http.StatusForbidden)
+		return
+	}
+
+	u, err := url.Parse(rawImgURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		http.Error(w, "invalid image url", http.StatusBadRequest)
+		return
+	}
+
+	reqCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawImgURL, nil)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	if ref != "" {
+		req.Header.Set("Referer", ref)
+	}
+
+	resp, err := s.imageProxyClient.Do(req)
+	if err != nil {
+		http.Error(w, "upstream image fetch failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 300 {
+		http.Error(w, "upstream image unavailable", http.StatusBadGateway)
+		return
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, articleImageMaxBytes+1))
+	if err != nil || len(data) == 0 {
+		http.Error(w, "empty image", http.StatusBadGateway)
+		return
+	}
+	if len(data) > articleImageMaxBytes {
+		http.Error(w, "image too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if ct == "" || ct == "application/octet-stream" {
+		ct = strings.ToLower(http.DetectContentType(data))
+	}
+	if !strings.HasPrefix(ct, "image/") || strings.Contains(ct, "svg") {
+		http.Error(w, "unsupported image type", http.StatusUnsupportedMediaType)
+		return
+	}
+
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}

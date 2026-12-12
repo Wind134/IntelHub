@@ -238,6 +238,44 @@ class IntelApiClient {
     );
   }
 
+  /// Resolves a server-relative media path (e.g. `/api/v1/article-image?...`) against [baseUrl].
+  String resolveMediaUrl(String pathOrUrl) {
+    final trimmed = pathOrUrl.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return trimmed;
+    }
+    if (trimmed.startsWith('/')) {
+      return '$_cleanBase$trimmed';
+    }
+    return '$_cleanBase/$trimmed';
+  }
+
+  Future<EventArticle> fetchEventArticle(String code, {bool refresh = false}) async {
+    final query = refresh ? '?refresh=1' : '';
+    final resp = await _http
+        .get(Uri.parse('$_cleanBase/api/v1/events/$code/article$query'), headers: _headers)
+        .timeout(const Duration(seconds: 22));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return EventArticle.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<EventArticle> translateEventArticle(String code, {bool force = false}) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/events/$code/article/translate'),
+          headers: _headers,
+          body: jsonEncode({'force': force}),
+        )
+        .timeout(const Duration(seconds: 125));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return EventArticle.fromJson(_decodeJsonObject(resp));
+  }
+
   Future<List<IntelEvent>> fetchEntityTimeline(String entity, {int? fromTs, int? toTs}) async {
     final params = <String, String>{'limit': '80'};
     if (fromTs != null && fromTs > 0) params['from_ts'] = '$fromTs';

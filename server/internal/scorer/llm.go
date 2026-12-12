@@ -905,6 +905,37 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, dateStr string, p1Even
 	return content, mdl, nil
 }
 
+// TranslateArticleToZh translates a foreign-language Markdown article into fluent Simplified Chinese
+// while preserving Markdown structure and all image embeds verbatim.
+func (c *Client) TranslateArticleToZh(ctx context.Context, title, markdown string) (string, string, error) {
+	trimmed := strings.TrimSpace(markdown)
+	if trimmed == "" {
+		return "", "", fmt.Errorf("empty article markdown")
+	}
+	if r := []rune(trimmed); len(r) > 16000 {
+		trimmed = string(r[:16000]) + "\n\n*(原文较长，译文已截取主体部分)*"
+	}
+
+	sysPrompt := `你是资深财经与科技外刊翻译编辑。请将用户提供的 Markdown 原文准确、流畅地翻译为简体中文。
+严格遵守以下规则：
+1. 忠实传达原文事实、数字、引语与专业术语，不要擅自发挥、评论或删减段落；
+2. 完整保留原有的 Markdown 结构（标题 ##/###、加粗、引用、列表、代码块、超链接）；
+3. 原文中所有图片语法 ![...](...) 必须原封不动保留 URL 与所在段落位置，仅可将方括号内的英文 alt 译为简短中文；
+4. 专有名词、公司名与股票代码可保留常见中英表达（如 NVIDIA / OpenAI / SEC），直接输出译文 Markdown，不要附加开场白或总结语。`
+
+	userPrompt := trimmed
+	if strings.TrimSpace(title) != "" {
+		userPrompt = fmt.Sprintf("原文标题：%s\n\n%s", strings.TrimSpace(title), trimmed)
+	}
+	full, mdl, err := c.StreamAskWithScene(ctx, "translate_article", sysPrompt, userPrompt, nil, func(string) error {
+		return nil
+	})
+	if err != nil {
+		return "", mdl, err
+	}
+	return strings.TrimSpace(full), mdl, nil
+}
+
 func (c *Client) completeOnce(ctx context.Context, baseURL, apiKey, modelName, sessionID string, msgs []chatMsg, temp float64) (string, usageStats, bool, error) {
 	body, _ := json.Marshal(chatReq{
 		Model:       modelName,

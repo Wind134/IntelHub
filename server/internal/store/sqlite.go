@@ -372,6 +372,26 @@ CREATE TABLE IF NOT EXISTS event_embeddings (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_event_emb_created ON event_embeddings(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS event_articles (
+    event_id      INTEGER PRIMARY KEY REFERENCES intel_events(id) ON DELETE CASCADE,
+    event_code    TEXT NOT NULL DEFAULT '',
+    canonical_url TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL DEFAULT 'ok',
+    title         TEXT NOT NULL DEFAULT '',
+    byline        TEXT NOT NULL DEFAULT '',
+    site_name     TEXT NOT NULL DEFAULT '',
+    lead_image    TEXT NOT NULL DEFAULT '',
+    language      TEXT NOT NULL DEFAULT 'zh',
+    content_md    TEXT NOT NULL DEFAULT '',
+    translated_md TEXT NOT NULL DEFAULT '',
+    images_json   TEXT NOT NULL DEFAULT '[]',
+    char_count    INTEGER NOT NULL DEFAULT 0,
+    error_msg     TEXT NOT NULL DEFAULT '',
+    fetched_at    INTEGER NOT NULL,
+    translated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_event_articles_fetched ON event_articles(fetched_at DESC);
 `
 	if _, err := s.writeDB.Exec(schema); err != nil {
 		return err

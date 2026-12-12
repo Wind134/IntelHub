@@ -131,6 +131,29 @@ class NativeNotifier {
     }
   }
 
+  Future<String?> getAndroidOtaCacheDir() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      return await _nativeChannel.invokeMethod<String>('getOtaCacheDir');
+    } catch (e) {
+      debugPrint('[NativeNotifier] getOtaCacheDir error: $e');
+      return null;
+    }
+  }
+
+  /// Launches the Android system package installer via FileProvider.
+  /// Returns `'launched'`, `'need_permission'`, or `'error'`.
+  Future<String> installAndroidApk(String filePath) async {
+    if (!Platform.isAndroid) return 'error';
+    try {
+      final res = await _nativeChannel.invokeMethod<String>('installApk', {'path': filePath});
+      return res ?? 'error';
+    } catch (e) {
+      debugPrint('[NativeNotifier] installApk error: $e');
+      return 'error';
+    }
+  }
+
   /// Checks whether current local time falls inside quietHours ("HH:mm-HH:mm").
   static bool isInQuietHours(String range, {DateTime? now}) {
     final parts = range.trim().split('-');
