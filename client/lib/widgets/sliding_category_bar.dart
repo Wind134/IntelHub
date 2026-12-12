@@ -179,19 +179,26 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
     );
   }
 
+  LiveFilterTab? _hoveredTab;
+
   Widget _buildTabItem(LiveFilterTab tab, IntelDesignTokens t) {
     final active = tab == widget.activeTab;
+    final hovered = _hoveredTab == tab && !active;
     final Color textColor;
     if (active) {
       textColor = tab.isBreaking ? t.amber : (widget.isDesktop ? t.accent : t.accentOnContainer);
     } else {
-      textColor = t.textSecondary;
+      textColor = hovered ? t.textPrimary : t.textSecondary;
     }
 
     return Padding(
       padding: EdgeInsets.only(right: widget.isDesktop ? 2 : 4),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hoveredTab = tab),
+        onExit: (_) {
+          if (_hoveredTab == tab) setState(() => _hoveredTab = null);
+        },
         child: GestureDetector(
           key: _tabKeys[tab],
           behavior: HitTestBehavior.opaque,
@@ -199,9 +206,15 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
             if (!widget.isDesktop) IntelHaptics.selection();
             widget.onSelect(tab);
           },
-          child: Container(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOutCubic,
             height: widget.isDesktop ? 28 : 38,
             padding: EdgeInsets.symmetric(horizontal: widget.isDesktop ? 8 : 13),
+            decoration: BoxDecoration(
+              color: widget.isDesktop && hovered ? t.surfaceSubtleHover : Colors.transparent,
+              borderRadius: BorderRadius.circular(widget.isDesktop ? 5 : 999),
+            ),
             alignment: Alignment.center,
             child: Text(
               tab.label,

@@ -381,146 +381,161 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
     final t = context.intelTokens;
     final ev = widget.event;
     final bg = widget.selected ? t.selectedBg : (_hovered ? t.hoverBg : t.cardBg);
+    final borderColor = widget.selected
+        ? t.accent.withValues(alpha: 0.18)
+        : (_hovered ? t.borderControl : t.borderSubtle);
     final showBm = ev.isBookmarked || _hovered || widget.selected;
+    final bmIconColor = ev.isBookmarked
+        ? t.amberBar
+        : (showBm ? (_bmHovered ? t.textPrimary : t.textTertiary) : Colors.transparent);
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        onSecondaryTapDown: widget.onSecondaryTapDown,
-        child: Stack(
-          children: [
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(8),
-                border: widget.selected
-                    ? Border.all(color: t.accent.withValues(alpha: 0.14), width: 1)
-                    : t.cardBorder(),
-                boxShadow: t.cardShadows(selected: widget.selected),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Top meta row: ScoreBadge + plain Category text ... time + hover bookmark
-                  Row(
-                    children: [
-                      ScoreTierBadge(score: ev.score, compact: true),
-                      const SizedBox(width: 6),
-                      Text(
-                        ev.categoryLabel,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: t.wMedium,
-                          fontVariations: t.varMedium,
-                          color: t.textSecondary,
+    return RepaintBoundary(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          onSecondaryTapDown: widget.onSecondaryTapDown,
+          child: Stack(
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: Curves.easeOutCubic,
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: borderColor, width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Top meta row: ScoreBadge + plain Category text ... time + fixed-width bookmark slot (zero layout shift on hover)
+                    Row(
+                      children: [
+                        ScoreTierBadge(score: ev.score, compact: true),
+                        const SizedBox(width: 6),
+                        Text(
+                          ev.categoryLabel,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: t.wMedium,
+                            fontVariations: t.varMedium,
+                            color: t.textSecondary,
+                          ),
                         ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        formatRelativeTime(ev.publishedAt),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontVariations: t.varRegular,
-                          color: t.textTertiary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                        const Spacer(),
+                        Text(
+                          formatRelativeTime(ev.publishedAt),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontVariations: t.varRegular,
+                            color: t.textTertiary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
-                      ),
-                      if (showBm) ...[
                         const SizedBox(width: 4),
-                        MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          onEnter: (_) => setState(() => _bmHovered = true),
-                          onExit: (_) => setState(() => _bmHovered = false),
-                          child: GestureDetector(
-                            onTap: widget.onToggleBookmark,
-                            child: Container(
-                              width: 22,
-                              height: 22,
-                              decoration: BoxDecoration(
-                                color: _bmHovered ? t.surfaceSubtleHover : Colors.transparent,
-                                borderRadius: BorderRadius.circular(4),
-                              ),
-                              alignment: Alignment.center,
-                              child: Icon(
-                                ev.isBookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-                                size: 14,
-                                color: ev.isBookmarked ? t.amberBar : t.textTertiary,
+                        IgnorePointer(
+                          ignoring: !showBm,
+                          child: MouseRegion(
+                            cursor: showBm ? SystemMouseCursors.click : SystemMouseCursors.basic,
+                            onEnter: (_) => setState(() => _bmHovered = true),
+                            onExit: (_) => setState(() => _bmHovered = false),
+                            child: GestureDetector(
+                              onTap: widget.onToggleBookmark,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 120),
+                                curve: Curves.easeOutCubic,
+                                width: 22,
+                                height: 22,
+                                decoration: BoxDecoration(
+                                  color: showBm && _bmHovered ? t.surfaceSubtleHover : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                alignment: Alignment.center,
+                                child: TweenAnimationBuilder<Color?>(
+                                  tween: ColorTween(end: bmIconColor),
+                                  duration: const Duration(milliseconds: 140),
+                                  curve: Curves.easeOutCubic,
+                                  builder: (_, color, __) => Icon(
+                                    ev.isBookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                                    size: 14,
+                                    color: color,
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 5),
+                    ),
+                    const SizedBox(height: 5),
 
-                  // Title row with 6px blue unread dot aligned next to first line
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (!widget.isRead)
-                        Container(
-                          width: 6,
-                          height: 6,
-                          margin: const EdgeInsets.only(top: 6.5, right: 6),
-                          decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle),
-                        ),
-                      Expanded(
-                        child: Text(
-                          ev.zhTitle,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14,
-                            height: 1.44,
-                            fontWeight: (widget.selected || !widget.isRead) ? t.wSemiBold : t.wMedium,
-                            fontVariations: (widget.selected || !widget.isRead) ? t.varSemiBold : t.varMedium,
-                            color: (widget.selected || !widget.isRead) ? t.textPrimary : t.readTitle,
+                    // Title row with 6px blue unread dot aligned next to first line
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (!widget.isRead)
+                          Container(
+                            width: 6,
+                            height: 6,
+                            margin: const EdgeInsets.only(top: 6.5, right: 6),
+                            decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle),
+                          ),
+                        Expanded(
+                          child: Text(
+                            ev.zhTitle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              height: 1.44,
+                              fontWeight: (widget.selected || !widget.isRead) ? t.wSemiBold : t.wMedium,
+                              fontVariations: (widget.selected || !widget.isRead) ? t.varSemiBold : t.varMedium,
+                              color: (widget.selected || !widget.isRead) ? t.textPrimary : t.readTitle,
+                            ),
                           ),
                         ),
+                      ],
+                    ),
+
+                    // 2-line summary excerpt (matching `.card-summary`)
+                    if (ev.summary.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        ev.summary.replaceAll(RegExp(r'\s+'), ' ').trim(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.5,
+                          fontVariations: t.varRegular,
+                          color: t.textSecondary,
+                        ),
                       ),
                     ],
-                  ),
-
-                  // 2-line summary excerpt (matching `.card-summary`)
-                  if (ev.summary.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      ev.summary.replaceAll(RegExp(r'\s+'), ' ').trim(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.5,
-                        fontVariations: t.varRegular,
-                        color: t.textSecondary,
-                      ),
-                    ),
                   ],
-                ],
-              ),
-            ),
-
-            // WinUI 3 signature 3px inset left accent pill on selected card
-            if (widget.selected)
-              Positioned(
-                left: 0,
-                top: 10,
-                bottom: 10,
-                child: Container(
-                  width: 3,
-                  decoration: BoxDecoration(
-                    color: t.accent,
-                    borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
-                  ),
                 ),
               ),
-          ],
+
+              // WinUI 3 signature 3px inset left accent pill on selected card
+              if (widget.selected)
+                Positioned(
+                  left: 0,
+                  top: 10,
+                  bottom: 10,
+                  child: Container(
+                    width: 3,
+                    decoration: BoxDecoration(
+                      color: t.accent,
+                      borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

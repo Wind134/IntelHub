@@ -701,7 +701,9 @@ class _NavRailButtonState extends State<_NavRailButton> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
           width: double.infinity,
           height: 54,
           decoration: BoxDecoration(

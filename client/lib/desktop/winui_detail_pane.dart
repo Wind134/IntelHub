@@ -506,12 +506,14 @@ class _RelatedRowState extends State<_RelatedRow> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 130),
+          curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           decoration: BoxDecoration(
             color: _hovered ? t.hoverBg : t.cardBg,
             borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: t.borderSubtle),
+            border: Border.all(color: _hovered ? t.borderControl : t.borderSubtle),
           ),
           child: Row(
             children: [
