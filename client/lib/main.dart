@@ -97,6 +97,7 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
           enabled: _store.highFpsMotion && !_store.reducedMotion,
           child: MaterialApp(
             title: 'informationHub',
+            locale: const Locale('zh', 'CN'),
             debugShowCheckedModeBanner: false,
             theme: AppTheme.light(desktopOverride: _useDesktopShell),
             darkTheme: AppTheme.dark(desktopOverride: _useDesktopShell),

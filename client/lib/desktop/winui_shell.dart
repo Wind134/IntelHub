@@ -728,7 +728,7 @@ class _NavRailButtonState extends State<_NavRailButton> {
                     widget.label,
                     style: TextStyle(
                       fontSize: 11,
-                      fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w500,
+                      fontWeight: widget.selected ? t.wSemiBold : t.wMedium,
                       color: widget.selected ? t.accent : (_hovered ? t.textPrimary : t.textSecondary),
                     ),
                   ),

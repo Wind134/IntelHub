@@ -167,8 +167,7 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                   '实时突发流',
                   style: TextStyle(
                     fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.15,
+                    fontWeight: t.wSemiBold,
                     color: t.textPrimary,
                   ),
                 ),
@@ -416,13 +415,13 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                       const SizedBox(width: 6),
                       Text(
                         ev.categoryLabel,
-                        style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                        style: TextStyle(fontSize: 12, color: t.textSecondary),
                       ),
                       const Spacer(),
                       Text(
                         formatRelativeTime(ev.publishedAt),
                         style: TextStyle(
-                          fontSize: 11.5,
+                          fontSize: 12,
                           color: t.textTertiary,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
@@ -475,9 +474,9 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 13.5,
-                            height: 1.4,
-                            fontWeight: widget.isRead ? FontWeight.w500 : FontWeight.w600,
+                            fontSize: 14,
+                            height: 1.42,
+                            fontWeight: widget.isRead ? t.wMedium : t.wSemiBold,
                             color: widget.isRead ? t.readTitle : t.textPrimary,
                           ),
                         ),

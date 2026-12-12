@@ -8,9 +8,9 @@ import '../design/design_tokens.dart';
 /// - Windows/Desktop -> WinUI 3 (Fluent 2 Mica + Layering)
 /// - Android/Mobile  -> Material 3 Expressive (Tonal Elevation + Large Radius)
 class AppTheme {
-  static String? get _fontFamily => Platform.isWindows ? 'Segoe UI' : null;
+  static String? get _fontFamily => Platform.isWindows ? 'Microsoft YaHei UI' : null;
   static List<String>? get _fontFallback =>
-      Platform.isWindows ? const ['Microsoft YaHei UI', 'Microsoft YaHei', 'Segoe UI Emoji'] : null;
+      Platform.isWindows ? const ['Segoe UI', 'Microsoft YaHei', 'Segoe UI Emoji'] : null;
 
   static const PageTransitionsTheme _pageTransitions = PageTransitionsTheme(
     builders: {
@@ -26,16 +26,17 @@ class AppTheme {
       letterSpacing: 0,
       color: primary,
     );
-    // Microsoft YaHei UI lacks native w500; keep w400 on Windows so CJK glyphs stay crisp.
+    // Microsoft YaHei UI ships native w400 (Regular) & w700 (Bold); avoid faux w500/w600 blur on Windows.
     final labelWeight = Platform.isWindows ? FontWeight.w400 : FontWeight.w500;
+    final boldWeight = Platform.isWindows ? FontWeight.w700 : FontWeight.w600;
     return TextTheme(
-      headlineSmall: base.copyWith(fontSize: 20, fontWeight: FontWeight.w600, height: 1.35),
-      titleLarge: base.copyWith(fontSize: 18, fontWeight: FontWeight.w600, height: 1.35),
-      titleMedium: base.copyWith(fontSize: 15, fontWeight: FontWeight.w600, height: 1.4),
-      titleSmall: base.copyWith(fontSize: 13.5, fontWeight: FontWeight.w600, height: 1.4),
-      bodyLarge: base.copyWith(fontSize: 14.5, fontWeight: FontWeight.w400, height: 1.62),
-      bodyMedium: base.copyWith(fontSize: 13.5, fontWeight: FontWeight.w400, height: 1.55),
-      bodySmall: base.copyWith(fontSize: 12, fontWeight: FontWeight.w400, height: 1.45, color: secondary),
+      headlineSmall: base.copyWith(fontSize: 20, fontWeight: boldWeight, height: 1.38),
+      titleLarge: base.copyWith(fontSize: 18, fontWeight: boldWeight, height: 1.38),
+      titleMedium: base.copyWith(fontSize: 15, fontWeight: boldWeight, height: 1.42),
+      titleSmall: base.copyWith(fontSize: 14, fontWeight: boldWeight, height: 1.42),
+      bodyLarge: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, height: 1.65),
+      bodyMedium: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, height: 1.58),
+      bodySmall: base.copyWith(fontSize: 12, fontWeight: FontWeight.w400, height: 1.48, color: secondary),
       labelLarge: base.copyWith(fontSize: 13, fontWeight: labelWeight),
       labelMedium: base.copyWith(fontSize: 12, fontWeight: labelWeight, color: secondary),
       labelSmall: base.copyWith(fontSize: 11, fontWeight: labelWeight, color: secondary),

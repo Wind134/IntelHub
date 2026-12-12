@@ -94,8 +94,8 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
                 Text(
                   '正文摘要',
                   style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    fontWeight: t.wSemiBold,
                     color: t.textPrimary,
                   ),
                 ),
@@ -167,8 +167,8 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
                           SelectableText(
                             paragraphs[i],
                             style: TextStyle(
-                              fontSize: widget.isDesktop ? 13.5 : 15,
-                              height: widget.isDesktop ? 1.72 : 1.78,
+                              fontSize: widget.isDesktop ? 14 : 15,
+                              height: widget.isDesktop ? 1.75 : 1.78,
                               color: t.textPrimary,
                             ),
                           ),

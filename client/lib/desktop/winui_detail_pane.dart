@@ -183,9 +183,8 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                           ev.zhTitle,
                           style: TextStyle(
                             fontSize: 20,
-                            fontWeight: FontWeight.w600,
-                            height: 1.35,
-                            letterSpacing: -0.2,
+                            fontWeight: t.wSemiBold,
+                            height: 1.38,
                             color: t.textPrimary,
                           ),
                         ),
@@ -193,7 +192,7 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                           const SizedBox(height: 5),
                           SelectableText(
                             ev.rawTitle,
-                            style: TextStyle(fontSize: 13.5, height: 1.45, color: t.textSecondary),
+                            style: TextStyle(fontSize: 13, height: 1.48, color: t.textSecondary),
                           ),
                         ],
                         const SizedBox(height: 7),
@@ -294,7 +293,7 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
         const SizedBox(width: 8),
         Text(
           ev.categoryLabel,
-          style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+          style: TextStyle(fontSize: 12, color: t.textSecondary),
         ),
         const SizedBox(width: 6),
         MouseRegion(

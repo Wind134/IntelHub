@@ -122,29 +122,29 @@ class _ImpactRow extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        SizedBox(
-          width: isDesktop ? 72 : 78,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: t.textSecondary,
-              height: 1.55,
+          SizedBox(
+            width: isDesktop ? 72 : 78,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: t.wSemiBold,
+                color: t.textSecondary,
+                height: 1.58,
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: SelectableText(
-            value,
-            style: TextStyle(
-              fontSize: isDesktop ? 13 : 14,
-              color: t.textPrimary,
-              height: 1.52,
+          const SizedBox(width: 10),
+          Expanded(
+            child: SelectableText(
+              value,
+              style: TextStyle(
+                fontSize: isDesktop ? 13 : 14,
+                color: t.textPrimary,
+                height: 1.56,
+              ),
             ),
           ),
-        ),
       ],
     );
   }

@@ -132,12 +132,12 @@ class _WinButtonState extends State<WinButton> {
                   Text(
                     widget.label!,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13,
                       fontWeight: widget.active || widget.variant == WinButtonVariant.accent
-                          ? FontWeight.w600
-                          : FontWeight.w500,
+                          ? t.wSemiBold
+                          : t.wMedium,
                       color: fg,
-                      height: 1.1,
+                      height: 1.15,
                     ),
                   ),
               ],
@@ -408,7 +408,7 @@ class _WinPillButtonState extends State<WinPillButton> {
                 widget.label,
                 style: TextStyle(
                   fontSize: 12,
-                  fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w500,
+                  fontWeight: widget.selected ? t.wSemiBold : t.wMedium,
                   color: active ? t.accent : t.textSecondary,
                 ),
               ),
@@ -626,7 +626,7 @@ class WinSettingsRowCard extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.textPrimary),
+                  style: TextStyle(fontSize: 14, fontWeight: t.wSemiBold, color: t.textPrimary),
                 ),
                 if (description != null) ...[
                   const SizedBox(height: 2),

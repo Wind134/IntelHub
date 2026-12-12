@@ -206,8 +206,8 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
             child: Text(
               tab.label,
               style: TextStyle(
-                fontSize: widget.isDesktop ? 12.5 : 13.5,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                fontSize: widget.isDesktop ? 13 : 13.5,
+                fontWeight: active ? t.wSemiBold : t.wMedium,
                 color: textColor,
               ),
             ),

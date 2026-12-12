@@ -107,10 +107,10 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     green: Color(0xFF0F7B0F),
     greenSoft: Color(0xFFDFF6DD),
     danger: Color(0xFFC42B1C),
-    textPrimary: Color(0xE4000000),
-    textSecondary: Color(0x9E000000),
-    textFaint: Color(0x73000000),
-    textReadTitle: Color(0x9E000000),
+    textPrimary: Color(0xEB000000),
+    textSecondary: Color(0xAD000000),
+    textFaint: Color(0x7D000000),
+    textReadTitle: Color(0xA6000000),
     borderSubtle: Color(0x14000000),
     borderStrongBottom: Color(0x29000000),
     panelRadius: 8,
@@ -266,6 +266,10 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
       : borderStrongBottom;
   Color get amberBar => bgCanvas.computeLuminance() > 0.5 ? const Color(0xFFD97706) : const Color(0xFFF59E0B);
   Color get infoBarBorder => accent.withValues(alpha: bgCanvas.computeLuminance() > 0.5 ? 0.16 : 0.22);
+
+  /// Native Windows CJK weight mapping: Microsoft YaHei UI only ships w400 & w700 natively.
+  FontWeight get wMedium => isDesktopWinUI ? FontWeight.w400 : FontWeight.w500;
+  FontWeight get wSemiBold => isDesktopWinUI ? FontWeight.w700 : FontWeight.w600;
 
   @override
   IntelDesignTokens copyWith({
