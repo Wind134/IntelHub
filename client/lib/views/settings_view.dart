@@ -222,18 +222,17 @@ class _SettingsViewState extends State<SettingsView> {
         ),
         child: FluidScrollArea(
           controller: _scrollCtrl,
-          child: ListView(
-            controller: _scrollCtrl,
-            padding: const EdgeInsets.fromLTRB(28, 22, 28, 36),
-            children: [
-              Align(
-                alignment: Alignment.topLeft,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 780),
-                  child: _buildDesktopSettingsBody(t, store),
-                ),
-              ),
-            ],
+          child: LayoutBuilder(
+            builder: (ctx, constraints) {
+              final twoCol = constraints.maxWidth >= 880;
+              return ListView(
+                controller: _scrollCtrl,
+                padding: const EdgeInsets.fromLTRB(26, 20, 26, 32),
+                children: [
+                  _buildDesktopSettingsBody(t, store, twoCol: twoCol),
+                ],
+              );
+            },
           ),
         ),
       );
@@ -253,7 +252,11 @@ class _SettingsViewState extends State<SettingsView> {
   // Authentic Windows 11 Settings Layout (zero Material switches/buttons!)
   // ---------------------------------------------------------------------------
 
-  Widget _buildDesktopSettingsBody(IntelDesignTokens t, IntelWorkspaceStore store) {
+  Widget _buildDesktopSettingsBody(
+    IntelDesignTokens t,
+    IntelWorkspaceStore store, {
+    required bool twoCol,
+  }) {
     final ms = store.modelSettings;
     final providers = ms?.providers ?? const [];
     final activeProv = providers.where((p) => p.name == store.selectedProvider).firstOrNull ??
@@ -264,12 +267,473 @@ class _SettingsViewState extends State<SettingsView> {
       return ids.map((id) => (value: id, label: id)).toList();
     }
 
+    final appearanceSection = <Widget>[
+      _sectionHeading('外观与交互体验', t),
+      WinSettingsRowCard(
+        icon: Icons.palette_outlined,
+        title: '应用外观模式',
+        description: '在 Windows 11 浅色云母与深色云母主题之间切换',
+        trailing: WinSegmentedBar<ThemeMode>(
+          value: store.themeMode,
+          options: const [
+            (value: ThemeMode.system, label: '系统'),
+            (value: ThemeMode.light, label: '浅色'),
+            (value: ThemeMode.dark, label: '深色'),
+          ],
+          onChanged: (m) => store.setThemeMode(m),
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.animation_rounded,
+        title: '精简动效 (Reduced Motion)',
+        description: '关闭导航指示条、筛选滑块与抽屉过渡，切换为 0ms 瞬切',
+        trailing: WinToggleSwitch(
+          value: store.reducedMotion,
+          reducedMotion: store.reducedMotion,
+          onChanged: (v) => store.setReducedMotion(v),
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.pause_circle_outline_rounded,
+        title: '暂停实时自动插入',
+        description: '开启后所有新突发暂存于顶部气泡，避免阅读时列表位移',
+        trailing: WinToggleSwitch(
+          value: store.pauseAutoInsert,
+          reducedMotion: store.reducedMotion,
+          onChanged: (v) => store.setPauseAutoInsert(v),
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.speed_rounded,
+        title: '高刷惯性平滑滚动',
+        description: '针对 Windows 高刷新率显示器开启滚轮阻尼平滑滚动',
+        trailing: WinToggleSwitch(
+          value: store.highFpsMotion,
+          reducedMotion: store.reducedMotion,
+          onChanged: (v) => store.setHighFpsMotion(v),
+        ),
+      ),
+      if (Platform.isWindows) ...[
+        const SizedBox(height: 6),
+        WinSettingsRowCard(
+          icon: Icons.minimize_rounded,
+          title: '关闭窗口时隐藏到系统托盘',
+          description: '保持后台 WebSocket 秒级监听与 Windows 原生 Toast 弹窗',
+          trailing: WinToggleSwitch(
+            value: store.winMinimizeToTray,
+            reducedMotion: store.reducedMotion,
+            onChanged: (v) {
+              store.winMinimizeToTray = v;
+              store.notifyLocalChange();
+            },
+          ),
+        ),
+      ],
+    ];
+
+    final localNotifySection = <Widget>[
+      _sectionHeading('本机桌面通知与免打扰', t),
+      WinSettingsRowCard(
+        icon: Icons.notifications_none_rounded,
+        title: '本机弹窗最低评分阈值',
+        description: '仅对达到或超过该分数的实时突发弹出 WinRT 系统通知',
+        trailing: WinComboBox<int>(
+          value: store.minPushScore.clamp(5, 10),
+          items: [for (var s = 5; s <= 10; s++) (value: s, label: '≥ $s 分')],
+          onChanged: (v) {
+            store.minPushScore = v;
+            store.notifyLocalChange();
+          },
+        ),
+      ),
+      const SizedBox(height: 6),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
+          boxShadow: t.cardShadows(),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.category_outlined, size: 17, color: t.textSecondary),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('订阅提醒分类', style: TextStyle(fontSize: 14, fontWeight: t.wSemiBold, color: t.textPrimary)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final (key, label) in _allCategories)
+                        WinPillButton(
+                          label: label,
+                          selected: store.localNotifyCategories.contains(key),
+                          onTap: () {
+                            if (store.localNotifyCategories.contains(key)) {
+                              if (store.localNotifyCategories.length > 1) {
+                                store.localNotifyCategories.remove(key);
+                              }
+                            } else {
+                              store.localNotifyCategories.add(key);
+                            }
+                            store.notifyLocalChange();
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            WinButton(
+              icon: Icons.notifications_active_outlined,
+              label: '通知自检',
+              onPressed: () {
+                store.fireTestNotification();
+                widget.onShowToast('已触发 Windows 原生通知自检');
+              },
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.bedtime_outlined,
+        title: '夜间免打扰时段',
+        description: store.quietHoursEnabled ? '当前静默时段：${store.quietHoursRange}' : '关闭时 24 小时实时弹窗提醒',
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (store.quietHoursEnabled) ...[
+              SizedBox(width: 112, child: WinTextBox(controller: _quietCtrl, height: 30, placeholder: '00:30-07:30')),
+              const SizedBox(width: 10),
+            ],
+            WinToggleSwitch(
+              value: store.quietHoursEnabled,
+              reducedMotion: store.reducedMotion,
+              onChanged: (v) {
+                store.quietHoursEnabled = v;
+                store.notifyLocalChange();
+              },
+            ),
+          ],
+        ),
+      ),
+      if (store.quietHoursEnabled) ...[
+        const SizedBox(height: 6),
+        WinSettingsRowCard(
+          icon: Icons.warning_amber_rounded,
+          title: '9–10 分特急黑天鹅穿透免打扰',
+          description: '遇到极端突发事件时忽略静默时段强提醒',
+          trailing: WinToggleSwitch(
+            value: store.criticalBypassQuiet,
+            reducedMotion: store.reducedMotion,
+            onChanged: (v) {
+              store.criticalBypassQuiet = v;
+              store.notifyLocalChange();
+            },
+          ),
+        ),
+      ],
+    ];
+
+    final serverNotifySection = <Widget>[
+      _sectionHeading('服务端全局通知策略（热同步）', t),
+      WinSettingsRowCard(
+        icon: Icons.campaign_outlined,
+        title: '全局推送评分阈值',
+        description: '影响服务端向飞书与移动端的统一触发门槛',
+        trailing: WinComboBox<int>(
+          value: store.serverMinScore.clamp(5, 10),
+          items: [for (var s = 5; s <= 10; s++) (value: s, label: '≥ $s 分')],
+          onChanged: (v) {
+            store.serverMinScore = v;
+            store.notifyLocalChange();
+          },
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        title: '飞书群机器人实时推送',
+        trailing: WinToggleSwitch(
+          value: store.serverEnableFeishu,
+          reducedMotion: store.reducedMotion,
+          onChanged: (v) {
+            store.serverEnableFeishu = v;
+            store.notifyLocalChange();
+          },
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        title: '事件二次核验追推',
+        trailing: WinToggleSwitch(
+          value: store.serverEnableVerify,
+          reducedMotion: store.reducedMotion,
+          onChanged: (v) {
+            store.serverEnableVerify = v;
+            store.notifyLocalChange();
+          },
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        title: '每日早晚内参定时推送',
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            WinToggleSwitch(
+              value: store.serverEnableDailyDigest,
+              reducedMotion: store.reducedMotion,
+              onChanged: (v) {
+                store.serverEnableDailyDigest = v;
+                store.notifyLocalChange();
+              },
+            ),
+            const SizedBox(width: 14),
+            WinButton(
+              variant: WinButtonVariant.accent,
+              label: store.savingNotifyPolicy ? '同步中…' : '热同步策略',
+              onPressed: store.savingNotifyPolicy
+                  ? null
+                  : () async {
+                      try {
+                        final msg = await store.saveNotificationPolicy();
+                        widget.onShowToast(msg);
+                      } catch (e) {
+                        widget.onShowToast('保存服务端通知策略失败：$e');
+                      }
+                    },
+            ),
+          ],
+        ),
+      ),
+    ];
+
+    final accountSection = <Widget>[
+      _sectionHeading('账号与服务端节点', t),
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
+          boxShadow: t.cardShadows(),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: t.accentSoft,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  child: Icon(Icons.person_outline_rounded, size: 18, color: t.accent),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
+                        style: TextStyle(fontSize: 14, fontWeight: t.wSemiBold, color: t.textPrimary),
+                      ),
+                      Text(
+                        store.isLegacyAuth ? '传统 Token 鉴权模式' : '云端端到端加密偏好同步已开启',
+                        style: TextStyle(fontSize: 12, color: t.textSecondary),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!store.isLegacyAuth) ...[
+                  WinButton(label: '修改密码', onPressed: _openChangePasswordDialog),
+                  const SizedBox(width: 8),
+                ],
+                WinButton(
+                  variant: WinButtonVariant.danger,
+                  label: '退出登录',
+                  onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text('服务端地址', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+            const SizedBox(height: 5),
+            WinTextBox(controller: _urlCtrl, placeholder: 'https://your-domain.example'),
+            if (store.isLegacyAuth) ...[
+              const SizedBox(height: 10),
+              Text('访问令牌 (Bearer Token)', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+              const SizedBox(height: 5),
+              WinTextBox(controller: _tokenCtrl, obscureText: true, placeholder: 'Bearer Token'),
+            ],
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerRight,
+              child: WinButton(
+                variant: WinButtonVariant.accent,
+                icon: Icons.save_outlined,
+                label: _savingLocal ? '保存并重连中…' : '保存节点与本机配置',
+                onPressed: _savingLocal ? null : _saveLocalSettings,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ];
+
+    final modelsAndUsageSection = <Widget>[
+      _sectionHeading('AI 三槽位模型路由', t),
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
+          boxShadow: t.cardShadows(),
+        ),
+        child: Column(
+          children: [
+            if (providers.isNotEmpty) ...[
+              _modelPickerRow(
+                label: '模型服务商',
+                picker: WinComboBox<String>(
+                  width: 230,
+                  value: activeProv!.name,
+                  items: [for (final p in providers) (value: p.name, label: p.name)],
+                  onChanged: (v) {
+                    store.selectedProvider = v;
+                    final nextProv = providers.where((p) => p.name == v).firstOrNull;
+                    if (nextProv != null && nextProv.models.isNotEmpty) {
+                      store.fastModel = nextProv.models.first;
+                      store.fallbackModel = nextProv.models.first;
+                      store.strongModel = nextProv.models.last;
+                    }
+                    store.notifyLocalChange();
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            _modelPickerRow(
+              label: '初筛极速模型 (Fast)',
+              picker: WinComboBox<String>(
+                width: 230,
+                value: store.fastModel,
+                items: modelItems(store.fastModel),
+                onChanged: (v) {
+                  store.fastModel = v;
+                  store.notifyLocalChange();
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
+            _modelPickerRow(
+              label: '容错兜底模型 (Fallback)',
+              picker: WinComboBox<String>(
+                width: 230,
+                value: store.fallbackModel,
+                items: modelItems(store.fallbackModel),
+                onChanged: (v) {
+                  store.fallbackModel = v;
+                  store.notifyLocalChange();
+                },
+              ),
+            ),
+            const SizedBox(height: 10),
+            _modelPickerRow(
+              label: '深度研判模型 (Strong)',
+              picker: WinComboBox<String>(
+                width: 230,
+                value: store.strongModel,
+                items: modelItems(store.strongModel),
+                onChanged: (v) {
+                  store.strongModel = v;
+                  store.notifyLocalChange();
+                },
+              ),
+            ),
+            const SizedBox(height: 14),
+            Align(
+              alignment: Alignment.centerRight,
+              child: WinButton(
+                variant: WinButtonVariant.accent,
+                label: store.savingModels ? '同步中…' : '热同步模型配置',
+                onPressed: store.savingModels
+                    ? null
+                    : () async {
+                        try {
+                          final msg = await store.saveModelSettings();
+                          widget.onShowToast(msg);
+                        } catch (e) {
+                          widget.onShowToast('保存模型配置失败：$e');
+                        }
+                      },
+              ),
+            ),
+          ],
+        ),
+      ),
+      if (store.overview != null) ...[
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: t.cardBg,
+            borderRadius: BorderRadius.circular(8),
+            border: t.cardBorder(),
+            boxShadow: t.cardShadows(),
+          ),
+          child: AiUsageCard(
+            usage: store.overview!.llmUsage,
+            refreshing: store.refreshingOverview,
+            onRefresh: () => store.loadOverview(refreshQuota: true),
+          ),
+        ),
+      ],
+    ];
+
+    final otaSection = <Widget>[
+      _sectionHeading('版本与无缝 OTA 更新', t),
+      WinSettingsRowCard(
+        icon: Icons.system_update_outlined,
+        title: 'informationHub v$kAppVersion',
+        description: '支持 GitHub Release 原地覆盖安装，完整保留账号会话与全部本地偏好',
+        trailing: WinButton(
+          variant: WinButtonVariant.accent,
+          icon: Icons.update_rounded,
+          label: _checkingUpdate ? '检查中…' : '检查更新',
+          onPressed: _checkingUpdate ? null : _checkOtaUpdate,
+        ),
+      ),
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Text('系统设置', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: t.textPrimary)),
+            Text(
+              '系统设置',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: t.wSemiBold,
+                fontVariations: t.varSemiBold,
+                color: t.textPrimary,
+              ),
+            ),
             const Spacer(),
             if (store.syncingCloudPrefs)
               Row(
@@ -283,449 +747,52 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
         const SizedBox(height: 18),
-
-        _sectionHeading('外观与交互体验', t),
-        WinSettingsRowCard(
-          icon: Icons.palette_outlined,
-          title: '应用外观模式',
-          description: '在 Windows 11 浅色云母与深色云母主题之间切换',
-          trailing: WinSegmentedBar<ThemeMode>(
-            value: store.themeMode,
-            options: const [
-              (value: ThemeMode.system, label: '系统'),
-              (value: ThemeMode.light, label: '浅色'),
-              (value: ThemeMode.dark, label: '深色'),
-            ],
-            onChanged: (m) => store.setThemeMode(m),
-          ),
-        ),
-        const SizedBox(height: 6),
-        WinSettingsRowCard(
-          icon: Icons.animation_rounded,
-          title: '精简动效 (Reduced Motion)',
-          description: '关闭导航指示条、筛选滑块与抽屉过渡，切换为 0ms 瞬切',
-          trailing: WinToggleSwitch(
-            value: store.reducedMotion,
-            reducedMotion: store.reducedMotion,
-            onChanged: (v) => store.setReducedMotion(v),
-          ),
-        ),
-        const SizedBox(height: 6),
-        WinSettingsRowCard(
-          icon: Icons.pause_circle_outline_rounded,
-          title: '暂停实时自动插入',
-          description: '开启后所有新突发暂存于顶部气泡，避免阅读时列表位移',
-          trailing: WinToggleSwitch(
-            value: store.pauseAutoInsert,
-            reducedMotion: store.reducedMotion,
-            onChanged: (v) => store.setPauseAutoInsert(v),
-          ),
-        ),
-        const SizedBox(height: 6),
-        WinSettingsRowCard(
-          icon: Icons.speed_rounded,
-          title: '高刷惯性平滑滚动',
-          description: '针对 Windows 高刷新率显示器开启滚轮阻尼平滑滚动',
-          trailing: WinToggleSwitch(
-            value: store.highFpsMotion,
-            reducedMotion: store.reducedMotion,
-            onChanged: (v) => store.setHighFpsMotion(v),
-          ),
-        ),
-        if (Platform.isWindows) ...[
-          const SizedBox(height: 6),
-          WinSettingsRowCard(
-            icon: Icons.minimize_rounded,
-            title: '关闭窗口时隐藏到系统托盘',
-            description: '保持后台 WebSocket 秒级监听与 Windows 原生 Toast 弹窗',
-            trailing: WinToggleSwitch(
-              value: store.winMinimizeToTray,
-              reducedMotion: store.reducedMotion,
-              onChanged: (v) {
-                store.winMinimizeToTray = v;
-                store.notifyLocalChange();
-              },
-            ),
-          ),
-        ],
-
-        const SizedBox(height: 22),
-        _sectionHeading('账号与服务端节点', t),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: t.cardBg,
-            borderRadius: BorderRadius.circular(6),
-            border: t.cardBorder(),
-          ),
-          child: Column(
+        if (twoCol)
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    width: 34,
-                    height: 34,
-                    decoration: BoxDecoration(
-                      color: t.accentSoft,
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Icon(Icons.person_outline_rounded, size: 18, color: t.accent),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
-                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.textPrimary),
-                        ),
-                        Text(
-                          store.isLegacyAuth ? '传统 Token 鉴权模式' : '云端端到端加密偏好同步已开启',
-                          style: TextStyle(fontSize: 12, color: t.textSecondary),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (!store.isLegacyAuth) ...[
-                    WinButton(label: '修改密码', onPressed: _openChangePasswordDialog),
-                    const SizedBox(width: 8),
-                  ],
-                  WinButton(
-                    variant: WinButtonVariant.danger,
-                    label: '退出登录',
-                    onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Text('服务端地址', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-              const SizedBox(height: 5),
-              WinTextBox(controller: _urlCtrl, placeholder: 'https://your-domain.example'),
-              if (store.isLegacyAuth) ...[
-                const SizedBox(height: 10),
-                Text('访问令牌 (Bearer Token)', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-                const SizedBox(height: 5),
-                WinTextBox(controller: _tokenCtrl, obscureText: true, placeholder: 'Bearer Token'),
-              ],
-              const SizedBox(height: 12),
-              Align(
-                alignment: Alignment.centerRight,
-                child: WinButton(
-                  variant: WinButtonVariant.accent,
-                  icon: Icons.save_outlined,
-                  label: _savingLocal ? '保存并重连中…' : '保存节点与本机配置',
-                  onPressed: _savingLocal ? null : _saveLocalSettings,
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 22),
-        _sectionHeading('本机桌面通知与免打扰', t),
-        WinSettingsRowCard(
-          icon: Icons.notifications_none_rounded,
-          title: '本机弹窗最低评分阈值',
-          description: '仅对达到或超过该分数的实时突发弹出 WinRT 系统通知',
-          trailing: WinComboBox<int>(
-            value: store.minPushScore.clamp(5, 10),
-            items: [for (var s = 5; s <= 10; s++) (value: s, label: '≥ $s 分')],
-            onChanged: (v) {
-              store.minPushScore = v;
-              store.notifyLocalChange();
-            },
-          ),
-        ),
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-          decoration: BoxDecoration(
-            color: t.cardBg,
-            borderRadius: BorderRadius.circular(6),
-            border: t.cardBorder(),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.category_outlined, size: 17, color: t.textSecondary),
-              const SizedBox(width: 14),
               Expanded(
+                flex: 11,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('订阅提醒分类', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.textPrimary)),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final (key, label) in _allCategories)
-                          WinPillButton(
-                            label: label,
-                            selected: store.localNotifyCategories.contains(key),
-                            onTap: () {
-                              if (store.localNotifyCategories.contains(key)) {
-                                if (store.localNotifyCategories.length > 1) {
-                                  store.localNotifyCategories.remove(key);
-                                }
-                              } else {
-                                store.localNotifyCategories.add(key);
-                              }
-                              store.notifyLocalChange();
-                            },
-                          ),
-                      ],
-                    ),
+                    ...appearanceSection,
+                    const SizedBox(height: 20),
+                    ...localNotifySection,
+                    const SizedBox(height: 20),
+                    ...serverNotifySection,
                   ],
                 ),
               ),
-              const SizedBox(width: 12),
-              WinButton(
-                icon: Icons.notifications_active_outlined,
-                label: '通知自检',
-                onPressed: () {
-                  store.fireTestNotification();
-                  widget.onShowToast('已触发 Windows 原生通知自检');
-                },
+              const SizedBox(width: 18),
+              Expanded(
+                flex: 10,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ...accountSection,
+                    const SizedBox(height: 20),
+                    ...modelsAndUsageSection,
+                    const SizedBox(height: 20),
+                    ...otaSection,
+                  ],
+                ),
               ),
             ],
-          ),
-        ),
-        const SizedBox(height: 6),
-        WinSettingsRowCard(
-          icon: Icons.bedtime_outlined,
-          title: '夜间免打扰时段',
-          description: store.quietHoursEnabled ? '当前静默时段：${store.quietHoursRange}' : '关闭时 24 小时实时弹窗提醒',
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (store.quietHoursEnabled) ...[
-                SizedBox(width: 120, child: WinTextBox(controller: _quietCtrl, height: 30, placeholder: '00:30-07:30')),
-                const SizedBox(width: 10),
-              ],
-              WinToggleSwitch(
-                value: store.quietHoursEnabled,
-                reducedMotion: store.reducedMotion,
-                onChanged: (v) {
-                  store.quietHoursEnabled = v;
-                  store.notifyLocalChange();
-                },
-              ),
-            ],
-          ),
-        ),
-        if (store.quietHoursEnabled) ...[
-          const SizedBox(height: 6),
-          WinSettingsRowCard(
-            icon: Icons.warning_amber_rounded,
-            title: '9–10 分特急黑天鹅穿透免打扰',
-            description: '遇到极端突发事件时忽略静默时段强提醒',
-            trailing: WinToggleSwitch(
-              value: store.criticalBypassQuiet,
-              reducedMotion: store.reducedMotion,
-              onChanged: (v) {
-                store.criticalBypassQuiet = v;
-                store.notifyLocalChange();
-              },
-            ),
-          ),
+          )
+        else ...[
+          ...appearanceSection,
+          const SizedBox(height: 20),
+          ...accountSection,
+          const SizedBox(height: 20),
+          ...localNotifySection,
+          const SizedBox(height: 20),
+          ...serverNotifySection,
+          const SizedBox(height: 20),
+          ...modelsAndUsageSection,
+          const SizedBox(height: 20),
+          ...otaSection,
         ],
-
-        const SizedBox(height: 22),
-        _sectionHeading('服务端全局通知策略（热同步）', t),
-        WinSettingsRowCard(
-          icon: Icons.campaign_outlined,
-          title: '全局推送评分阈值',
-          description: '影响服务端向飞书与移动端的统一触发门槛',
-          trailing: WinComboBox<int>(
-            value: store.serverMinScore.clamp(5, 10),
-            items: [for (var s = 5; s <= 10; s++) (value: s, label: '≥ $s 分')],
-            onChanged: (v) {
-              store.serverMinScore = v;
-              store.notifyLocalChange();
-            },
-          ),
-        ),
-        const SizedBox(height: 6),
-        WinSettingsRowCard(
-          title: '飞书群机器人实时推送',
-          trailing: WinToggleSwitch(
-            value: store.serverEnableFeishu,
-            reducedMotion: store.reducedMotion,
-            onChanged: (v) {
-              store.serverEnableFeishu = v;
-              store.notifyLocalChange();
-            },
-          ),
-        ),
-        const SizedBox(height: 6),
-        WinSettingsRowCard(
-          title: '事件二次核验追推',
-          trailing: WinToggleSwitch(
-            value: store.serverEnableVerify,
-            reducedMotion: store.reducedMotion,
-            onChanged: (v) {
-              store.serverEnableVerify = v;
-              store.notifyLocalChange();
-            },
-          ),
-        ),
-        const SizedBox(height: 6),
-        WinSettingsRowCard(
-          title: '每日早晚内参定时推送',
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              WinToggleSwitch(
-                value: store.serverEnableDailyDigest,
-                reducedMotion: store.reducedMotion,
-                onChanged: (v) {
-                  store.serverEnableDailyDigest = v;
-                  store.notifyLocalChange();
-                },
-              ),
-              const SizedBox(width: 14),
-              WinButton(
-                variant: WinButtonVariant.accent,
-                label: store.savingNotifyPolicy ? '同步中…' : '热同步策略',
-                onPressed: store.savingNotifyPolicy
-                    ? null
-                    : () async {
-                        try {
-                          final msg = await store.saveNotificationPolicy();
-                          widget.onShowToast(msg);
-                        } catch (e) {
-                          widget.onShowToast('保存服务端通知策略失败：$e');
-                        }
-                      },
-              ),
-            ],
-          ),
-        ),
-
-        const SizedBox(height: 22),
-        _sectionHeading('AI 三槽位模型路由', t),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: t.cardBg,
-            borderRadius: BorderRadius.circular(6),
-            border: t.cardBorder(),
-          ),
-          child: Column(
-            children: [
-              if (providers.isNotEmpty) ...[
-                _modelPickerRow(
-                  label: '模型服务商',
-                  picker: WinComboBox<String>(
-                    width: 280,
-                    value: activeProv!.name,
-                    items: [for (final p in providers) (value: p.name, label: p.name)],
-                    onChanged: (v) {
-                      store.selectedProvider = v;
-                      final nextProv = providers.where((p) => p.name == v).firstOrNull;
-                      if (nextProv != null && nextProv.models.isNotEmpty) {
-                        store.fastModel = nextProv.models.first;
-                        store.fallbackModel = nextProv.models.first;
-                        store.strongModel = nextProv.models.last;
-                      }
-                      store.notifyLocalChange();
-                    },
-                  ),
-                ),
-                const SizedBox(height: 10),
-              ],
-              _modelPickerRow(
-                label: '初筛极速模型 (Fast)',
-                picker: WinComboBox<String>(
-                  width: 280,
-                  value: store.fastModel,
-                  items: modelItems(store.fastModel),
-                  onChanged: (v) {
-                    store.fastModel = v;
-                    store.notifyLocalChange();
-                  },
-                ),
-              ),
-              const SizedBox(height: 10),
-              _modelPickerRow(
-                label: '容错兜底模型 (Fallback)',
-                picker: WinComboBox<String>(
-                  width: 280,
-                  value: store.fallbackModel,
-                  items: modelItems(store.fallbackModel),
-                  onChanged: (v) {
-                    store.fallbackModel = v;
-                    store.notifyLocalChange();
-                  },
-                ),
-              ),
-              const SizedBox(height: 10),
-              _modelPickerRow(
-                label: '深度研判模型 (Strong)',
-                picker: WinComboBox<String>(
-                  width: 280,
-                  value: store.strongModel,
-                  items: modelItems(store.strongModel),
-                  onChanged: (v) {
-                    store.strongModel = v;
-                    store.notifyLocalChange();
-                  },
-                ),
-              ),
-              const SizedBox(height: 14),
-              Align(
-                alignment: Alignment.centerRight,
-                child: WinButton(
-                  variant: WinButtonVariant.accent,
-                  label: store.savingModels ? '同步中…' : '热同步模型配置',
-                  onPressed: store.savingModels
-                      ? null
-                      : () async {
-                          try {
-                            final msg = await store.saveModelSettings();
-                            widget.onShowToast(msg);
-                          } catch (e) {
-                            widget.onShowToast('保存模型配置失败：$e');
-                          }
-                        },
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        if (store.overview != null) ...[
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: t.cardBg,
-              borderRadius: BorderRadius.circular(6),
-              border: t.cardBorder(),
-            ),
-            child: AiUsageCard(
-              usage: store.overview!.llmUsage,
-              refreshing: store.refreshingOverview,
-              onRefresh: () => store.loadOverview(refreshQuota: true),
-            ),
-          ),
-        ],
-
-        const SizedBox(height: 22),
-        _sectionHeading('版本与无缝 OTA 更新', t),
-        WinSettingsRowCard(
-          icon: Icons.system_update_outlined,
-          title: 'informationHub v$kAppVersion',
-          description: '支持 GitHub Release 原地覆盖安装，完整保留账号会话与全部本地偏好',
-          trailing: WinButton(
-            variant: WinButtonVariant.accent,
-            icon: Icons.update_rounded,
-            label: _checkingUpdate ? '检查中…' : '检查更新',
-            onPressed: _checkingUpdate ? null : _checkOtaUpdate,
-          ),
-        ),
       ],
     );
   }
