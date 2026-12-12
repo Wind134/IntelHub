@@ -7,14 +7,29 @@ import '../core/fluid_motion.dart';
 import '../core/updater.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../platform/fcm_service.dart';
 import '../platform/native_notifier.dart';
 import '../state/workspace_store.dart';
 import '../widgets/ota_update_dialog.dart';
 
-/// Unified Settings View:
-/// - Desktop: Authentic Windows 11 Settings (`WinSettingsRowCard`, `WinToggleSwitch`, `WinButton`, `WinComboBox`, `WinTextBox`)
-/// - Mobile: Material 3 Expressive grouped settings cards
+enum _SettingsSectionId {
+  appearance('外观与体验', '主题、动效与交互习惯', Icons.palette_outlined, Icons.palette_rounded),
+  account('账号与节点', '登录会话与服务端地址', Icons.dns_outlined, Icons.dns_rounded),
+  notifications('推送与提醒', '本机弹窗、免打扰与全局策略', Icons.notifications_none_rounded, Icons.notifications_rounded),
+  ai('AI 模型与用量', '三槽位模型路由与额度账本', Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
+  about('关于与更新', '版本信息与无缝 OTA 升级', Icons.system_update_outlined, Icons.system_update_rounded);
+
+  const _SettingsSectionId(this.title, this.subtitle, this.icon, this.activeIcon);
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final IconData activeIcon;
+}
+
+/// Unified Settings View with 5 scalable sub-sections:
+/// - Desktop: Windows 11 left sub-navigation sidebar (220px) + focused right content pane
+/// - Mobile: Material 3 scrollable section chips + focused single-section content
 class SettingsView extends StatefulWidget {
   const SettingsView({
     super.key,
@@ -37,6 +52,7 @@ class _SettingsViewState extends State<SettingsView> {
   late final TextEditingController _tokenCtrl;
   late final TextEditingController _quietCtrl;
 
+  _SettingsSectionId _activeSection = _SettingsSectionId.appearance;
   bool _savingLocal = false;
   bool _checkingUpdate = false;
 
@@ -62,6 +78,20 @@ class _SettingsViewState extends State<SettingsView> {
     _tokenCtrl.dispose();
     _quietCtrl.dispose();
     super.dispose();
+  }
+
+  void _selectSection(_SettingsSectionId section) {
+    if (_activeSection == section) return;
+    setState(() => _activeSection = section);
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
+    if (section == _SettingsSectionId.ai) {
+      widget.store.loadModelSettings();
+      widget.store.loadOverview();
+    } else if (section == _SettingsSectionId.notifications) {
+      widget.store.loadNotificationPolicy();
+    }
   }
 
   Future<void> _saveLocalSettings() async {
@@ -214,63 +244,217 @@ class _SettingsViewState extends State<SettingsView> {
     final store = widget.store;
 
     if (widget.isDesktop) {
-      return RepaintBoundary(
-        child: Container(
-          decoration: BoxDecoration(
-            color: t.layerBg,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: t.borderSubtle),
+      return Row(
+        children: [
+          // Left WinUI 3 Settings Sub-Navigation Pane (228px)
+          RepaintBoundary(
+            child: Container(
+              width: 228,
+              decoration: BoxDecoration(
+                color: t.layerBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 14, 12),
+                    child: Row(
+                      children: [
+                        Text(
+                          '系统设置',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
+                            color: t.textPrimary,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (store.syncingCloudPrefs)
+                          SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 1.8, color: t.accent),
+                          ),
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: t.borderSubtle),
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.all(8),
+                      children: [
+                        for (final sec in _SettingsSectionId.values) ...[
+                          _DesktopSubNavItem(
+                            section: sec,
+                            selected: _activeSection == sec,
+                            onTap: () => _selectSection(sec),
+                          ),
+                          const SizedBox(height: 4),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Divider(height: 1, color: t.borderSubtle),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 24,
+                          height: 24,
+                          decoration: BoxDecoration(
+                            color: t.accentSoft,
+                            borderRadius: BorderRadius.circular(99),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(Icons.person_outline_rounded, size: 14, color: t.accent),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            store.loggedInUser.isNotEmpty ? store.loggedInUser : 'v$kAppVersion',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: t.textSecondary),
+                          ),
+                        ),
+                        Text('v$kAppVersion', style: TextStyle(fontSize: 11, color: t.textTertiary)),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-          child: FluidScrollArea(
-            controller: _scrollCtrl,
-            child: LayoutBuilder(
-              builder: (ctx, constraints) {
-                final twoCol = constraints.maxWidth >= 880;
-                return ListView(
+          const SizedBox(width: 8),
+
+          // Right Focused Content Pane
+          Expanded(
+            child: RepaintBoundary(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: t.layerBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: FluidScrollArea(
                   controller: _scrollCtrl,
-                  padding: const EdgeInsets.fromLTRB(26, 20, 26, 32),
-                  children: [
-                    _buildDesktopSettingsBody(t, store, twoCol: twoCol),
-                  ],
+                  child: ListView(
+                    controller: _scrollCtrl,
+                    padding: const EdgeInsets.fromLTRB(28, 22, 28, 32),
+                    children: [
+                      _buildDesktopSectionHeader(t),
+                      const SizedBox(height: 18),
+                      ..._buildDesktopActiveSection(t, store),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // Mobile Material 3 Expressive: Top scrollable section pills + focused active section
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Text(
+              '系统与偏好设置',
+              style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: t.textPrimary),
+            ),
+          ),
+          SizedBox(
+            height: 44,
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              scrollDirection: Axis.horizontal,
+              itemCount: _SettingsSectionId.values.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                final sec = _SettingsSectionId.values[i];
+                final selected = _activeSection == sec;
+                return ChoiceChip(
+                  avatar: Icon(
+                    selected ? sec.activeIcon : sec.icon,
+                    size: 16,
+                    color: selected ? t.accentOnContainer : t.textSecondary,
+                  ),
+                  label: Text(sec.title),
+                  selected: selected,
+                  showCheckmark: false,
+                  onSelected: (_) {
+                    IntelHaptics.selection();
+                    _selectSection(sec);
+                  },
                 );
               },
             ),
           ),
-        ),
-      );
-    }
-
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        controller: _scrollCtrl,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
-        children: _buildMobileSettingsBody(t, store),
+          const SizedBox(height: 6),
+          Expanded(
+            child: ListView(
+              controller: _scrollCtrl,
+              padding: const EdgeInsets.fromLTRB(16, 6, 16, 32),
+              children: _buildMobileActiveSection(t, store),
+            ),
+          ),
+        ],
       ),
     );
   }
 
+  Widget _buildDesktopSectionHeader(IntelDesignTokens t) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          _activeSection.title,
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: t.wSemiBold,
+            fontVariations: t.varSemiBold,
+            color: t.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 3),
+        Text(
+          _activeSection.subtitle,
+          style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+        ),
+      ],
+    );
+  }
+
   // ---------------------------------------------------------------------------
-  // Authentic Windows 11 Settings Layout (zero Material switches/buttons!)
+  // Desktop Sub-Sections (clean, zero scroll fatigue, scales infinitely)
   // ---------------------------------------------------------------------------
 
-  Widget _buildDesktopSettingsBody(
-    IntelDesignTokens t,
-    IntelWorkspaceStore store, {
-    required bool twoCol,
-  }) {
-    final ms = store.modelSettings;
-    final providers = ms?.providers ?? const [];
-    final activeProv = providers.where((p) => p.name == store.selectedProvider).firstOrNull ??
-        (providers.isNotEmpty ? providers.first : null);
-    final modelOptions = activeProv?.models ?? const <String>[];
-    List<({String value, String label})> modelItems(String cur) {
-      final ids = <String>{...modelOptions, if (cur.isNotEmpty) cur};
-      return ids.map((id) => (value: id, label: id)).toList();
+  List<Widget> _buildDesktopActiveSection(IntelDesignTokens t, IntelWorkspaceStore store) {
+    switch (_activeSection) {
+      case _SettingsSectionId.appearance:
+        return _desktopAppearance(t, store);
+      case _SettingsSectionId.account:
+        return _desktopAccount(t, store);
+      case _SettingsSectionId.notifications:
+        return _desktopNotifications(t, store);
+      case _SettingsSectionId.ai:
+        return _desktopAiModels(t, store);
+      case _SettingsSectionId.about:
+        return _desktopAbout(t);
     }
+  }
 
-    final appearanceSection = <Widget>[
-      _sectionHeading('外观与交互体验', t),
+  List<Widget> _desktopAppearance(IntelDesignTokens t, IntelWorkspaceStore store) {
+    return [
       WinSettingsRowCard(
         icon: Icons.palette_outlined,
         title: '应用外观模式',
@@ -334,15 +518,162 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ),
       ],
+      const SizedBox(height: 22),
+      _sectionHeading('全局键盘快捷键', t),
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
+        ),
+        child: Wrap(
+          spacing: 18,
+          runSpacing: 10,
+          children: [
+            for (final (k, desc) in const [
+              ('J / ↓', '下一条突发'),
+              ('K / ↑', '上一条突发'),
+              ('1 – 6', '切换分类标签'),
+              ('Space', '展开 / 收起正文'),
+              ('B', '收藏 / 取消收藏'),
+              ('O', '查看原文预览'),
+              ('/', '呼出 AI 追问'),
+              ('R', '手动刷新流'),
+              ('?', '快捷键弹窗'),
+              ('Esc', '分层返回关闭'),
+            ])
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                    decoration: BoxDecoration(
+                      color: t.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: t.borderControl),
+                    ),
+                    child: Text(
+                      k,
+                      style: TextStyle(fontSize: 11, fontFamily: 'Consolas', color: t.textPrimary),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(desc, style: TextStyle(fontSize: 12.5, color: t.textSecondary)),
+                ],
+              ),
+          ],
+        ),
+      ),
     ];
+  }
 
-    final localNotifySection = <Widget>[
-      _sectionHeading('本机桌面通知与免打扰', t),
+  List<Widget> _desktopAccount(IntelDesignTokens t, IntelWorkspaceStore store) {
+    return [
+      Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: t.accentSoft,
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Icon(Icons.person_outline_rounded, size: 20, color: t.accent),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: t.wSemiBold,
+                      fontVariations: t.varSemiBold,
+                      color: t.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    store.isLegacyAuth ? '传统 Token 鉴权模式' : '云端端到端加密偏好同步已启用',
+                    style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+            if (!store.isLegacyAuth) ...[
+              WinButton(label: '修改密码', onPressed: _openChangePasswordDialog),
+              const SizedBox(width: 8),
+            ],
+            WinButton(
+              variant: WinButtonVariant.danger,
+              label: '退出登录',
+              onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 20),
+      _sectionHeading('服务端节点连接', t),
+      Container(
+        padding: const EdgeInsets.all(18),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('服务端地址', style: TextStyle(fontSize: 12.5, fontWeight: t.wMedium, color: t.textSecondary)),
+            const SizedBox(height: 6),
+            WinTextBox(controller: _urlCtrl, placeholder: 'https://your-domain.example'),
+            if (store.isLegacyAuth) ...[
+              const SizedBox(height: 12),
+              Text('访问令牌 (Bearer Token)', style: TextStyle(fontSize: 12.5, fontWeight: t.wMedium, color: t.textSecondary)),
+              const SizedBox(height: 6),
+              WinTextBox(controller: _tokenCtrl, obscureText: true, placeholder: 'Bearer Token'),
+            ],
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Text(
+                  '设备标识：${store.deviceId}',
+                  style: TextStyle(fontSize: 12, fontFamily: 'Consolas', color: t.textTertiary),
+                ),
+                const Spacer(),
+                WinButton(
+                  variant: WinButtonVariant.accent,
+                  icon: Icons.save_outlined,
+                  label: _savingLocal ? '保存并重连中…' : '保存节点并重新连接',
+                  onPressed: _savingLocal ? null : _saveLocalSettings,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  List<Widget> _desktopNotifications(IntelDesignTokens t, IntelWorkspaceStore store) {
+    return [
+      _sectionHeading('本机桌面弹窗与免打扰', t),
       WinSettingsRowCard(
         icon: Icons.notifications_none_rounded,
         title: '本机弹窗最低评分阈值',
         description: '仅对达到或超过该分数的实时突发弹出 WinRT 系统通知',
         trailing: WinComboBox<int>(
+          width: 112,
           value: store.minPushScore.clamp(5, 10),
           items: [for (var s = 5; s <= 10; s++) (value: s, label: '≥ $s 分')],
           onChanged: (v) {
@@ -358,7 +689,6 @@ class _SettingsViewState extends State<SettingsView> {
           color: t.cardBg,
           borderRadius: BorderRadius.circular(8),
           border: t.cardBorder(),
-          boxShadow: t.cardShadows(),
         ),
         child: Row(
           children: [
@@ -368,8 +698,8 @@ class _SettingsViewState extends State<SettingsView> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('订阅提醒分类', style: TextStyle(fontSize: 14, fontWeight: t.wSemiBold, color: t.textPrimary)),
-                  const SizedBox(height: 6),
+                  Text('本机订阅提醒分类', style: TextStyle(fontSize: 14, fontWeight: t.wSemiBold, color: t.textPrimary)),
+                  const SizedBox(height: 7),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
@@ -415,7 +745,7 @@ class _SettingsViewState extends State<SettingsView> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (store.quietHoursEnabled) ...[
-              SizedBox(width: 112, child: WinTextBox(controller: _quietCtrl, height: 30, placeholder: '00:30-07:30')),
+              SizedBox(width: 120, child: WinTextBox(controller: _quietCtrl, height: 30, placeholder: '00:30-07:30')),
               const SizedBox(width: 10),
             ],
             WinToggleSwitch(
@@ -445,15 +775,23 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ),
       ],
-    ];
-
-    final serverNotifySection = <Widget>[
-      _sectionHeading('服务端全局通知策略（热同步）', t),
+      const SizedBox(height: 10),
+      Align(
+        alignment: Alignment.centerRight,
+        child: WinButton(
+          icon: Icons.save_outlined,
+          label: _savingLocal ? '保存中…' : '保存本机通知设置',
+          onPressed: _savingLocal ? null : _saveLocalSettings,
+        ),
+      ),
+      const SizedBox(height: 22),
+      _sectionHeading('服务端全局推送策略（热同步）', t),
       WinSettingsRowCard(
         icon: Icons.campaign_outlined,
         title: '全局推送评分阈值',
         description: '影响服务端向飞书与移动端的统一触发门槛',
         trailing: WinComboBox<int>(
+          width: 112,
           value: store.serverMinScore.clamp(5, 10),
           items: [for (var s = 5; s <= 10; s++) (value: s, label: '≥ $s 分')],
           onChanged: (v) {
@@ -498,7 +836,7 @@ class _SettingsViewState extends State<SettingsView> {
           },
         ),
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: 10),
       Align(
         alignment: Alignment.centerRight,
         child: WinButton(
@@ -518,85 +856,21 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       ),
     ];
+  }
 
-    final accountSection = <Widget>[
-      _sectionHeading('账号与服务端节点', t),
-      Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: t.cardBg,
-          borderRadius: BorderRadius.circular(8),
-          border: t.cardBorder(),
-          boxShadow: t.cardShadows(),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
-                    color: t.accentSoft,
-                    borderRadius: BorderRadius.circular(99),
-                  ),
-                  child: Icon(Icons.person_outline_rounded, size: 18, color: t.accent),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
-                        style: TextStyle(fontSize: 14, fontWeight: t.wSemiBold, color: t.textPrimary),
-                      ),
-                      Text(
-                        store.isLegacyAuth ? '传统 Token 鉴权模式' : '云端端到端加密偏好同步已开启',
-                        style: TextStyle(fontSize: 12, color: t.textSecondary),
-                      ),
-                    ],
-                  ),
-                ),
-                if (!store.isLegacyAuth) ...[
-                  WinButton(label: '修改密码', onPressed: _openChangePasswordDialog),
-                  const SizedBox(width: 8),
-                ],
-                WinButton(
-                  variant: WinButtonVariant.danger,
-                  label: '退出登录',
-                  onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Text('服务端地址', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-            const SizedBox(height: 5),
-            WinTextBox(controller: _urlCtrl, placeholder: 'https://your-domain.example'),
-            if (store.isLegacyAuth) ...[
-              const SizedBox(height: 10),
-              Text('访问令牌 (Bearer Token)', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-              const SizedBox(height: 5),
-              WinTextBox(controller: _tokenCtrl, obscureText: true, placeholder: 'Bearer Token'),
-            ],
-            const SizedBox(height: 12),
-            Align(
-              alignment: Alignment.centerRight,
-              child: WinButton(
-                variant: WinButtonVariant.accent,
-                icon: Icons.save_outlined,
-                label: _savingLocal ? '保存并重连中…' : '保存节点与本机配置',
-                onPressed: _savingLocal ? null : _saveLocalSettings,
-              ),
-            ),
-          ],
-        ),
-      ),
-    ];
+  List<Widget> _desktopAiModels(IntelDesignTokens t, IntelWorkspaceStore store) {
+    final ms = store.modelSettings;
+    final providers = ms?.providers ?? const [];
+    final activeProv = providers.where((p) => p.name == store.selectedProvider).firstOrNull ??
+        (providers.isNotEmpty ? providers.first : null);
+    final modelOptions = activeProv?.models ?? const <String>[];
+    List<({String value, String label})> modelItems(String cur) {
+      final ids = <String>{...modelOptions, if (cur.isNotEmpty) cur};
+      return ids.map((id) => (value: id, label: id)).toList();
+    }
 
-    final modelsAndUsageSection = <Widget>[
-      _sectionHeading('AI 三槽位模型路由', t),
+    return [
+      _sectionHeading('三槽位模型路由', t),
       Container(
         decoration: BoxDecoration(
           color: t.cardBg,
@@ -611,7 +885,7 @@ class _SettingsViewState extends State<SettingsView> {
                 title: '模型服务商',
                 subtitle: '统一路由网关与 API 接入点',
                 picker: WinComboBox<String>(
-                  width: 210,
+                  width: 220,
                   value: activeProv!.name,
                   items: [for (final p in providers) (value: p.name, label: p.name)],
                   onChanged: (v) {
@@ -634,7 +908,7 @@ class _SettingsViewState extends State<SettingsView> {
               title: '初筛极速模型',
               subtitle: 'Fast · 秒级事件初筛、分类与打分',
               picker: WinComboBox<String>(
-                width: 210,
+                width: 220,
                 value: store.fastModel,
                 items: modelItems(store.fastModel),
                 onChanged: (v) {
@@ -650,7 +924,7 @@ class _SettingsViewState extends State<SettingsView> {
               title: '容错兜底模型',
               subtitle: 'Fallback · 限流或超时自动接管',
               picker: WinComboBox<String>(
-                width: 210,
+                width: 220,
                 value: store.fallbackModel,
                 items: modelItems(store.fallbackModel),
                 onChanged: (v) {
@@ -666,7 +940,7 @@ class _SettingsViewState extends State<SettingsView> {
               title: '深度研判模型',
               subtitle: 'Strong · 事件追问、历史复盘与内参',
               picker: WinComboBox<String>(
-                width: 210,
+                width: 220,
                 value: store.strongModel,
                 items: modelItems(store.strongModel),
                 onChanged: (v) {
@@ -686,7 +960,7 @@ class _SettingsViewState extends State<SettingsView> {
                 children: [
                   Expanded(
                     child: Text(
-                      '修改后实时生效，无需重启后端服务',
+                      '修改后实时热同步至后端，无需重启服务',
                       style: TextStyle(fontSize: 12, color: t.textSecondary),
                     ),
                   ),
@@ -712,76 +986,28 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
       ),
-    ];
-
-    final usageFullWidthSection = store.overview == null
-        ? const <Widget>[]
-        : <Widget>[
-            _sectionHeading('AI 订阅额度与本地 Token 消耗看板', t),
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: t.cardBg,
-                borderRadius: BorderRadius.circular(8),
-                border: t.cardBorder(),
-              ),
-              child: AiUsageCard(
-                usage: store.overview!.llmUsage,
-                refreshing: store.refreshingOverview,
-                onRefresh: () => store.loadOverview(refreshQuota: true),
-              ),
-            ),
-          ];
-
-    final shortcutsMiniCard = <Widget>[
-      _sectionHeading('快捷操作提示', t),
-      Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: t.cardBg,
-          borderRadius: BorderRadius.circular(8),
-          border: t.cardBorder(),
+      if (store.overview != null) ...[
+        const SizedBox(height: 22),
+        _sectionHeading('订阅额度与本地 Token 消耗看板', t),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: t.cardBg,
+            borderRadius: BorderRadius.circular(8),
+            border: t.cardBorder(),
+          ),
+          child: AiUsageCard(
+            usage: store.overview!.llmUsage,
+            refreshing: store.refreshingOverview,
+            onRefresh: () => store.loadOverview(refreshQuota: true),
+          ),
         ),
-        child: Wrap(
-          spacing: 14,
-          runSpacing: 8,
-          children: [
-            for (final (k, desc) in const [
-              ('J / K', '上下切换'),
-              ('1–6', '切分类'),
-              ('Space', '展开正文'),
-              ('B', '收藏'),
-              ('O', '原文'),
-              ('/', 'AI 追问'),
-              ('R', '刷新'),
-              ('Esc', '逐级返回'),
-            ])
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: t.surfaceSubtle,
-                      borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: t.borderControl),
-                    ),
-                    child: Text(
-                      k,
-                      style: TextStyle(fontSize: 11, fontFamily: 'Consolas', color: t.textPrimary),
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                  Text(desc, style: TextStyle(fontSize: 12, color: t.textSecondary)),
-                ],
-              ),
-          ],
-        ),
-      ),
+      ],
     ];
+  }
 
-    final otaSection = <Widget>[
-      _sectionHeading('版本与无缝 OTA 更新', t),
+  List<Widget> _desktopAbout(IntelDesignTokens t) {
+    return [
       WinSettingsRowCard(
         icon: Icons.system_update_outlined,
         title: 'informationHub v$kAppVersion',
@@ -793,93 +1019,27 @@ class _SettingsViewState extends State<SettingsView> {
           onPressed: _checkingUpdate ? null : _checkOtaUpdate,
         ),
       ),
-    ];
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
+      const SizedBox(height: 10),
+      Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text('更新源与兼容性', style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, color: t.textPrimary)),
+            const SizedBox(height: 6),
             Text(
-              '系统设置',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: t.wSemiBold,
-                fontVariations: t.varSemiBold,
-                color: t.textPrimary,
-              ),
+              '更新仓库：github.com/$kDefaultGithubRepo\n升级方式：Windows 自动下载 Setup 安装器覆盖更新，保留原登录态、加密凭据及全部筛选与通知策略。',
+              style: TextStyle(fontSize: 12.5, height: 1.6, color: t.textSecondary),
             ),
-            const Spacer(),
-            if (store.syncingCloudPrefs)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.8, color: t.accent)),
-                  const SizedBox(width: 6),
-                  Text('云端加密同步中…', style: TextStyle(fontSize: 12, color: t.accent)),
-                ],
-              ),
           ],
         ),
-        const SizedBox(height: 18),
-        if (twoCol) ...[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                flex: 11,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ...appearanceSection,
-                    const SizedBox(height: 20),
-                    ...localNotifySection,
-                    const SizedBox(height: 20),
-                    ...serverNotifySection,
-                  ],
-                ),
-              ),
-              const SizedBox(width: 18),
-              Expanded(
-                flex: 10,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ...accountSection,
-                    const SizedBox(height: 20),
-                    ...modelsAndUsageSection,
-                    const SizedBox(height: 20),
-                    ...otaSection,
-                    const SizedBox(height: 20),
-                    ...shortcutsMiniCard,
-                  ],
-                ),
-              ),
-            ],
-          ),
-          if (usageFullWidthSection.isNotEmpty) ...[
-            const SizedBox(height: 22),
-            ...usageFullWidthSection,
-          ],
-        ] else ...[
-          ...appearanceSection,
-          const SizedBox(height: 20),
-          ...accountSection,
-          const SizedBox(height: 20),
-          ...localNotifySection,
-          const SizedBox(height: 20),
-          ...serverNotifySection,
-          const SizedBox(height: 20),
-          ...modelsAndUsageSection,
-          if (usageFullWidthSection.isNotEmpty) ...[
-            const SizedBox(height: 20),
-            ...usageFullWidthSection,
-          ],
-          const SizedBox(height: 20),
-          ...otaSection,
-        ],
-      ],
-    );
+      ),
+    ];
   }
 
   Widget _sectionHeading(String text, IntelDesignTokens t) {
@@ -887,7 +1047,12 @@ class _SettingsViewState extends State<SettingsView> {
       padding: const EdgeInsets.only(bottom: 8),
       child: Text(
         text,
-        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.textPrimary),
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: t.wSemiBold,
+          fontVariations: t.varSemiBold,
+          color: t.textPrimary,
+        ),
       ),
     );
   }
@@ -946,10 +1111,10 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   // ---------------------------------------------------------------------------
-  // Mobile Material 3 Expressive Settings Body
+  // Mobile Material 3 Expressive Sub-Sections
   // ---------------------------------------------------------------------------
 
-  List<Widget> _buildMobileSettingsBody(IntelDesignTokens t, IntelWorkspaceStore store) {
+  List<Widget> _buildMobileActiveSection(IntelDesignTokens t, IntelWorkspaceStore store) {
     final ms = store.modelSettings;
     final providers = ms?.providers ?? const [];
     final activeProv = providers.where((p) => p.name == store.selectedProvider).firstOrNull ??
@@ -960,268 +1125,444 @@ class _SettingsViewState extends State<SettingsView> {
       return ids.map((id) => DropdownMenuItem(value: id, child: Text(id, overflow: TextOverflow.ellipsis))).toList();
     }
 
-    return [
-      Text('系统与偏好设置', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: t.textPrimary)),
-      const SizedBox(height: 14),
-      _MobileSettingsCard(
-        title: '账号与节点',
-        icon: Icons.dns_outlined,
-        children: [
-          Row(
+    switch (_activeSection) {
+      case _SettingsSectionId.appearance:
+        return [
+          _MobileSettingsCard(
+            title: '外观、动效与手势',
+            icon: Icons.palette_outlined,
             children: [
-              CircleAvatar(
-                radius: 18,
-                backgroundColor: t.accentSoft,
-                child: Icon(Icons.person_rounded, size: 19, color: t.accent),
+              SegmentedButton<ThemeMode>(
+                segments: const [
+                  ButtonSegment(value: ThemeMode.system, label: Text('系统')),
+                  ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
+                  ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
+                ],
+                selected: {store.themeMode},
+                onSelectionChanged: (s) => store.setThemeMode(s.first),
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
-                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
-                    Text(store.isLegacyAuth ? '传统 Token 模式' : '云端加密偏好同步',
-                        style: TextStyle(fontSize: 12, color: t.textSecondary)),
-                  ],
-                ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('高刷新率流畅动效'),
+                subtitle: Text('当前屏幕：${store.detectedRefreshHz.toStringAsFixed(0)} Hz'),
+                value: store.highFpsMotion,
+                onChanged: (v) => store.setHighFpsMotion(v),
               ),
-              if (!store.isLegacyAuth)
-                TextButton(onPressed: _openChangePasswordDialog, child: const Text('改密码')),
-              TextButton(
-                onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
-                style: TextButton.styleFrom(foregroundColor: t.danger),
-                child: const Text('退出'),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('减弱动效'),
+                value: store.reducedMotion,
+                onChanged: (v) => store.setReducedMotion(v),
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          TextField(controller: _urlCtrl, decoration: const InputDecoration(labelText: '服务端地址')),
-          if (store.isLegacyAuth) ...[
-            const SizedBox(height: 8),
-            TextField(controller: _tokenCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Bearer Token')),
-          ],
-          const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton(
-              onPressed: _savingLocal ? null : _saveLocalSettings,
-              child: Text(_savingLocal ? '保存中…' : '保存配置'),
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 12),
-      _MobileSettingsCard(
-        title: '外观、动效与手势',
-        icon: Icons.palette_outlined,
-        children: [
-          SegmentedButton<ThemeMode>(
-            segments: const [
-              ButtonSegment(value: ThemeMode.system, label: Text('系统')),
-              ButtonSegment(value: ThemeMode.light, label: Text('浅色')),
-              ButtonSegment(value: ThemeMode.dark, label: Text('深色')),
-            ],
-            selected: {store.themeMode},
-            onSelectionChanged: (s) => store.setThemeMode(s.first),
-          ),
-          const SizedBox(height: 8),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('高刷新率流畅动效'),
-            subtitle: Text('当前屏幕：${store.detectedRefreshHz.toStringAsFixed(0)} Hz'),
-            value: store.highFpsMotion,
-            onChanged: (v) => store.setHighFpsMotion(v),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('减弱动效'),
-            value: store.reducedMotion,
-            onChanged: (v) => store.setReducedMotion(v),
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('暂停实时流自动顶入'),
-            value: store.pauseAutoInsert,
-            onChanged: (v) => store.setPauseAutoInsert(v),
-          ),
-          if (Platform.isAndroid) ...[
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Android 前台保活通知'),
-              value: store.androidKeepAlive,
-              onChanged: (v) {
-                store.androidKeepAlive = v;
-                store.notifyLocalChange();
-              },
-            ),
-            const SizedBox(height: 6),
-            SegmentedButton<AndroidGestureMode>(
-              segments: const [
-                ButtonSegment(value: AndroidGestureMode.cardSwipe, label: Text('卡片左右滑')),
-                ButtonSegment(value: AndroidGestureMode.categoryPager, label: Text('横滑切分类')),
-              ],
-              selected: {store.androidGestureMode},
-              onSelectionChanged: (s) => store.setAndroidGestureMode(s.first),
-            ),
-          ],
-        ],
-      ),
-      const SizedBox(height: 12),
-      _MobileSettingsCard(
-        title: '本机通知与 FCM 诊断',
-        icon: Icons.notifications_active_outlined,
-        children: [
-          Text('最低提醒分数：≥ ${store.minPushScore} 分'),
-          Slider(
-            min: 5,
-            max: 10,
-            divisions: 5,
-            value: store.minPushScore.toDouble(),
-            onChanged: (v) {
-              store.minPushScore = v.round();
-              store.notifyLocalChange();
-            },
-          ),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: [
-              OutlinedButton(
-                onPressed: () {
-                  store.fireTestNotification();
-                  widget.onShowToast('已触发本地通知自检');
-                },
-                child: const Text('本地通知自检'),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('暂停实时流自动顶入'),
+                value: store.pauseAutoInsert,
+                onChanged: (v) => store.setPauseAutoInsert(v),
               ),
               if (Platform.isAndroid) ...[
-                OutlinedButton(
-                  onPressed: store.retryingFcm
-                      ? null
-                      : () async {
-                          final msg = await store.retryFcmToken();
-                          if (msg != null && msg.isNotEmpty) widget.onShowToast(msg);
-                        },
-                  child: const Text('刷新 FCM Token'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Android 前台保活通知'),
+                  value: store.androidKeepAlive,
+                  onChanged: (v) {
+                    store.androidKeepAlive = v;
+                    store.notifyLocalChange();
+                  },
                 ),
-                FilledButton.tonal(
-                  onPressed: store.testingFcm
+                const SizedBox(height: 6),
+                SegmentedButton<AndroidGestureMode>(
+                  segments: const [
+                    ButtonSegment(value: AndroidGestureMode.cardSwipe, label: Text('卡片左右滑')),
+                    ButtonSegment(value: AndroidGestureMode.categoryPager, label: Text('横滑切分类')),
+                  ],
+                  selected: {store.androidGestureMode},
+                  onSelectionChanged: (s) => store.setAndroidGestureMode(s.first),
+                ),
+              ],
+            ],
+          ),
+        ];
+
+      case _SettingsSectionId.account:
+        return [
+          _MobileSettingsCard(
+            title: '账号与节点',
+            icon: Icons.dns_outlined,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: t.accentSoft,
+                    child: Icon(Icons.person_rounded, size: 19, color: t.accent),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
+                        Text(store.isLegacyAuth ? '传统 Token 模式' : '云端加密偏好同步',
+                            style: TextStyle(fontSize: 12, color: t.textSecondary)),
+                      ],
+                    ),
+                  ),
+                  if (!store.isLegacyAuth)
+                    TextButton(onPressed: _openChangePasswordDialog, child: const Text('改密码')),
+                  TextButton(
+                    onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
+                    style: TextButton.styleFrom(foregroundColor: t.danger),
+                    child: const Text('退出'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(controller: _urlCtrl, decoration: const InputDecoration(labelText: '服务端地址')),
+              if (store.isLegacyAuth) ...[
+                const SizedBox(height: 8),
+                TextField(controller: _tokenCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Bearer Token')),
+              ],
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  onPressed: _savingLocal ? null : _saveLocalSettings,
+                  child: Text(_savingLocal ? '保存中…' : '保存配置'),
+                ),
+              ),
+            ],
+          ),
+        ];
+
+      case _SettingsSectionId.notifications:
+        return [
+          _MobileSettingsCard(
+            title: '本机通知与 FCM 诊断',
+            icon: Icons.notifications_active_outlined,
+            children: [
+              Text('最低提醒分数：≥ ${store.minPushScore} 分'),
+              Slider(
+                min: 5,
+                max: 10,
+                divisions: 5,
+                value: store.minPushScore.toDouble(),
+                onChanged: (v) {
+                  store.minPushScore = v.round();
+                  store.notifyLocalChange();
+                },
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton(
+                    onPressed: () {
+                      store.fireTestNotification();
+                      widget.onShowToast('已触发本地通知自检');
+                    },
+                    child: const Text('本地通知自检'),
+                  ),
+                  if (Platform.isAndroid) ...[
+                    OutlinedButton(
+                      onPressed: store.retryingFcm
+                          ? null
+                          : () async {
+                              final msg = await store.retryFcmToken();
+                              if (msg != null && msg.isNotEmpty) widget.onShowToast(msg);
+                            },
+                      child: const Text('刷新 FCM Token'),
+                    ),
+                    FilledButton.tonal(
+                      onPressed: store.testingFcm
+                          ? null
+                          : () async {
+                              try {
+                                final msg = await store.testFcmPush(delaySec: 5);
+                                if (msg.isNotEmpty) widget.onShowToast(msg);
+                              } catch (e) {
+                                widget.onShowToast('FCM 测试失败：$e');
+                              }
+                            },
+                      child: const Text('5秒后息屏 FCM 测试'),
+                    ),
+                    TextButton(
+                      onPressed: () => NativeNotifier.instance.openAndroidNotificationSettings(),
+                      child: const Text('系统通知权限'),
+                    ),
+                    TextButton(
+                      onPressed: () => NativeNotifier.instance.openAndroidBatterySettings(),
+                      child: const Text('电池白名单'),
+                    ),
+                  ],
+                ],
+              ),
+              if (Platform.isAndroid) ...[
+                const SizedBox(height: 6),
+                Text('FCM：${FcmService.instance.statusNote}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          _MobileSettingsCard(
+            title: '服务端全局推送策略',
+            icon: Icons.campaign_outlined,
+            children: [
+              Text('全局最低分：≥ ${store.serverMinScore} 分'),
+              Slider(
+                min: 5,
+                max: 10,
+                divisions: 5,
+                value: store.serverMinScore.toDouble(),
+                onChanged: (v) {
+                  store.serverMinScore = v.round();
+                  store.notifyLocalChange();
+                },
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('飞书群机器人实时推送'),
+                value: store.serverEnableFeishu,
+                onChanged: (v) {
+                  store.serverEnableFeishu = v;
+                  store.notifyLocalChange();
+                },
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('事件二次核验追推'),
+                value: store.serverEnableVerify,
+                onChanged: (v) {
+                  store.serverEnableVerify = v;
+                  store.notifyLocalChange();
+                },
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('每日早晚内参定时推送'),
+                value: store.serverEnableDailyDigest,
+                onChanged: (v) {
+                  store.serverEnableDailyDigest = v;
+                  store.notifyLocalChange();
+                },
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonal(
+                  onPressed: store.savingNotifyPolicy
                       ? null
                       : () async {
                           try {
-                            final msg = await store.testFcmPush(delaySec: 5);
-                            if (msg.isNotEmpty) widget.onShowToast(msg);
+                            final msg = await store.saveNotificationPolicy();
+                            widget.onShowToast(msg);
                           } catch (e) {
-                            widget.onShowToast('FCM 测试失败：$e');
+                            widget.onShowToast('保存失败：$e');
                           }
                         },
-                  child: const Text('5秒后息屏 FCM 测试'),
+                  child: Text(store.savingNotifyPolicy ? '同步中…' : '热同步全局策略'),
                 ),
-                TextButton(
-                  onPressed: () => NativeNotifier.instance.openAndroidNotificationSettings(),
-                  child: const Text('系统通知权限'),
-                ),
-                TextButton(
-                  onPressed: () => NativeNotifier.instance.openAndroidBatterySettings(),
-                  child: const Text('电池白名单'),
-                ),
-              ],
+              ),
             ],
           ),
-          if (Platform.isAndroid) ...[
-            const SizedBox(height: 6),
-            Text('FCM：${FcmService.instance.statusNote}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-          ],
-        ],
-      ),
-      const SizedBox(height: 12),
-      _MobileSettingsCard(
-        title: 'AI 三槽位模型路由',
-        icon: Icons.memory_rounded,
-        children: [
-          DropdownButtonFormField<String>(
-            initialValue: store.fastModel.isNotEmpty ? store.fastModel : null,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: '初筛模型 (Fast)'),
-            items: buildItems(store.fastModel),
-            onChanged: (v) {
-              if (v == null) return;
-              store.fastModel = v;
-              store.notifyLocalChange();
-            },
-          ),
-          const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
-            initialValue: store.fallbackModel.isNotEmpty ? store.fallbackModel : null,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: '兜底模型 (Fallback)'),
-            items: buildItems(store.fallbackModel),
-            onChanged: (v) {
-              if (v == null) return;
-              store.fallbackModel = v;
-              store.notifyLocalChange();
-            },
-          ),
-          const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
-            initialValue: store.strongModel.isNotEmpty ? store.strongModel : null,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: '深度模型 (Strong)'),
-            items: buildItems(store.strongModel),
-            onChanged: (v) {
-              if (v == null) return;
-              store.strongModel = v;
-              store.notifyLocalChange();
-            },
-          ),
-          const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerRight,
-            child: FilledButton.tonal(
-              onPressed: store.savingModels
-                  ? null
-                  : () async {
-                      try {
-                        final msg = await store.saveModelSettings();
-                        widget.onShowToast(msg);
-                      } catch (e) {
-                        widget.onShowToast('保存失败：$e');
-                      }
-                    },
-              child: Text(store.savingModels ? '同步中…' : '热同步模型'),
-            ),
-          ),
-        ],
-      ),
-      if (store.overview != null) ...[
-        const SizedBox(height: 12),
-        AiUsageCard(
-          usage: store.overview!.llmUsage,
-          refreshing: store.refreshingOverview,
-          onRefresh: () => store.loadOverview(refreshQuota: true),
-        ),
-      ],
-      const SizedBox(height: 12),
-      _MobileSettingsCard(
-        title: '版本与无缝 OTA 升级',
-        icon: Icons.system_update_outlined,
-        children: [
-          Row(
+        ];
+
+      case _SettingsSectionId.ai:
+        return [
+          _MobileSettingsCard(
+            title: 'AI 三槽位模型路由',
+            icon: Icons.memory_rounded,
             children: [
-              Expanded(
-                child: Text('informationHub v$kAppVersion',
-                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
+              DropdownButtonFormField<String>(
+                initialValue: store.fastModel.isNotEmpty ? store.fastModel : null,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: '初筛模型 (Fast)'),
+                items: buildItems(store.fastModel),
+                onChanged: (v) {
+                  if (v == null) return;
+                  store.fastModel = v;
+                  store.notifyLocalChange();
+                },
               ),
-              FilledButton.icon(
-                onPressed: _checkingUpdate ? null : _checkOtaUpdate,
-                icon: const Icon(Icons.update_rounded, size: 17),
-                label: Text(_checkingUpdate ? '检查中…' : '检查更新'),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: store.fallbackModel.isNotEmpty ? store.fallbackModel : null,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: '兜底模型 (Fallback)'),
+                items: buildItems(store.fallbackModel),
+                onChanged: (v) {
+                  if (v == null) return;
+                  store.fallbackModel = v;
+                  store.notifyLocalChange();
+                },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: store.strongModel.isNotEmpty ? store.strongModel : null,
+                isExpanded: true,
+                decoration: const InputDecoration(labelText: '深度模型 (Strong)'),
+                items: buildItems(store.strongModel),
+                onChanged: (v) {
+                  if (v == null) return;
+                  store.strongModel = v;
+                  store.notifyLocalChange();
+                },
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.tonal(
+                  onPressed: store.savingModels
+                      ? null
+                      : () async {
+                          try {
+                            final msg = await store.saveModelSettings();
+                            widget.onShowToast(msg);
+                          } catch (e) {
+                            widget.onShowToast('保存失败：$e');
+                          }
+                        },
+                  child: Text(store.savingModels ? '同步中…' : '热同步模型'),
+                ),
               ),
             ],
           ),
-        ],
+          if (store.overview != null) ...[
+            const SizedBox(height: 12),
+            AiUsageCard(
+              usage: store.overview!.llmUsage,
+              refreshing: store.refreshingOverview,
+              onRefresh: () => store.loadOverview(refreshQuota: true),
+            ),
+          ],
+        ];
+
+      case _SettingsSectionId.about:
+        return [
+          _MobileSettingsCard(
+            title: '版本与无缝 OTA 升级',
+            icon: Icons.system_update_outlined,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('informationHub v$kAppVersion',
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
+                        const SizedBox(height: 2),
+                        Text('应用内下载 APK 并原地覆盖升级', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+                      ],
+                    ),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _checkingUpdate ? null : _checkOtaUpdate,
+                    icon: const Icon(Icons.update_rounded, size: 17),
+                    label: Text(_checkingUpdate ? '检查中…' : '检查更新'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ];
+    }
+  }
+}
+
+class _DesktopSubNavItem extends StatefulWidget {
+  const _DesktopSubNavItem({
+    required this.section,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _SettingsSectionId section;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_DesktopSubNavItem> createState() => _DesktopSubNavItemState();
+}
+
+class _DesktopSubNavItemState extends State<_DesktopSubNavItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final bg = widget.selected
+        ? t.selectedBg
+        : (_hovered ? t.surfaceSubtleHover : Colors.transparent);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Stack(
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    widget.selected ? widget.section.activeIcon : widget.section.icon,
+                    size: 17,
+                    color: widget.selected ? t.accent : t.textSecondary,
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.section.title,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: widget.selected ? t.wSemiBold : t.wMedium,
+                            fontVariations: widget.selected ? t.varSemiBold : t.varMedium,
+                            color: widget.selected ? t.accent : t.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          widget.section.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (widget.selected)
+              Positioned(
+                left: 0,
+                top: 12,
+                bottom: 12,
+                child: Container(
+                  width: 3,
+                  decoration: BoxDecoration(
+                    color: t.accent,
+                    borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
-    ];
+    );
   }
 }
 
