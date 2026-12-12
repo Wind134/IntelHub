@@ -78,3 +78,42 @@ func TestExtractArticleFromHTMLEnglishAndPaywallDomain(t *testing.T) {
 		t.Fatalf("expected paywall status for wsj.com, got %s", wall.Status)
 	}
 }
+
+func TestExtractArticleSkipsSiteQuickBriefAndDrillsIntoArticleContent(t *testing.T) {
+	huxiuHTML := `<!doctype html>
+<html>
+<head><meta property="og:title" content="猪肉卖不动了？11月生猪价跌破9元/公斤" /></head>
+<body>
+  <div class="article-wrap">
+    <div class="article__quickbrief-card">
+      <p><strong>要点 1. 猪价创新低</strong> 这是网站自带的 AI 速览卡片内容，不应混入正文开头。</p>
+      <div class="article__quickbrief-entry__label-text"><strong>速览</strong></div>
+    </div>
+    <div class="article__header">
+      <span>2026-12-12 15:31</span>
+      <h1>猪肉卖不动了？11月生猪价跌破9元/公斤</h1>
+      <span>时代周报</span>
+    </div>
+    <div class="article__content auto-height">
+      <p>11月生猪价格仍然不乐观。截至12月11日，已有多家生猪养殖企业陆续发布11月销售简报。</p>
+      <p>根据统计数据，牧原股份销售商品猪598.9万头，环比小幅上涨，同比下降9.29%，行业去产能进程持续推进。</p>
+      <img src="https://img.huxiu.com/2026/pig.jpg" alt="养殖场配图" />
+    </div>
+  </div>
+</body>
+</html>`
+
+	art := ExtractArticleFromHTML([]byte(huxiuHTML), "text/html; charset=utf-8", "https://www.huxiu.com/article/4912974.html", false)
+	if art.Status != "ok" {
+		t.Fatalf("expected ok, got %s (%s)", art.Status, art.ErrorMsg)
+	}
+	if strings.Contains(art.ContentMD, "AI 速览") || strings.Contains(art.ContentMD, "要点 1.") || strings.Contains(art.ContentMD, "2026-12-12 15:31") {
+		t.Fatalf("quickbrief/header leaked into article body:\n%s", art.ContentMD)
+	}
+	if !strings.HasPrefix(art.ContentMD, "11月生猪价格仍然不乐观") {
+		t.Fatalf("expected clean body start, got:\n%s", art.ContentMD)
+	}
+	if len(art.Images) != 1 || art.Images[0] != "https://img.huxiu.com/2026/pig.jpg" {
+		t.Fatalf("expected body image preserved, got %#v", art.Images)
+	}
+}

@@ -39,8 +39,10 @@ var (
 		"twitter.com",
 	}
 
+	reExactBodyAttr = regexp.MustCompile(`(?i)(^|[\s_-])(article__content|article-content|article_content|article-body|article__body|articleBody|articleDetailContent|post-content|post_content|entry-content|rich_media_content|story-body|news-content|detail-content|paragraph)($|[\s])`)
 	rePositiveClass = regexp.MustCompile(`(?i)(article|post|entry|story|content|main|body|text|detail|paragraph|rich_media|markdown|prose)`)
-	reNegativeClass = regexp.MustCompile(`(?i)(comment|sidebar|side-bar|related|recommend|footer|header|navbar|nav-|menu|breadcrumb|share|social|advert|ad-|ads-|banner|popup|modal|cookie|copyright|disclaimer|author-card|subscribe|newsletter|qrcode|qr-code|toolbar|tag-list|tags|pagination|pager)`)
+	reStrictNoise   = regexp.MustCompile(`(?i)(quickbrief|ai-summary|ai_summary|article-summary|summary-box|brief-entry|article__header|article-header|article-meta|article-info|article__meta|article__top|article__bottom|article__comment|post-meta|post-header|comment|sidebar|side-bar|related|recommend|breadcrumb|share-bar|social-share|advert|ad-box|ads-box|banner|popup|modal|cookie|copyright|disclaimer|author-card|subscribe|newsletter|qrcode|qr-code|toolbar|tag-list|pagination|pager)`)
+	reNegativeClass = regexp.MustCompile(`(?i)(footer|header|navbar|nav-|menu|share|social|ad-|ads-|tags)`)
 	reNoiseImage    = regexp.MustCompile(`(?i)(logo|icon|avatar|emoji|smiley|qrcode|qr_code|erweima|weixin|wechat_qr|badge|pixel|spacer|blank\.gif|1x1|loading\.gif|placeholder|tracker|analytics|doubleclick|googlesyndication|adserver)`)
 	reBoilerplate   = regexp.MustCompile(`(?i)(版权声明|免责声明|未经授权禁止转载|扫码关注|长按识别二维码|关注公众号|点击阅读原文|下载.*客户端|本文来自.*不代表.*立场|all rights reserved|subscribe to continue reading|already a subscriber|sign in to continue|enable javascript and cookies)`)
 	rePaywallHint   = regexp.MustCompile(`(?i)(subscribe to read|subscribers only|already a subscriber|create a free account to continue|this article is for subscribers|paywall|请登录后查看全文|开通会员阅读全文)`)
@@ -160,9 +162,10 @@ func ExtractArticleFromHTML(rawBytes []byte, contentType, baseURLStr string, tra
 	var images []string
 	if bestNode != nil && bestScore > 25 {
 		conv := &mdConverter{
-			baseURL:  baseURL,
-			tradZh:   tradZh,
-			seenImgs: map[string]bool{},
+			baseURL:   baseURL,
+			tradZh:    tradZh,
+			pageTitle: art.Title,
+			seenImgs:  map[string]bool{},
 		}
 		conv.walk(bestNode, false)
 		md = conv.finish()
@@ -312,13 +315,54 @@ func isSkippableSubtree(n *html.Node) bool {
 		return true
 	}
 	idClass := getAttr(n, "id") + " " + getAttr(n, "class")
-	if strings.TrimSpace(idClass) != "" && reNegativeClass.MatchString(idClass) && !rePositiveClass.MatchString(idClass) {
-		return true
+	if strings.TrimSpace(idClass) != "" {
+		if reStrictNoise.MatchString(idClass) {
+			return true
+		}
+		if reNegativeClass.MatchString(idClass) && !rePositiveClass.MatchString(idClass) {
+			return true
+		}
 	}
 	return false
 }
 
+func isExactBodyNode(n *html.Node) bool {
+	if n.Type != html.ElementNode {
+		return false
+	}
+	if strings.EqualFold(getAttr(n, "itemprop"), "articleBody") {
+		return true
+	}
+	idClass := strings.TrimSpace(getAttr(n, "id") + " " + getAttr(n, "class"))
+	return idClass != "" && reExactBodyAttr.MatchString(idClass)
+}
+
 func pickBestContentNode(root *html.Node) (*html.Node, float64) {
+	// Pass 1: prefer explicit semantic article body containers (e.g. .article__content, #paragraph, .entry-content)
+	var exactBest *html.Node
+	exactScore := -1.0
+	var walkExact func(*html.Node)
+	walkExact = func(n *html.Node) {
+		if isSkippableSubtree(n) {
+			return
+		}
+		if isExactBodyNode(n) {
+			sc := scoreCandidateNode(n)
+			if sc > exactScore {
+				exactScore = sc
+				exactBest = n
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walkExact(c)
+		}
+	}
+	walkExact(root)
+	if exactBest != nil && exactScore >= 40 {
+		return refineInnermostContentNode(exactBest), exactScore
+	}
+
+	// Pass 2: generic Readability scoring across structural containers
 	var best *html.Node
 	bestScore := -1.0
 
@@ -342,7 +386,63 @@ func pickBestContentNode(root *html.Node) (*html.Node, float64) {
 		}
 	}
 	walk(root)
+	if best != nil {
+		best = refineInnermostContentNode(best)
+	}
 	return best, bestScore
+}
+
+// refineInnermostContentNode drills into a tighter child container when it already holds >= 75%
+// of the parent's paragraph text, stripping sibling headers, AI summaries, and toolbars.
+func refineInnermostContentNode(n *html.Node) *html.Node {
+	for depth := 0; depth < 6; depth++ {
+		parentText := candidateParagraphChars(n)
+		if parentText < 120 {
+			return n
+		}
+		var tighter *html.Node
+		bestChildText := 0
+		for ch := n.FirstChild; ch != nil; ch = ch.NextSibling {
+			if ch.Type != html.ElementNode || isSkippableSubtree(ch) {
+				continue
+			}
+			switch ch.Data {
+			case "div", "section", "article", "main":
+				ct := candidateParagraphChars(ch)
+				if ct > bestChildText && float64(ct) >= float64(parentText)*0.75 {
+					bestChildText = ct
+					tighter = ch
+				}
+			}
+		}
+		if tighter == nil {
+			return n
+		}
+		n = tighter
+	}
+	return n
+}
+
+func candidateParagraphChars(n *html.Node) int {
+	total := 0
+	var walk func(*html.Node)
+	walk = func(cur *html.Node) {
+		if isSkippableSubtree(cur) {
+			return
+		}
+		if cur.Type == html.ElementNode && (cur.Data == "p" || cur.Data == "blockquote" || cur.Data == "li") {
+			t := strings.TrimSpace(nodeText(cur))
+			if r := len([]rune(t)); r >= 18 {
+				total += r
+			}
+			return
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return total
 }
 
 func scoreCandidateNode(n *html.Node) float64 {
@@ -414,11 +514,12 @@ func scoreCandidateNode(n *html.Node) float64 {
 }
 
 type mdConverter struct {
-	baseURL  *url.URL
-	tradZh   bool
-	buf      strings.Builder
-	images   []string
-	seenImgs map[string]bool
+	baseURL   *url.URL
+	tradZh    bool
+	pageTitle string
+	buf       strings.Builder
+	images    []string
+	seenImgs  map[string]bool
 }
 
 func (c *mdConverter) ensureBlankLine() {
@@ -482,9 +583,16 @@ func (c *mdConverter) walk(n *html.Node, inPre bool) {
 	}
 
 	switch n.Data {
-	case "h1", "h2":
+	case "h1":
 		text := CleanText(nodeText(n), c.tradZh)
-		if text != "" && !reBoilerplate.MatchString(text) {
+		// Skip duplicate H1 matching the article title (already rendered by the client header)
+		if text != "" && !reBoilerplate.MatchString(text) && !isDuplicateTitleHeading(text, c.pageTitle) {
+			c.ensureBlankLine()
+			c.buf.WriteString("## " + text + "\n\n")
+		}
+	case "h2":
+		text := CleanText(nodeText(n), c.tradZh)
+		if text != "" && !reBoilerplate.MatchString(text) && !isDuplicateTitleHeading(text, c.pageTitle) {
 			c.ensureBlankLine()
 			c.buf.WriteString("## " + text + "\n\n")
 		}
@@ -824,4 +932,13 @@ func detectLanguage(text string) string {
 		return "en"
 	}
 	return "other"
+}
+
+func isDuplicateTitleHeading(heading, pageTitle string) bool {
+	h := strings.TrimSpace(strings.ToLower(heading))
+	t := strings.TrimSpace(strings.ToLower(pageTitle))
+	if h == "" || t == "" {
+		return false
+	}
+	return h == t || strings.HasPrefix(t, h) || strings.HasPrefix(h, t)
 }
