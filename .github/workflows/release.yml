@@ -79,6 +79,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Ensure unzip available for flutter-action
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            if (Test-Path "C:\Program Files\Git\usr\bin\unzip.exe") {
+              Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\Git\usr\bin"
+            } else {
+              choco install unzip -y --no-progress
+            }
+          }
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -120,6 +130,7 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -153,12 +164,21 @@ jobs:
         working-directory: client
         run: |
           flutter pub get
-          flutter build apk --release --target-platform android-arm64 \
-            --build-name="${{ needs.meta.outputs.version }}" \
-            --build-number="${{ needs.meta.outputs.build_number }}" \
-            --dart-define="APP_VERSION=${{ needs.meta.outputs.version }}" \
-            --dart-define="GITHUB_REPO=${{ github.repository }}" \
-            --dart-define="DEFAULT_SERVER_URL=${{ secrets.DEFAULT_SERVER_URL }}"
+          for attempt in 1 2 3; do
+            if flutter build apk --release --target-platform android-arm64 \
+              --build-name="${{ needs.meta.outputs.version }}" \
+              --build-number="${{ needs.meta.outputs.build_number }}" \
+              --dart-define="APP_VERSION=${{ needs.meta.outputs.version }}" \
+              --dart-define="GITHUB_REPO=${{ github.repository }}" \
+              --dart-define="DEFAULT_SERVER_URL=${{ secrets.DEFAULT_SERVER_URL }}"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "Gradle build failed (attempt $attempt), retrying in 20s..."
+            sleep 20
+          done
           mkdir -p ../artifacts
           cp build/app/outputs/flutter-apk/app-release.apk \
             "../artifacts/informationHub-${{ needs.meta.outputs.tag }}-android-arm64.apk"
