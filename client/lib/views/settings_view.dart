@@ -489,33 +489,32 @@ class _SettingsViewState extends State<SettingsView> {
       const SizedBox(height: 6),
       WinSettingsRowCard(
         title: '每日早晚内参定时推送',
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            WinToggleSwitch(
-              value: store.serverEnableDailyDigest,
-              reducedMotion: store.reducedMotion,
-              onChanged: (v) {
-                store.serverEnableDailyDigest = v;
-                store.notifyLocalChange();
-              },
-            ),
-            const SizedBox(width: 14),
-            WinButton(
-              variant: WinButtonVariant.accent,
-              label: store.savingNotifyPolicy ? '同步中…' : '热同步策略',
-              onPressed: store.savingNotifyPolicy
-                  ? null
-                  : () async {
-                      try {
-                        final msg = await store.saveNotificationPolicy();
-                        widget.onShowToast(msg);
-                      } catch (e) {
-                        widget.onShowToast('保存服务端通知策略失败：$e');
-                      }
-                    },
-            ),
-          ],
+        trailing: WinToggleSwitch(
+          value: store.serverEnableDailyDigest,
+          reducedMotion: store.reducedMotion,
+          onChanged: (v) {
+            store.serverEnableDailyDigest = v;
+            store.notifyLocalChange();
+          },
+        ),
+      ),
+      const SizedBox(height: 8),
+      Align(
+        alignment: Alignment.centerRight,
+        child: WinButton(
+          variant: WinButtonVariant.accent,
+          icon: Icons.cloud_upload_outlined,
+          label: store.savingNotifyPolicy ? '同步中…' : '热同步全局策略',
+          onPressed: store.savingNotifyPolicy
+              ? null
+              : () async {
+                  try {
+                    final msg = await store.saveNotificationPolicy();
+                    widget.onShowToast(msg);
+                  } catch (e) {
+                    widget.onShowToast('保存服务端通知策略失败：$e');
+                  }
+                },
         ),
       ),
     ];
@@ -713,23 +712,72 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
       ),
-      if (store.overview != null) ...[
-        const SizedBox(height: 14),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: t.cardBg,
-            borderRadius: BorderRadius.circular(8),
-            border: t.cardBorder(),
-            boxShadow: t.cardShadows(),
-          ),
-          child: AiUsageCard(
-            usage: store.overview!.llmUsage,
-            refreshing: store.refreshingOverview,
-            onRefresh: () => store.loadOverview(refreshQuota: true),
-          ),
+    ];
+
+    final usageFullWidthSection = store.overview == null
+        ? const <Widget>[]
+        : <Widget>[
+            _sectionHeading('AI 订阅额度与本地 Token 消耗看板', t),
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(
+                color: t.cardBg,
+                borderRadius: BorderRadius.circular(8),
+                border: t.cardBorder(),
+              ),
+              child: AiUsageCard(
+                usage: store.overview!.llmUsage,
+                refreshing: store.refreshingOverview,
+                onRefresh: () => store.loadOverview(refreshQuota: true),
+              ),
+            ),
+          ];
+
+    final shortcutsMiniCard = <Widget>[
+      _sectionHeading('快捷操作提示', t),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: t.cardBorder(),
         ),
-      ],
+        child: Wrap(
+          spacing: 14,
+          runSpacing: 8,
+          children: [
+            for (final (k, desc) in const [
+              ('J / K', '上下切换'),
+              ('1–6', '切分类'),
+              ('Space', '展开正文'),
+              ('B', '收藏'),
+              ('O', '原文'),
+              ('/', 'AI 追问'),
+              ('R', '刷新'),
+              ('Esc', '逐级返回'),
+            ])
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: t.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: t.borderControl),
+                    ),
+                    child: Text(
+                      k,
+                      style: TextStyle(fontSize: 11, fontFamily: 'Consolas', color: t.textPrimary),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(desc, style: TextStyle(fontSize: 12, color: t.textSecondary)),
+                ],
+              ),
+          ],
+        ),
+      ),
     ];
 
     final otaSection = <Widget>[
@@ -774,7 +822,7 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
         const SizedBox(height: 18),
-        if (twoCol)
+        if (twoCol) ...[
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -802,12 +850,18 @@ class _SettingsViewState extends State<SettingsView> {
                     ...modelsAndUsageSection,
                     const SizedBox(height: 20),
                     ...otaSection,
+                    const SizedBox(height: 20),
+                    ...shortcutsMiniCard,
                   ],
                 ),
               ),
             ],
-          )
-        else ...[
+          ),
+          if (usageFullWidthSection.isNotEmpty) ...[
+            const SizedBox(height: 22),
+            ...usageFullWidthSection,
+          ],
+        ] else ...[
           ...appearanceSection,
           const SizedBox(height: 20),
           ...accountSection,
@@ -817,6 +871,10 @@ class _SettingsViewState extends State<SettingsView> {
           ...serverNotifySection,
           const SizedBox(height: 20),
           ...modelsAndUsageSection,
+          if (usageFullWidthSection.isNotEmpty) ...[
+            const SizedBox(height: 20),
+            ...usageFullWidthSection,
+          ],
           const SizedBox(height: 20),
           ...otaSection,
         ],
