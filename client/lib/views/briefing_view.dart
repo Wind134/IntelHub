@@ -52,6 +52,16 @@ class _BriefingViewState extends State<BriefingView> {
     });
   }
 
+  String _digestPreview(String md) {
+    final lines = md
+        .split('\n')
+        .map((l) => l.replaceAll(RegExp(r'^[#>\-\*\d\.\s]+'), '').replaceAll('**', '').trim())
+        .where((l) => l.length >= 6 && !l.startsWith('|') && !l.startsWith('---'))
+        .toList();
+    if (lines.isEmpty) return '';
+    return lines.take(2).join(' · ');
+  }
+
   Future<void> _generateToday() async {
     try {
       final msg = await widget.store.generateTodayDigest();
@@ -194,73 +204,98 @@ class _BriefingViewState extends State<BriefingView> {
                         itemBuilder: (_, i) {
                           final d = store.digests[i];
                           final selected = widget.isDesktop && store.selectedDigest?.id == d.id;
+                          final preview = _digestPreview(d.contentMd);
+                          final cardRadius = BorderRadius.circular(widget.isDesktop ? 8 : 18);
                           return Stack(
                             children: [
-                              Material(
-                                color: selected ? t.selectedBg : t.cardBg,
-                                borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-                                  hoverColor: t.hoverBg,
-                                  onTap: () {
-                                    store.selectDigest(d);
-                                    if (widget.isDesktop) {
-                                      if (_readerCtrl.hasClients) _readerCtrl.jumpTo(0);
-                                    } else {
-                                      _openMobileReader(d);
-                                    }
-                                  },
-                                  child: Container(
-                                    padding: EdgeInsets.all(widget.isDesktop ? 13 : 16),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-                                      border: selected
-                                          ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
-                                          : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
-                                      boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Row(
-                                          children: [
-                                            Container(
-                                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                                              decoration: BoxDecoration(
-                                                color: i == 0 ? t.amberSoft : t.accentSoft,
-                                                borderRadius: BorderRadius.circular(widget.isDesktop ? 4 : 999),
-                                                border: i == 0 && widget.isDesktop
-                                                    ? Border.all(color: t.scoreHighBorder)
-                                                    : null,
-                                              ),
-                                              child: Text(
-                                                d.digestDate,
-                                                style: TextStyle(
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: i == 0 ? t.amber : t.accent,
+                              Container(
+                                decoration: BoxDecoration(
+                                  color: selected ? t.selectedBg : t.cardBg,
+                                  borderRadius: cardRadius,
+                                  border: selected
+                                      ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
+                                      : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
+                                  boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: InkWell(
+                                    borderRadius: cardRadius,
+                                    hoverColor: t.hoverBg,
+                                    onTap: () {
+                                      store.selectDigest(d);
+                                      if (widget.isDesktop) {
+                                        if (_readerCtrl.hasClients) _readerCtrl.jumpTo(0);
+                                      } else {
+                                        _openMobileReader(d);
+                                      }
+                                    },
+                                    child: Padding(
+                                      padding: EdgeInsets.fromLTRB(
+                                        widget.isDesktop ? 14 : 16,
+                                        widget.isDesktop ? 12 : 14,
+                                        widget.isDesktop ? 14 : 16,
+                                        widget.isDesktop ? 12 : 14,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: i == 0 ? t.amberSoft : t.accentSoft,
+                                                  borderRadius: BorderRadius.circular(widget.isDesktop ? 4 : 999),
+                                                  border: i == 0 && widget.isDesktop
+                                                      ? Border.all(color: t.scoreHighBorder)
+                                                      : null,
+                                                ),
+                                                child: Text(
+                                                  d.digestDate,
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: i == 0 ? t.amber : t.accent,
+                                                  ),
                                                 ),
                                               ),
+                                              const Spacer(),
+                                              Text(
+                                                '${d.eventCount} 条情报',
+                                                style: TextStyle(fontSize: 12, color: t.textTertiary),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 7),
+                                          Text(
+                                            d.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: widget.isDesktop ? 14 : 15.5,
+                                              fontWeight: t.wSemiBold,
+                                              fontVariations: t.varSemiBold,
+                                              color: t.textPrimary,
                                             ),
-                                            const Spacer(),
+                                          ),
+                                          if (preview.isNotEmpty) ...[
+                                            const SizedBox(height: 4),
                                             Text(
-                                              '${d.eventCount} 条情报',
-                                              style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                                              preview,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                height: 1.48,
+                                                fontVariations: t.varRegular,
+                                                color: t.textSecondary,
+                                              ),
                                             ),
                                           ],
-                                        ),
-                                        const SizedBox(height: 6),
-                                        Text(
-                                          d.title,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: widget.isDesktop ? 13.5 : 15.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: t.textPrimary,
-                                          ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),

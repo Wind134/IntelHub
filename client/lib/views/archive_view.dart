@@ -522,74 +522,84 @@ class _ArchiveViewState extends State<ArchiveView> {
         final selected = widget.isDesktop && store.selectedEvent?.id == ev.id;
         final isRead = store.isRead(ev.id);
 
+        final cardRadius = BorderRadius.circular(widget.isDesktop ? 8 : 18);
         return Stack(
           children: [
-            Material(
-              color: selected ? t.selectedBg : t.cardBg,
-              borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-                hoverColor: t.hoverBg,
-                onTap: () {
-                  if (widget.isDesktop) {
-                    store.selectEvent(ev, markAsRead: true);
-                  } else {
-                    widget.onOpenMobileDetail?.call(ev, list);
-                  }
-                },
-                child: Container(
-                  padding: EdgeInsets.fromLTRB(widget.isDesktop ? 14 : 14, 10, 12, 10),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-                    border: selected
-                        ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
-                        : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
-                    boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          ScoreTierBadge(score: ev.score, compact: true),
-                          const SizedBox(width: 6),
-                          Text(
-                            ev.categoryLabel,
-                            style: TextStyle(fontSize: 11.5, color: t.textSecondary),
-                          ),
-                          const Spacer(),
-                          if (ev.isBookmarked) ...[
-                            Icon(Icons.bookmark_rounded, size: 14, color: t.amberBar),
-                            const SizedBox(width: 4),
+            Container(
+              decoration: BoxDecoration(
+                color: selected ? t.selectedBg : t.cardBg,
+                borderRadius: cardRadius,
+                border: selected
+                    ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
+                    : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
+                boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  borderRadius: cardRadius,
+                  hoverColor: t.hoverBg,
+                  onTap: () {
+                    if (widget.isDesktop) {
+                      store.selectEvent(ev, markAsRead: true);
+                    } else {
+                      widget.onOpenMobileDetail?.call(ev, list);
+                    }
+                  },
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(widget.isDesktop ? 14 : 14, 10, 12, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            ScoreTierBadge(score: ev.score, compact: true),
+                            const SizedBox(width: 6),
+                            Text(
+                              ev.categoryLabel,
+                              style: TextStyle(fontSize: 12, color: t.textSecondary),
+                            ),
+                            const Spacer(),
+                            if (ev.isBookmarked) ...[
+                              Icon(Icons.bookmark_rounded, size: 14, color: t.amberBar),
+                              const SizedBox(width: 4),
+                            ],
+                            Text(
+                              formatExactTime(ev.publishedAt),
+                              style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                            ),
                           ],
-                          Text(
-                            formatExactTime(ev.publishedAt),
-                            style: TextStyle(fontSize: 11, color: t.textTertiary),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 5),
-                      Text(
-                        ev.zhTitle,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: widget.isDesktop ? 13.5 : 15,
-                          fontWeight: isRead ? FontWeight.w500 : FontWeight.w600,
-                          height: 1.4,
-                          color: isRead ? t.readTitle : t.textPrimary,
                         ),
-                      ),
-                      if (ev.summary.isNotEmpty) ...[
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 5),
                         Text(
-                          ev.summary.replaceAll(RegExp(r'\s+'), ' ').trim(),
+                          ev.zhTitle,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, height: 1.45, color: t.textSecondary),
+                          style: TextStyle(
+                            fontSize: widget.isDesktop ? 14 : 15,
+                            fontWeight: (selected || !isRead) ? t.wSemiBold : t.wMedium,
+                            fontVariations: (selected || !isRead) ? t.varSemiBold : t.varMedium,
+                            height: 1.44,
+                            color: (selected || !isRead) ? t.textPrimary : t.readTitle,
+                          ),
                         ),
+                        if (ev.summary.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            ev.summary.replaceAll(RegExp(r'\s+'), ' ').trim(),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.48,
+                              fontVariations: t.varRegular,
+                              color: t.textSecondary,
+                            ),
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
