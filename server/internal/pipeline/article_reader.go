@@ -27,7 +27,7 @@ const (
 )
 
 var (
-	fullArticleClient = NewSafeHTTPClient(12 * time.Second)
+	fullArticleClient = NewSafeHTTPClient(20 * time.Second)
 
 	hardWallDomains = []string{
 		"wsj.com",
@@ -41,8 +41,8 @@ var (
 
 	reExactBodyAttr = regexp.MustCompile(`(?i)(^|[\s_-])(article__content|article-content|article_content|article-body|article__body|articleBody|articleDetailContent|post-content|post_content|entry-content|rich_media_content|story-body|news-content|detail-content|paragraph)($|[\s])`)
 	rePositiveClass = regexp.MustCompile(`(?i)(article|post|entry|story|content|main|body|text|detail|paragraph|rich_media|markdown|prose)`)
-	reStrictNoise   = regexp.MustCompile(`(?i)(quickbrief|ai-summary|ai_summary|article-summary|summary-box|brief-entry|article__header|article-header|article-meta|article-info|article__meta|article__top|article__bottom|article__comment|post-meta|post-header|comment|sidebar|side-bar|related|recommend|breadcrumb|share-bar|social-share|advert|ad-box|ads-box|banner|popup|modal|cookie|copyright|disclaimer|author-card|subscribe|newsletter|qrcode|qr-code|toolbar|tag-list|pagination|pager)`)
-	reNegativeClass = regexp.MustCompile(`(?i)(footer|header|navbar|nav-|menu|share|social|ad-|ads-|tags)`)
+	reStrictNoise   = regexp.MustCompile(`(?i)(quickbrief|ai-summary|ai_summary|article-summary|summary-box|brief-entry|article__header|article-header|article-meta|article-info|article__meta|article__comment|comment-list|comment-box|sidebar|side-bar|related-list|related-news|recommend-list|breadcrumb|share-bar|social-share|advert|ad-box|ads-box|banner|popup|modal|cookie|copyright|disclaimer|author-card|subscribe|newsletter|qrcode|qr-code|toolbar|tag-list|pagination|pager)`)
+	reNegativeClass = regexp.MustCompile(`(?i)(comment|related|recommend|footer|header|navbar|nav-|menu|share|social|ad-|ads-|tags)`)
 	reNoiseImage    = regexp.MustCompile(`(?i)(logo|icon|avatar|emoji|smiley|qrcode|qr_code|erweima|weixin|wechat_qr|badge|pixel|spacer|blank\.gif|1x1|loading\.gif|placeholder|tracker|analytics|doubleclick|googlesyndication|adserver)`)
 	reBoilerplate   = regexp.MustCompile(`(?i)(版权声明|免责声明|未经授权禁止转载|扫码关注|长按识别二维码|关注公众号|点击阅读原文|下载.*客户端|本文来自.*不代表.*立场|all rights reserved|subscribe to continue reading|already a subscriber|sign in to continue|enable javascript and cookies)`)
 	rePaywallHint   = regexp.MustCompile(`(?i)(subscribe to read|subscribers only|already a subscriber|create a free account to continue|this article is for subscribers|paywall|请登录后查看全文|开通会员阅读全文)`)
@@ -79,7 +79,7 @@ func FetchFullArticleWithClient(ctx context.Context, client *http.Client, rawURL
 		}
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, trimmed, nil)
 	if err != nil {

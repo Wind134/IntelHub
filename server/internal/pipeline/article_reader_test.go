@@ -94,10 +94,12 @@ func TestExtractArticleSkipsSiteQuickBriefAndDrillsIntoArticleContent(t *testing
       <h1>猪肉卖不动了？11月生猪价跌破9元/公斤</h1>
       <span>时代周报</span>
     </div>
-    <div class="article__content auto-height">
-      <p>11月生猪价格仍然不乐观。截至12月11日，已有多家生猪养殖企业陆续发布11月销售简报。</p>
-      <p>根据统计数据，牧原股份销售商品猪598.9万头，环比小幅上涨，同比下降9.29%，行业去产能进程持续推进。</p>
-      <img src="https://img.huxiu.com/2026/pig.jpg" alt="养殖场配图" />
+    <div class="article__bottom-content">
+      <div class="article__content auto-height">
+        <p>11月生猪价格仍然不乐观。截至12月11日，已有多家生猪养殖企业陆续发布11月销售简报。</p>
+        <p>根据统计数据，牧原股份销售商品猪598.9万头，环比小幅上涨，同比下降9.29%，行业去产能进程持续推进。</p>
+        <img src="https://img.huxiu.com/2026/pig.jpg" alt="养殖场配图" />
+      </div>
     </div>
   </div>
 </body>
