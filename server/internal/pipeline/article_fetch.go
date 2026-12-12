@@ -20,12 +20,24 @@ var (
 )
 
 func newSafeArticleClient() *http.Client {
-	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	return NewSafeHTTPClient(5 * time.Second)
+}
+
+// NewSafeHTTPClient builds an SSRF-safe HTTP client restricted to public unicast IPs and HTTP(S).
+func NewSafeHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dialTimeout := 4 * time.Second
+	if timeout < dialTimeout {
+		dialTimeout = timeout
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout}
 	return &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout: timeout,
 		Transport: &http.Transport{
-			TLSHandshakeTimeout:   4 * time.Second,
-			ResponseHeaderTimeout: 4 * time.Second,
+			TLSHandshakeTimeout:   dialTimeout,
+			ResponseHeaderTimeout: timeout,
 			IdleConnTimeout:       30 * time.Second,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				host, port, err := net.SplitHostPort(addr)

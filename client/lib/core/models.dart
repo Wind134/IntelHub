@@ -279,6 +279,71 @@ class EventThreadMsg {
       );
 }
 
+class EventArticle {
+  final int eventId;
+  final String eventCode;
+  final String canonicalUrl;
+  final String status; // ok | paywall | failed
+  final String title;
+  final String byline;
+  final String siteName;
+  final String leadImage;
+  final String language; // zh | en | other
+  final String contentMd;
+  final String translatedMd;
+  final List<String> images;
+  final int charCount;
+  final String errorMsg;
+  final int fetchedAt;
+  final int translatedAt;
+  final bool cached;
+
+  const EventArticle({
+    required this.eventId,
+    required this.eventCode,
+    required this.canonicalUrl,
+    required this.status,
+    required this.title,
+    required this.byline,
+    required this.siteName,
+    required this.leadImage,
+    required this.language,
+    required this.contentMd,
+    required this.translatedMd,
+    required this.images,
+    required this.charCount,
+    required this.errorMsg,
+    required this.fetchedAt,
+    required this.translatedAt,
+    required this.cached,
+  });
+
+  bool get isOk => status == 'ok' && contentMd.trim().isNotEmpty;
+  bool get isPaywall => status == 'paywall';
+  bool get hasTranslation => translatedMd.trim().isNotEmpty;
+  bool get isForeignLanguage => language == 'en' || language == 'other';
+
+  factory EventArticle.fromJson(Map<String, dynamic> j) => EventArticle(
+        eventId: (j['event_id'] as num?)?.toInt() ?? 0,
+        eventCode: (j['event_code'] as String?) ?? '',
+        canonicalUrl: (j['canonical_url'] as String?) ?? '',
+        status: (j['status'] as String?) ?? 'failed',
+        title: (j['title'] as String?) ?? '',
+        byline: (j['byline'] as String?) ?? '',
+        siteName: (j['site_name'] as String?) ?? '',
+        leadImage: (j['lead_image'] as String?) ?? '',
+        language: (j['language'] as String?) ?? 'zh',
+        contentMd: (j['content_md'] as String?) ?? '',
+        translatedMd: (j['translated_md'] as String?) ?? '',
+        images: ((j['images'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        charCount: (j['char_count'] as num?)?.toInt() ?? 0,
+        errorMsg: (j['error_msg'] as String?) ?? '',
+        fetchedAt: (j['fetched_at'] as num?)?.toInt() ?? 0,
+        translatedAt: (j['translated_at'] as num?)?.toInt() ?? 0,
+        cached: (j['cached'] as bool?) ?? false,
+      );
+}
+
 class DailyDigest {
   final int id;
   final String digestDate;

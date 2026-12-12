@@ -39,12 +39,16 @@ type Server struct {
 	feishu   *notifier.FeishuNotifier
 	fcm      *notifier.FCMNotifier
 
-	policyMu      sync.RWMutex
-	policy        model.NotificationPolicy
-	authLimiter   *authRateLimiter
-	streamTickets *streamTicketStore
-	digestMu      sync.Mutex
-	startedAt     time.Time
+	policyMu         sync.RWMutex
+	policy           model.NotificationPolicy
+	authLimiter      *authRateLimiter
+	streamTickets    *streamTicketStore
+	digestMu         sync.Mutex
+	startedAt        time.Time
+	imageProxyClient *http.Client
+	imageSignKey     []byte
+	articleFetchMu   sync.Mutex
+	articleFetchWait map[int64]*articleFetchCall
 }
 
 func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client, en *pipeline.Enricher, feishu *notifier.FeishuNotifier, fcm *notifier.FCMNotifier) *Server {
@@ -52,17 +56,19 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 	if minScore <= 0 {
 		minScore = 8
 	}
-	return &Server{
-		cfg:           cfg,
-		store:         st,
-		hub:           hub,
-		scorer:        sc,
-		enricher:      en,
-		feishu:        feishu,
-		fcm:           fcm,
-		authLimiter:   newAuthRateLimiter(),
-		streamTickets: newStreamTicketStore(),
-		startedAt:     time.Now(),
+	s := &Server{
+		cfg:              cfg,
+		store:            st,
+		hub:              hub,
+		scorer:           sc,
+		enricher:         en,
+		feishu:           feishu,
+		fcm:              fcm,
+		authLimiter:      newAuthRateLimiter(),
+		streamTickets:    newStreamTicketStore(),
+		startedAt:        time.Now(),
+		imageProxyClient: pipeline.NewSafeHTTPClient(12 * time.Second),
+		articleFetchWait: make(map[int64]*articleFetchCall),
 		policy: model.NotificationPolicy{
 			MinPushScore:           minScore,
 			Categories:             []string{"finance", "ai", "bigtech", "world"},
@@ -71,6 +77,15 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 			EnableDailyDigest:      true,
 		},
 	}
+	s.imageSignKey = s.initArticleImageSignKey()
+	if st != nil && !st.IsReadOnly() {
+		go func() {
+			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = st.PruneOldArticles(pctx, articleCachePruneAge)
+		}()
+	}
+	return s
 }
 
 func (s *Server) GetNotificationPolicy() model.NotificationPolicy {
@@ -358,6 +373,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/events", s.auth(s.handleListEvents))
 	mux.HandleFunc("GET /api/v1/events/search", s.auth(s.handleSearchEvents))
 	mux.HandleFunc("GET /api/v1/events/{code}", s.auth(s.handleGetEvent))
+	mux.HandleFunc("GET /api/v1/events/{code}/article", s.auth(s.handleGetEventArticle))
+	mux.HandleFunc("POST /api/v1/events/{code}/article/translate", s.auth(s.handleTranslateEventArticle))
+	mux.HandleFunc("GET /api/v1/article-image", s.handleArticleImageProxy)
 	mux.HandleFunc("PATCH /api/v1/events/{code}/bookmark", s.auth(s.handleBookmark))
 	mux.HandleFunc("POST /api/v1/events/{code}/ask", s.auth(s.handleAskEvent))
 	mux.HandleFunc("POST /api/v1/history/ask", s.auth(s.handleAskHistory))
@@ -821,6 +839,17 @@ func (s *Server) handleAskEvent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		var articleNotes string
+		if cachedArt, aerr := s.store.GetEventArticle(r.Context(), ev.ID); aerr == nil && cachedArt != nil && cachedArt.Status == "ok" && cachedArt.ContentMD != "" {
+			plain := pipeline.StripArticleMarkdownImages(cachedArt.ContentMD)
+			if r := []rune(plain); len(r) > 4500 {
+				plain = string(r[:4500]) + "…"
+			}
+			if plain != "" {
+				articleNotes = "\n\n【已抓取原文全文】\n" + plain
+			}
+		}
+
 		emitStatus("正在连接模型深度研判…")
 		sysPrompt := fmt.Sprintf(`你是用户的专属金融与科技深度情报官。请基于以下已入库的突发情报给出专业、克制、结构化的中文深度分析（使用 Markdown）。
 事件编号：%s
@@ -830,9 +859,9 @@ func (s *Server) handleAskEvent(w http.ResponseWriter, r *http.Request) {
 正文摘要：%s
 AI 初评影响：%s
 多源核验状态：%s (%s)
-原文链接：%s%s`,
+原文链接：%s%s%s`,
 			ev.EventCode, ev.ZhTitle, ev.RawTitle, ev.Category, ev.Score, ev.Summary, ev.ImpactAnalysis,
-			ev.VerificationStatus, ev.VerificationNote, ev.CanonicalURL, searchNotes)
+			ev.VerificationStatus, ev.VerificationNote, ev.CanonicalURL, articleNotes, searchNotes)
 
 		onDone := func(full, modelUsed string) {
 			_ = s.store.AppendThreadMessage(context.Background(), ev.ID, "user", req.Question, "")

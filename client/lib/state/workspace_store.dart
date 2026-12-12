@@ -128,6 +128,19 @@ class AiEventSession {
   bool get hasActivity => asking || threads.isNotEmpty || streamingText.isNotEmpty;
 }
 
+/// Per-event full-text article reading & bilingual translation state.
+class ArticleReadState {
+  ArticleReadState(this.eventCode);
+
+  final String eventCode;
+  EventArticle? article;
+  bool loading = false;
+  bool translating = false;
+  bool showFullMode = false;
+  bool showTranslated = false;
+  String? error;
+}
+
 /// Stacked in-pane entity timeline drill-down item (WinUI desktop & M3 mobile).
 class DrillDownEntry {
   DrillDownEntry({
@@ -162,10 +175,11 @@ class IntelWorkspaceStore extends ChangeNotifier {
   bool pauseAutoInsert = false;
   AndroidGestureMode androidGestureMode = AndroidGestureMode.cardSwipe;
   double detectedRefreshHz = 60.0;
-  // Local-only typography preferences (kept per OS so Windows/Android fonts never conflict)
+  // Local-only typography & reader preferences (kept per OS so Windows/Android never conflict)
   String uiFontFamily = '';
   double uiFontScale = 1.0;
   int uiFontWeightBoost = 0; // 0 = standard, 1 = slightly bolder against AA thinness
+  bool articleNoImageMode = false;
 
   // Navigation & Auth
   bool bootstrapped = false;
@@ -200,6 +214,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
   List<IntelEvent> selectedRelated = [];
   bool loadingDetail = false;
   final Map<String, AiEventSession> _aiSessions = {};
+  final Map<String, ArticleReadState> _articleStates = {};
   final Map<int, bool> summaryExpandedById = {};
   final List<DrillDownEntry> drillStack = [];
 
@@ -327,6 +342,74 @@ class IntelWorkspaceStore extends ChangeNotifier {
     return _aiSessions.putIfAbsent(eventCode, () => AiEventSession(eventCode));
   }
 
+  ArticleReadState articleStateFor(String eventCode) {
+    return _articleStates.putIfAbsent(eventCode, () => ArticleReadState(eventCode));
+  }
+
+  Future<void> loadEventArticle(IntelEvent ev, {bool refresh = false}) async {
+    final st = articleStateFor(ev.eventCode);
+    st.showFullMode = true;
+    if (!refresh && st.article != null && st.article!.isOk) {
+      _safeNotify();
+      return;
+    }
+    if (st.loading) {
+      _safeNotify();
+      return;
+    }
+    st.loading = true;
+    st.error = null;
+    _safeNotify();
+    try {
+      final art = await api.fetchEventArticle(ev.eventCode, refresh: refresh);
+      st.article = art;
+      if (!art.isOk) {
+        st.error = art.errorMsg.isNotEmpty ? art.errorMsg : '未能提取该网页全文';
+      } else if (art.hasTranslation && art.isForeignLanguage) {
+        st.showTranslated = true;
+      }
+    } catch (e) {
+      st.error = e.toString().replaceFirst('HttpException: ', '');
+    } finally {
+      st.loading = false;
+      _safeNotify();
+    }
+  }
+
+  Future<void> translateEventArticle(IntelEvent ev, {bool force = false}) async {
+    final st = articleStateFor(ev.eventCode);
+    if (st.translating) return;
+    if (!force && st.article != null && st.article!.hasTranslation) {
+      st.showFullMode = true;
+      st.showTranslated = true;
+      _safeNotify();
+      return;
+    }
+    st.translating = true;
+    st.error = null;
+    _safeNotify();
+    try {
+      final art = await api.translateEventArticle(ev.eventCode, force: force);
+      st.article = art;
+      st.showFullMode = true;
+      st.showTranslated = art.hasTranslation;
+    } catch (e) {
+      final msg = e.toString().replaceFirst('HttpException: ', '');
+      st.error = msg;
+      onSystemMessage?.call('全文精译失败：$msg');
+    } finally {
+      st.translating = false;
+      _safeNotify();
+    }
+  }
+
+  void toggleArticleViewMode(String eventCode, {bool? fullMode, bool? translated}) {
+    final st = articleStateFor(eventCode);
+    if (fullMode != null) st.showFullMode = fullMode;
+    if (translated != null) st.showTranslated = translated;
+    _safeNotify();
+  }
+
   void updateAiDraft(String eventCode, String text) {
     sessionFor(eventCode).draft = text;
   }
@@ -358,6 +441,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     uiFontFamily = (prefs.getString('ui_font_family') ?? '').trim();
     uiFontScale = (prefs.getDouble('ui_font_scale') ?? 1.0).clamp(0.90, 1.20);
     uiFontWeightBoost = (prefs.getInt('ui_font_weight_boost') ?? 0).clamp(0, 1);
+    articleNoImageMode = prefs.getBool('article_no_image_mode') ?? false;
 
     final savedRead = prefs.getStringList('read_event_ids_v1');
     if (savedRead != null) {
@@ -586,6 +670,14 @@ class IntelWorkspaceStore extends ChangeNotifier {
     await prefs.remove('ui_font_family');
     await prefs.remove('ui_font_scale');
     await prefs.remove('ui_font_weight_boost');
+  }
+
+  Future<void> setArticleNoImageMode(bool enabled) async {
+    if (articleNoImageMode == enabled) return;
+    articleNoImageMode = enabled;
+    _safeNotify();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('article_no_image_mode', enabled);
   }
 
   void setNavIndex(int idx) {

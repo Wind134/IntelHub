@@ -266,6 +266,8 @@ class _M3DetailPageState extends State<M3DetailPage> {
                         onToggleExpanded: () => widget.store.toggleSummaryExpanded(ev.id),
                         reducedMotion: widget.store.reducedMotion,
                         isDesktop: false,
+                        store: widget.store,
+                        onOpenExternal: ev.canonicalUrl.isEmpty ? null : () => showOriginalSourceDialog(context, ev),
                       ),
                       if (ev.entities.isNotEmpty) ...[
                         const SizedBox(height: 18),

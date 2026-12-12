@@ -609,6 +609,17 @@ class _SettingsViewState extends State<SettingsView> {
           onChanged: (v) => store.setUiFontWeightBoost(v),
         ),
       ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.hide_image_outlined,
+        title: '原文无图省流模式',
+        description: '站内阅读原文时默认折叠配图，点击占位条可按需单独展开',
+        trailing: WinToggleSwitch(
+          value: store.articleNoImageMode,
+          reducedMotion: store.reducedMotion,
+          onChanged: (v) => store.setArticleNoImageMode(v),
+        ),
+      ),
       const SizedBox(height: 22),
       _sectionHeading('全局键盘快捷键', t),
       Container(
@@ -1331,6 +1342,13 @@ class _SettingsViewState extends State<SettingsView> {
                 subtitle: const Text('偏细字体下提升正文对比与阅读清晰度'),
                 value: store.uiFontWeightBoost > 0,
                 onChanged: (v) => store.setUiFontWeightBoost(v ? 1 : 0),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('原文无图省流模式'),
+                subtitle: const Text('阅读原文时默认折叠配图，点按可单独加载'),
+                value: store.articleNoImageMode,
+                onChanged: (v) => store.setArticleNoImageMode(v),
               ),
             ],
           ),

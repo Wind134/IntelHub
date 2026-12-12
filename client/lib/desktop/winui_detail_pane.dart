@@ -215,6 +215,8 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                           onToggleExpanded: () => store.toggleSummaryExpanded(ev.id),
                           reducedMotion: store.reducedMotion,
                           isDesktop: true,
+                          store: store,
+                          onOpenExternal: ev.canonicalUrl.isEmpty ? null : () => widget.onOpenSource(ev),
                         ),
                         if (ev.entities.isNotEmpty) ...[
                           const SizedBox(height: 16),

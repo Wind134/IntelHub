@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:intel_hub_client/core/api_client.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/markdown_view.dart';
 import 'package:intel_hub_client/core/models.dart';
@@ -246,6 +247,48 @@ void main() {
       expect(varTokens.useVariableFontAxis, isTrue);
       expect(varTokens.varRegular?.first.value, equals(490));
       expect(varTokens.varSemiBold?.first.value, equals(700));
+    });
+  });
+
+  group('Full article reader & no-image mode', () {
+    test('parses EventArticle and resolves relative proxy media URLs', () {
+      final art = EventArticle.fromJson({
+        'event_id': 42,
+        'event_code': 'EVT-42',
+        'canonical_url': 'https://example.com/post',
+        'status': 'ok',
+        'title': 'Sample',
+        'language': 'en',
+        'content_md': 'Hello\n\n![chart](/api/v1/article-image?url=a&sig=b)',
+        'translated_md': '你好\n\n![图表](/api/v1/article-image?url=a&sig=b)',
+        'images': ['/api/v1/article-image?url=a&sig=b'],
+        'char_count': 300,
+        'cached': true,
+      });
+      expect(art.isOk, isTrue);
+      expect(art.isForeignLanguage, isTrue);
+      expect(art.hasTranslation, isTrue);
+
+      final api = IntelApiClient(baseUrl: 'https://intel.example.com/', apiToken: '');
+      expect(
+        api.resolveMediaUrl('/api/v1/article-image?url=a&sig=b'),
+        equals('https://intel.example.com/api/v1/article-image?url=a&sig=b'),
+      );
+    });
+
+    testWidgets('IntelMarkdownView collapses embedded images when showImages is false', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: IntelMarkdownView(
+              data: '正文段落\n\n![架构图](/api/v1/article-image?url=x&sig=y)',
+              baseUrl: 'https://intel.example.com',
+              showImages: false,
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('已省流隐藏配图：架构图'), findsOneWidget);
     });
   });
 }

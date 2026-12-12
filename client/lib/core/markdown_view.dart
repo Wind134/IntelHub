@@ -76,12 +76,98 @@ String _fixBoldOutsideCode(String segment) {
   return out.toString();
 }
 
-/// Theme-aware GFM Markdown renderer (headings, bold, lists, tables, blockquotes, links, selectable)
-/// unified for AI follow-up threads, Historical RAG reports, and Daily Digests.
+/// Theme-aware GFM Markdown renderer (headings, bold, lists, tables, blockquotes, links,
+/// proxied rounded images with tap-to-zoom lightbox, selectable) unified for AI threads,
+/// Historical RAG reports, Daily Digests, and Full Article Reader.
 class IntelMarkdownView extends StatelessWidget {
   final String data;
+  final String? baseUrl;
+  final bool showImages;
 
-  const IntelMarkdownView({super.key, required this.data});
+  const IntelMarkdownView({
+    super.key,
+    required this.data,
+    this.baseUrl,
+    this.showImages = true,
+  });
+
+  String _resolveUrl(Uri uri) {
+    final raw = uri.toString().trim();
+    if (raw.isEmpty) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) {
+      return raw;
+    }
+    final cleanBase = (baseUrl ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+    if (cleanBase.isEmpty) return raw;
+    if (raw.startsWith('/')) return '$cleanBase$raw';
+    return '$cleanBase/$raw';
+  }
+
+  void _openLightbox(BuildContext context, String imageUrl, String? alt) {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.82),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(20),
+        elevation: 0,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            InteractiveViewer(
+              minScale: 0.8,
+              maxScale: 4.5,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.network(
+                  imageUrl,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('图片加载失败', style: TextStyle(color: Colors.white70)),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 4,
+              right: 4,
+              child: Material(
+                color: Colors.black54,
+                shape: const CircleBorder(),
+                child: IconButton(
+                  tooltip: '关闭预览',
+                  icon: const Icon(Icons.close_rounded, color: Colors.white, size: 20),
+                  onPressed: () => Navigator.pop(ctx),
+                ),
+              ),
+            ),
+            if (alt != null && alt.trim().isNotEmpty)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 8,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      alt.trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: Colors.white),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -99,6 +185,18 @@ class IntelMarkdownView extends StatelessWidget {
       data: normalized,
       selectable: true,
       softLineBreak: true,
+      imageBuilder: (uri, title, alt) {
+        final resolved = _resolveUrl(uri);
+        if (resolved.isEmpty || (!resolved.startsWith('http://') && !resolved.startsWith('https://'))) {
+          return const SizedBox.shrink();
+        }
+        return _ArticleEmbeddedImage(
+          imageUrl: resolved,
+          alt: alt ?? title,
+          showByDefault: showImages,
+          onTapZoom: () => _openLightbox(context, resolved, alt ?? title),
+        );
+      },
       onTapLink: (_, href, __) {
         if (href != null && href.isNotEmpty) {
           final uri = Uri.tryParse(href);
@@ -156,6 +254,139 @@ class IntelMarkdownView extends StatelessWidget {
         tableBorder: TableBorder.all(color: cs.outline, width: 0.8, borderRadius: BorderRadius.circular(6)),
         tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         tableHeadAlign: TextAlign.left,
+      ),
+    );
+  }
+}
+
+class _ArticleEmbeddedImage extends StatefulWidget {
+  const _ArticleEmbeddedImage({
+    required this.imageUrl,
+    required this.showByDefault,
+    required this.onTapZoom,
+    this.alt,
+  });
+
+  final String imageUrl;
+  final bool showByDefault;
+  final VoidCallback onTapZoom;
+  final String? alt;
+
+  @override
+  State<_ArticleEmbeddedImage> createState() => _ArticleEmbeddedImageState();
+}
+
+class _ArticleEmbeddedImageState extends State<_ArticleEmbeddedImage> {
+  late bool _revealed;
+
+  @override
+  void initState() {
+    super.initState();
+    _revealed = widget.showByDefault;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ArticleEmbeddedImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.showByDefault != widget.showByDefault) {
+      _revealed = widget.showByDefault;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final caption = (widget.alt ?? '').trim();
+
+    if (!_revealed) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => setState(() => _revealed = true),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: t.surfaceLow,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.image_outlined, size: 15, color: t.accent),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      caption.isNotEmpty ? '已省流隐藏配图：$caption（点击加载）' : '已省流隐藏配图（点击加载）',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: t.textSecondary),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: widget.onTapZoom,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 460),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: t.surfaceLow,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: t.borderSubtle),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.network(
+                    widget.imageUrl,
+                    fit: BoxFit.contain,
+                    loadingBuilder: (context, child, progress) {
+                      if (progress == null) return child;
+                      return Container(
+                        height: 150,
+                        width: double.infinity,
+                        alignment: Alignment.center,
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: t.accent,
+                            value: progress.expectedTotalBytes != null && progress.expectedTotalBytes! > 0
+                                ? progress.cumulativeBytesLoaded / progress.expectedTotalBytes!
+                                : null,
+                          ),
+                        ),
+                      );
+                    },
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (caption.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Text(
+              caption,
+              style: TextStyle(fontSize: 11.5, color: t.textTertiary, height: 1.4),
+            ),
+          ],
+        ],
       ),
     );
   }
