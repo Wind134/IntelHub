@@ -127,8 +127,9 @@ class _ImpactRow extends StatelessWidget {
             child: Text(
               label,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: t.wSemiBold,
+                fontVariations: t.varSemiBold,
                 color: t.textSecondary,
                 height: 1.58,
               ),
@@ -139,9 +140,10 @@ class _ImpactRow extends StatelessWidget {
             child: SelectableText(
               value,
               style: TextStyle(
-                fontSize: isDesktop ? 13 : 14,
+                fontSize: isDesktop ? 13.5 : 14,
+                fontVariations: t.varRegular,
                 color: t.textPrimary,
-                height: 1.56,
+                height: 1.58,
               ),
             ),
           ),

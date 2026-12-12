@@ -208,6 +208,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
               style: TextStyle(
                 fontSize: widget.isDesktop ? 13 : 13.5,
                 fontWeight: active ? t.wSemiBold : t.wMedium,
+                fontVariations: active ? t.varSemiBold : t.varMedium,
                 color: textColor,
               ),
             ),

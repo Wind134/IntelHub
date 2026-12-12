@@ -184,6 +184,7 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                           style: TextStyle(
                             fontSize: 20,
                             fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
                             height: 1.38,
                             color: t.textPrimary,
                           ),
@@ -192,7 +193,12 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                           const SizedBox(height: 5),
                           SelectableText(
                             ev.rawTitle,
-                            style: TextStyle(fontSize: 13, height: 1.48, color: t.textSecondary),
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontVariations: t.varRegular,
+                              height: 1.48,
+                              color: t.textSecondary,
+                            ),
                           ),
                         ],
                         const SizedBox(height: 7),

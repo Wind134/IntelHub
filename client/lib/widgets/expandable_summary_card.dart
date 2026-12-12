@@ -170,6 +170,7 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
                             style: TextStyle(
                               fontSize: widget.isDesktop ? 14 : 15,
                               height: widget.isDesktop ? 1.75 : 1.78,
+                              fontVariations: t.varRegular,
                               color: t.textPrimary,
                             ),
                           ),

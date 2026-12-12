@@ -8,9 +8,10 @@ import '../design/design_tokens.dart';
 /// - Windows/Desktop -> WinUI 3 (Fluent 2 Mica + Layering)
 /// - Android/Mobile  -> Material 3 Expressive (Tonal Elevation + Large Radius)
 class AppTheme {
-  static String? get _fontFamily => Platform.isWindows ? 'Microsoft YaHei UI' : null;
-  static List<String>? get _fontFallback =>
-      Platform.isWindows ? const ['Segoe UI', 'Microsoft YaHei', 'Segoe UI Emoji'] : null;
+  static String? get _fontFamily => Platform.isWindows ? 'Noto Sans SC' : null;
+  static List<String>? get _fontFallback => Platform.isWindows
+      ? const ['Segoe UI Variable', 'Microsoft YaHei UI', 'Segoe UI', 'Segoe UI Emoji']
+      : null;
 
   static const PageTransitionsTheme _pageTransitions = PageTransitionsTheme(
     builders: {
@@ -26,20 +27,22 @@ class AppTheme {
       letterSpacing: 0,
       color: primary,
     );
-    // Microsoft YaHei UI ships native w400 (Regular) & w700 (Bold); avoid faux w500/w600 blur on Windows.
-    final labelWeight = Platform.isWindows ? FontWeight.w400 : FontWeight.w500;
-    final boldWeight = Platform.isWindows ? FontWeight.w700 : FontWeight.w600;
+    // On Windows 11, Noto Sans SC Variable Font supports continuous wght axes (440/520/650),
+    // eliminating Skia grayscale AA thinness while degrading cleanly to YaHei UI on Win10.
+    final winRegularVar = Platform.isWindows ? const [FontVariation.weight(440)] : null;
+    final winMediumVar = Platform.isWindows ? const [FontVariation.weight(520)] : null;
+    final winSemiBoldVar = Platform.isWindows ? const [FontVariation.weight(650)] : null;
     return TextTheme(
-      headlineSmall: base.copyWith(fontSize: 20, fontWeight: boldWeight, height: 1.38),
-      titleLarge: base.copyWith(fontSize: 18, fontWeight: boldWeight, height: 1.38),
-      titleMedium: base.copyWith(fontSize: 15, fontWeight: boldWeight, height: 1.42),
-      titleSmall: base.copyWith(fontSize: 14, fontWeight: boldWeight, height: 1.42),
-      bodyLarge: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, height: 1.65),
-      bodyMedium: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, height: 1.58),
-      bodySmall: base.copyWith(fontSize: 12, fontWeight: FontWeight.w400, height: 1.48, color: secondary),
-      labelLarge: base.copyWith(fontSize: 13, fontWeight: labelWeight),
-      labelMedium: base.copyWith(fontSize: 12, fontWeight: labelWeight, color: secondary),
-      labelSmall: base.copyWith(fontSize: 11, fontWeight: labelWeight, color: secondary),
+      headlineSmall: base.copyWith(fontSize: 20, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.38),
+      titleLarge: base.copyWith(fontSize: 18, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.38),
+      titleMedium: base.copyWith(fontSize: 15, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.42),
+      titleSmall: base.copyWith(fontSize: 14, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.42),
+      bodyLarge: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, fontVariations: winRegularVar, height: 1.66),
+      bodyMedium: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, fontVariations: winRegularVar, height: 1.6),
+      bodySmall: base.copyWith(fontSize: 12.5, fontWeight: FontWeight.w400, fontVariations: winRegularVar, height: 1.5, color: secondary),
+      labelLarge: base.copyWith(fontSize: 13, fontWeight: FontWeight.w500, fontVariations: winMediumVar),
+      labelMedium: base.copyWith(fontSize: 12, fontWeight: FontWeight.w500, fontVariations: winMediumVar, color: secondary),
+      labelSmall: base.copyWith(fontSize: 11.5, fontWeight: FontWeight.w500, fontVariations: winMediumVar, color: secondary),
     );
   }
 

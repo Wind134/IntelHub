@@ -168,6 +168,7 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
                     color: t.textPrimary,
                   ),
                 ),
@@ -411,13 +412,19 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                       const SizedBox(width: 6),
                       Text(
                         ev.categoryLabel,
-                        style: TextStyle(fontSize: 12, color: t.textSecondary),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: t.wMedium,
+                          fontVariations: t.varMedium,
+                          color: t.textSecondary,
+                        ),
                       ),
                       const Spacer(),
                       Text(
                         formatRelativeTime(ev.publishedAt),
                         style: TextStyle(
                           fontSize: 12,
+                          fontVariations: t.varRegular,
                           color: t.textTertiary,
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
@@ -471,9 +478,10 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 14,
-                            height: 1.42,
-                            fontWeight: widget.isRead ? t.wMedium : t.wSemiBold,
-                            color: widget.isRead ? t.readTitle : t.textPrimary,
+                            height: 1.44,
+                            fontWeight: (widget.selected || !widget.isRead) ? t.wSemiBold : t.wMedium,
+                            fontVariations: (widget.selected || !widget.isRead) ? t.varSemiBold : t.varMedium,
+                            color: (widget.selected || !widget.isRead) ? t.textPrimary : t.readTitle,
                           ),
                         ),
                       ),
@@ -488,8 +496,9 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12,
-                        height: 1.48,
+                        fontSize: 12.5,
+                        height: 1.5,
+                        fontVariations: t.varRegular,
                         color: t.textSecondary,
                       ),
                     ),

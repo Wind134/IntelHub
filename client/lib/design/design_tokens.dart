@@ -107,10 +107,10 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     green: Color(0xFF0F7B0F),
     greenSoft: Color(0xFFDFF6DD),
     danger: Color(0xFFC42B1C),
-    textPrimary: Color(0xEB000000),
-    textSecondary: Color(0xAD000000),
-    textFaint: Color(0x7D000000),
-    textReadTitle: Color(0xA6000000),
+    textPrimary: Color(0xFF161616),
+    textSecondary: Color(0xFF4F5560),
+    textFaint: Color(0xFF767D8A),
+    textReadTitle: Color(0xFF3A3F47),
     borderSubtle: Color(0x14000000),
     borderStrongBottom: Color(0x29000000),
     panelRadius: 8,
@@ -229,7 +229,7 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     if (!isDesktopWinUI || selected) return null;
     return [
       BoxShadow(
-        color: borderStrongBottom.withValues(alpha: 0.55),
+        color: borderStrongBottom.withValues(alpha: 0.28),
         offset: const Offset(0, 1),
         blurRadius: 0,
       ),
@@ -272,9 +272,12 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
   Color get amberBar => bgCanvas.computeLuminance() > 0.5 ? const Color(0xFFD97706) : const Color(0xFFF59E0B);
   Color get infoBarBorder => accent.withValues(alpha: bgCanvas.computeLuminance() > 0.5 ? 0.16 : 0.22);
 
-  /// Native Windows CJK weight mapping: Microsoft YaHei UI only ships w400 & w700 natively.
-  FontWeight get wMedium => isDesktopWinUI ? FontWeight.w400 : FontWeight.w500;
-  FontWeight get wSemiBold => isDesktopWinUI ? FontWeight.w700 : FontWeight.w600;
+  /// Variable font weight axes (Noto Sans SC on Windows 11) for crisp grayscale AA stems.
+  FontWeight get wMedium => FontWeight.w500;
+  FontWeight get wSemiBold => FontWeight.w600;
+  List<FontVariation>? get varRegular => isDesktopWinUI ? const [FontVariation.weight(440)] : null;
+  List<FontVariation>? get varMedium => isDesktopWinUI ? const [FontVariation.weight(520)] : null;
+  List<FontVariation>? get varSemiBold => isDesktopWinUI ? const [FontVariation.weight(650)] : null;
 
   @override
   IntelDesignTokens copyWith({

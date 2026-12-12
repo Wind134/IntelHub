@@ -89,7 +89,9 @@ class IntelMarkdownView extends StatelessWidget {
     final cs = theme.colorScheme;
     final tt = theme.textTheme;
     final isDark = theme.brightness == Brightness.dark;
-    final boldWeight = Platform.isWindows ? FontWeight.w700 : FontWeight.w600;
+    final boldWeight = FontWeight.w600;
+    final winRegularVar = Platform.isWindows ? const [FontVariation.weight(440)] : null;
+    final winBoldVar = Platform.isWindows ? const [FontVariation.weight(660)] : null;
     final normalized = normalizeCjkMarkdown(data);
 
     return MarkdownBody(
@@ -105,15 +107,15 @@ class IntelMarkdownView extends StatelessWidget {
         }
       },
       styleSheet: MarkdownStyleSheet(
-        p: tt.bodyMedium?.copyWith(height: 1.68),
+        p: tt.bodyMedium?.copyWith(height: 1.68, fontVariations: winRegularVar),
         pPadding: const EdgeInsets.only(bottom: 8),
-        h1: tt.headlineSmall?.copyWith(fontSize: 18, fontWeight: boldWeight),
+        h1: tt.headlineSmall?.copyWith(fontSize: 18, fontWeight: boldWeight, fontVariations: winBoldVar),
         h1Padding: const EdgeInsets.only(top: 12, bottom: 6),
-        h2: tt.titleLarge?.copyWith(fontSize: 16, fontWeight: boldWeight),
+        h2: tt.titleLarge?.copyWith(fontSize: 16, fontWeight: boldWeight, fontVariations: winBoldVar),
         h2Padding: const EdgeInsets.only(top: 12, bottom: 6),
-        h3: tt.titleMedium?.copyWith(fontSize: 15, fontWeight: boldWeight),
+        h3: tt.titleMedium?.copyWith(fontSize: 15, fontWeight: boldWeight, fontVariations: winBoldVar),
         h3Padding: const EdgeInsets.only(top: 10, bottom: 4),
-        strong: TextStyle(fontWeight: boldWeight, color: cs.onSurface),
+        strong: TextStyle(fontWeight: boldWeight, fontVariations: winBoldVar, color: cs.onSurface),
         em: TextStyle(fontStyle: FontStyle.italic, color: cs.onSurface),
         listBullet: tt.bodyMedium?.copyWith(color: cs.primary, fontWeight: boldWeight),
         listIndent: 20,
