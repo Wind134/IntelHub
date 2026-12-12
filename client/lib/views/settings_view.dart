@@ -9,12 +9,13 @@ import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 import '../platform/fcm_service.dart';
+import '../platform/font_service.dart';
 import '../platform/native_notifier.dart';
 import '../state/workspace_store.dart';
 import '../widgets/ota_update_dialog.dart';
 
 enum _SettingsSectionId {
-  appearance('外观与体验', '主题、动效与交互习惯', Icons.palette_outlined, Icons.palette_rounded),
+  appearance('外观与体验', '主题、字体、动效与交互习惯', Icons.palette_outlined, Icons.palette_rounded),
   account('账号与节点', '登录会话与服务端地址', Icons.dns_outlined, Icons.dns_rounded),
   notifications('推送与提醒', '本机弹窗、免打扰与全局策略', Icons.notifications_none_rounded, Icons.notifications_rounded),
   ai('AI 模型与用量', '三槽位模型路由与额度账本', Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
@@ -236,6 +237,44 @@ class _SettingsViewState extends State<SettingsView> {
     await Future<void>.delayed(const Duration(milliseconds: 260));
     oldCtrl.dispose();
     newCtrl.dispose();
+  }
+
+  Future<void> _openSystemFontPickerDialog() async {
+    await showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.32),
+      builder: (_) => _SystemFontPickerDialog(store: widget.store),
+    );
+  }
+
+  static const _fontScaleOptions = <({double value, String label})>[
+    (value: 0.90, label: '90%（紧凑）'),
+    (value: 0.95, label: '95%'),
+    (value: 1.00, label: '100%（标准）'),
+    (value: 1.05, label: '105%'),
+    (value: 1.10, label: '110%（舒适）'),
+    (value: 1.15, label: '115%'),
+    (value: 1.20, label: '120%（大字）'),
+  ];
+
+  static const _androidFontPresets = <(String, String)>[
+    ('', '系统默认'),
+    ('sans-serif', '无衬线'),
+    ('serif', '衬线体'),
+    ('monospace', '等宽体'),
+  ];
+
+  String _activeFontDisplayName(IntelWorkspaceStore store) {
+    if (store.uiFontFamily.isEmpty) {
+      return Platform.isWindows ? '系统默认 (Noto Sans SC)' : '系统默认';
+    }
+    return store.uiFontFamily;
+  }
+
+  bool _hasCustomFontPrefs(IntelWorkspaceStore store) {
+    return store.uiFontFamily.isNotEmpty ||
+        (store.uiFontScale - 1.0).abs() >= 0.005 ||
+        store.uiFontWeightBoost != 0;
   }
 
   @override
@@ -518,6 +557,58 @@ class _SettingsViewState extends State<SettingsView> {
           ),
         ),
       ],
+      const SizedBox(height: 22),
+      _sectionHeading('字体与渲染微调', t),
+      _FontPreviewCard(
+        fontName: _activeFontDisplayName(store),
+        isVariable: t.useVariableFontAxis,
+        fontScale: store.uiFontScale,
+        showReset: _hasCustomFontPrefs(store),
+        isDesktop: true,
+        onReset: () {
+          store.resetFontPreferences();
+          widget.onShowToast('已恢复系统默认字体与渲染参数');
+        },
+      ),
+      const SizedBox(height: 8),
+      WinSettingsRowCard(
+        icon: Icons.font_download_outlined,
+        title: '界面字体',
+        description: '当前：${_activeFontDisplayName(store)} · 纯英文字体自动启用清晰中文回退链',
+        trailing: WinButton(
+          icon: Icons.text_fields_rounded,
+          label: '选择系统字体',
+          onPressed: _openSystemFontPickerDialog,
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.format_size_rounded,
+        title: '全局字号缩放',
+        description: '适配不同字体的视觉大小（仅本机生效，不会覆盖其他设备）',
+        trailing: WinComboBox<double>(
+          width: 146,
+          value: _fontScaleOptions.any((o) => (o.value - store.uiFontScale).abs() < 0.005)
+              ? _fontScaleOptions.firstWhere((o) => (o.value - store.uiFontScale).abs() < 0.005).value
+              : 1.00,
+          items: _fontScaleOptions,
+          onChanged: (v) => store.setUiFontScale(v),
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.format_bold_rounded,
+        title: '字体笔画微调',
+        description: '静态字体（如微软雅黑、霞鹜文楷）发细发虚时可切换为略粗档位',
+        trailing: WinSegmentedBar<int>(
+          value: store.uiFontWeightBoost,
+          options: const [
+            (value: 0, label: '标准'),
+            (value: 1, label: '略粗防发虚'),
+          ],
+          onChanged: (v) => store.setUiFontWeightBoost(v),
+        ),
+      ),
       const SizedBox(height: 22),
       _sectionHeading('全局键盘快捷键', t),
       Container(
@@ -1183,6 +1274,66 @@ class _SettingsViewState extends State<SettingsView> {
               ],
             ],
           ),
+          const SizedBox(height: 12),
+          _MobileSettingsCard(
+            title: '字体与字号微调',
+            icon: Icons.text_fields_rounded,
+            children: [
+              _FontPreviewCard(
+                fontName: _activeFontDisplayName(store),
+                isVariable: t.useVariableFontAxis,
+                fontScale: store.uiFontScale,
+                showReset: _hasCustomFontPrefs(store),
+                isDesktop: false,
+                onReset: () {
+                  store.resetFontPreferences();
+                  widget.onShowToast('已恢复默认字体设置');
+                },
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final (family, label) in _androidFontPresets)
+                    ChoiceChip(
+                      label: Text(label),
+                      selected: store.uiFontFamily == family,
+                      onSelected: (_) {
+                        IntelHaptics.selection();
+                        store.setUiFontFamily(family);
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text('全局字号缩放', style: TextStyle(fontSize: 13.5, color: t.textPrimary)),
+                  const Spacer(),
+                  Text(
+                    '${(store.uiFontScale * 100).round()}%',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.accent),
+                  ),
+                ],
+              ),
+              Slider(
+                min: 0.90,
+                max: 1.20,
+                divisions: 6,
+                label: '${(store.uiFontScale * 100).round()}%',
+                value: store.uiFontScale.clamp(0.90, 1.20),
+                onChanged: (v) => store.setUiFontScale(v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('笔画略粗防发虚'),
+                subtitle: const Text('偏细字体下提升正文对比与阅读清晰度'),
+                value: store.uiFontWeightBoost > 0,
+                onChanged: (v) => store.setUiFontWeightBoost(v ? 1 : 0),
+              ),
+            ],
+          ),
         ];
 
       case _SettingsSectionId.account:
@@ -1601,6 +1752,520 @@ class _MobileSettingsCard extends StatelessWidget {
           ...children,
         ],
       ),
+    );
+  }
+}
+
+class _FontPreviewCard extends StatelessWidget {
+  const _FontPreviewCard({
+    required this.fontName,
+    required this.isVariable,
+    required this.fontScale,
+    required this.showReset,
+    required this.isDesktop,
+    required this.onReset,
+  });
+
+  final String fontName;
+  final bool isVariable;
+  final double fontScale;
+  final bool showReset;
+  final bool isDesktop;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return Container(
+      padding: EdgeInsets.all(isDesktop ? 16 : 14),
+      decoration: BoxDecoration(
+        color: isDesktop ? t.cardBg : t.surfaceLow,
+        borderRadius: BorderRadius.circular(isDesktop ? 8 : 14),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: t.accentSoft,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  '实时预览',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.accentOnContainer,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '$fontName · ${isVariable ? "可变字重" : "静态字重"} · ${(fontScale * 100).round()}%',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                ),
+              ),
+              if (showReset) ...[
+                const SizedBox(width: 8),
+                if (isDesktop)
+                  WinButton(
+                    variant: WinButtonVariant.subtle,
+                    height: 26,
+                    icon: Icons.restart_alt_rounded,
+                    label: '恢复默认',
+                    onPressed: onReset,
+                  )
+                else
+                  TextButton(
+                    onPressed: onReset,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    child: const Text('恢复默认', style: TextStyle(fontSize: 12)),
+                  ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'OpenAI 与华为昇腾发布 2026 新一代推理架构',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: t.wSemiBold,
+              fontVariations: t.varSemiBold,
+              color: t.textPrimary,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text.rich(
+            TextSpan(
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: t.wRegular,
+                fontVariations: t.varRegular,
+                color: t.textSecondary,
+                height: 1.58,
+              ),
+              children: [
+                const TextSpan(text: '8/10 · 12月12日 · 实测吞吐提升 42.5%，自动适配 '),
+                TextSpan(
+                  text: '中文加粗防发虚',
+                  style: TextStyle(
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+                const TextSpan(text: ' 与全平台安全回退链。'),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SystemFontPickerDialog extends StatefulWidget {
+  const _SystemFontPickerDialog({required this.store});
+
+  final IntelWorkspaceStore store;
+
+  @override
+  State<_SystemFontPickerDialog> createState() => _SystemFontPickerDialogState();
+}
+
+class _SystemFontPickerDialogState extends State<_SystemFontPickerDialog> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  List<SystemFontInfo> _allFonts = const [];
+  bool _loading = true;
+  bool _cjkOnly = true;
+  String _query = '';
+  String? _hoverFamily;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFonts();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadFonts() async {
+    final fonts = await FontService.instance.listSystemFonts();
+    if (!mounted) return;
+    setState(() {
+      _allFonts = fonts;
+      _loading = false;
+    });
+  }
+
+  List<SystemFontInfo> get _filteredFonts {
+    final q = _query.trim().toLowerCase();
+    return _allFonts.where((f) {
+      if (_cjkOnly && !f.supportsCjk && q.isEmpty) return false;
+      if (q.isNotEmpty && !f.name.toLowerCase().contains(q)) return false;
+      return true;
+    }).toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final store = widget.store;
+    final filtered = _filteredFonts;
+    final previewFamily = _hoverFamily ?? store.uiFontFamily;
+    final resolvedPreview = FontService.resolvePrimaryFamily(previewFamily, isWindowsOverride: true);
+    final previewFallback = FontService.resolveFallbackChain(previewFamily, isWindowsOverride: true);
+    final previewIsVar = FontService.isVariableFont(previewFamily, isWindowsOverride: true);
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 620),
+        child: Container(
+          decoration: BoxDecoration(
+            color: t.layerBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: t.borderControl),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Header
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 14, 12),
+                child: Row(
+                  children: [
+                    Text(
+                      '选择系统字体',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: t.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (!_loading)
+                      Text(
+                        '${filtered.length} / ${_allFonts.length}',
+                        style: TextStyle(fontSize: 12, color: t.textTertiary),
+                      ),
+                    const Spacer(),
+                    if (store.uiFontFamily.isNotEmpty)
+                      WinButton(
+                        variant: WinButtonVariant.subtle,
+                        height: 28,
+                        icon: Icons.restart_alt_rounded,
+                        label: '恢复默认',
+                        onPressed: () {
+                          store.setUiFontFamily('');
+                          setState(() {});
+                        },
+                      ),
+                    const SizedBox(width: 4),
+                    WinButton(
+                      variant: WinButtonVariant.subtle,
+                      height: 28,
+                      icon: Icons.close_rounded,
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Search & CJK filter bar
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: WinTextBox(
+                        controller: _searchCtrl,
+                        prefixIcon: Icons.search_rounded,
+                        placeholder: '搜索系统字体（如 Noto、思源、霞鹜、YaHei、Inter）',
+                        onChanged: (v) => setState(() => _query = v),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    WinSegmentedBar<bool>(
+                      value: _cjkOnly,
+                      options: const [
+                        (value: true, label: '中文字体'),
+                        (value: false, label: '全部'),
+                      ],
+                      onChanged: (v) => setState(() => _cjkOnly = v),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Live hover/active preview bar
+              Container(
+                margin: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: t.surfaceLow,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          previewFamily.isEmpty ? '系统默认 (Noto Sans SC)' : previewFamily,
+                          style: TextStyle(fontSize: 11.5, fontWeight: t.wSemiBold, color: t.accent),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          previewIsVar ? '可变字体 (支持平滑字重)' : '静态字体 (自动屏蔽可变轴防错乱)',
+                          style: TextStyle(fontSize: 11, color: t.textTertiary),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      '实时突发流 · 英伟达与台积电 2026 封装产能提升 38.5%',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: resolvedPreview,
+                        fontFamilyFallback: previewFallback,
+                        fontSize: 14,
+                        fontWeight: previewIsVar ? FontWeight.w500 : t.wMedium,
+                        fontVariations: previewIsVar ? const [FontVariation.weight(520)] : null,
+                        color: t.textPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              Divider(height: 1, color: t.borderSubtle),
+
+              // Font list
+              Expanded(
+                child: _loading
+                    ? Center(child: CircularProgressIndicator(strokeWidth: 2, color: t.accent))
+                    : filtered.isEmpty
+                        ? Center(
+                            child: Text(
+                              '未找到匹配 "$_query" 的系统字体',
+                              style: TextStyle(fontSize: 13, color: t.textSecondary),
+                            ),
+                          )
+                        : ListView.builder(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            itemCount: filtered.length + (_query.trim().isEmpty ? 1 : 0),
+                            itemBuilder: (_, index) {
+                              final showDefaultRow = _query.trim().isEmpty;
+                              if (showDefaultRow && index == 0) {
+                                return _FontOptionTile(
+                                  name: '系统默认 (Noto Sans SC)',
+                                  sampleFamily: 'Noto Sans SC',
+                                  supportsCjk: true,
+                                  isVariable: true,
+                                  selected: store.uiFontFamily.isEmpty,
+                                  onHoverChanged: (h) => setState(() => _hoverFamily = h ? '' : null),
+                                  onTap: () {
+                                    store.setUiFontFamily('');
+                                    setState(() {});
+                                  },
+                                );
+                              }
+                              final font = filtered[showDefaultRow ? index - 1 : index];
+                              return _FontOptionTile(
+                                name: font.label,
+                                sampleFamily: font.name,
+                                supportsCjk: font.supportsCjk,
+                                isVariable: FontService.isVariableFont(font.name, isWindowsOverride: true),
+                                selected: store.uiFontFamily.toLowerCase() == font.name.toLowerCase(),
+                                onHoverChanged: (h) => setState(() => _hoverFamily = h ? font.name : null),
+                                onTap: () {
+                                  store.setUiFontFamily(font.name);
+                                  setState(() {});
+                                },
+                              );
+                            },
+                          ),
+              ),
+
+              // Footer
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                decoration: BoxDecoration(
+                  color: t.micaBg,
+                  border: Border(top: BorderSide(color: t.borderSubtle)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '点击字体即可实时生效，若纯英文字体则中文自动平滑回退',
+                        style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    WinButton(
+                      variant: WinButtonVariant.accent,
+                      label: '完成',
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FontOptionTile extends StatefulWidget {
+  const _FontOptionTile({
+    required this.name,
+    required this.sampleFamily,
+    required this.supportsCjk,
+    required this.isVariable,
+    required this.selected,
+    required this.onHoverChanged,
+    required this.onTap,
+  });
+
+  final String name;
+  final String sampleFamily;
+  final bool supportsCjk;
+  final bool isVariable;
+  final bool selected;
+  final ValueChanged<bool> onHoverChanged;
+  final VoidCallback onTap;
+
+  @override
+  State<_FontOptionTile> createState() => _FontOptionTileState();
+}
+
+class _FontOptionTileState extends State<_FontOptionTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final fallback = FontService.resolveFallbackChain(widget.sampleFamily, isWindowsOverride: true);
+    final bg = widget.selected
+        ? t.accentSoft
+        : (_hovered ? t.surfaceSubtle : Colors.transparent);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) {
+        setState(() => _hovered = true);
+        widget.onHoverChanged(true);
+      },
+      onExit: (_) {
+        setState(() => _hovered = false);
+        widget.onHoverChanged(false);
+      },
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOutCubic,
+          margin: const EdgeInsets.only(bottom: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: widget.selected ? t.infoBarBorder : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: widget.sampleFamily,
+                        fontFamilyFallback: fallback,
+                        fontSize: 13.5,
+                        fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w500,
+                        fontVariations: widget.isVariable
+                            ? [FontVariation.weight(widget.selected ? 620 : 500)]
+                            : null,
+                        color: widget.selected ? t.accent : t.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '情报枢纽 InformationHub 2026 · 8/10',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: widget.sampleFamily,
+                        fontFamilyFallback: fallback,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w400,
+                        fontVariations: widget.isVariable ? const [FontVariation.weight(440)] : null,
+                        color: t.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (widget.supportsCjk)
+                _fontTag('中文', t.neutralBadgeBg, t.neutralBadgeFg),
+              if (widget.isVariable) ...[
+                const SizedBox(width: 4),
+                _fontTag('VF', t.accentSoft, t.accentOnContainer),
+              ],
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 18,
+                child: widget.selected
+                    ? Icon(Icons.check_rounded, size: 16, color: t.accent)
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _fontTag(String label, Color bg, Color fg) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(label, style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: fg)),
     );
   }
 }

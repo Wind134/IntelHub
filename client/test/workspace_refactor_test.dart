@@ -7,6 +7,7 @@ import 'package:intel_hub_client/core/models.dart';
 import 'package:intel_hub_client/core/updater.dart';
 import 'package:intel_hub_client/design/design_tokens.dart';
 import 'package:intel_hub_client/design/motion_physics.dart';
+import 'package:intel_hub_client/platform/font_service.dart';
 import 'package:intel_hub_client/state/workspace_store.dart';
 
 IntelEvent _sampleEvent({
@@ -189,6 +190,62 @@ void main() {
       final rendered = selectableTexts.map((w) => w.textSpan?.toPlainText() ?? w.data ?? '').join();
       expect(rendered, isNot(contains('**')));
       expect(rendered, contains('关税风险上升'));
+    });
+  });
+
+  group('FontService & adaptive font rendering', () {
+    test('classifies variable vs static fonts and preserves CJK-safe fallback chain', () {
+      expect(FontService.isVariableFont('Noto Sans SC'), isTrue);
+      expect(FontService.isVariableFont('Segoe UI Variable'), isTrue);
+      expect(FontService.isVariableFont('Inter'), isTrue);
+      expect(FontService.isVariableFont('Microsoft YaHei UI'), isFalse);
+      expect(FontService.isVariableFont('LXGW WenKai'), isFalse);
+      expect(FontService.isVariableFont('Winter Sans'), isFalse);
+
+      expect(FontService.resolvePrimaryFamily('', isWindowsOverride: true), equals('Noto Sans SC'));
+      expect(FontService.resolvePrimaryFamily('Inter', isWindowsOverride: true), equals('Inter'));
+
+      final fallback = FontService.resolveFallbackChain('Inter', isWindowsOverride: true)!;
+      expect(fallback, contains('Noto Sans SC'));
+      expect(fallback, contains('Microsoft YaHei UI'));
+      expect(fallback, isNot(contains('Inter')));
+    });
+
+    test('prioritizes recommended CJK fonts over Latin fonts when sorting', () {
+      final sorted = FontService.sortSystemFonts(const [
+        SystemFontInfo(name: 'Arial', supportsCjk: false),
+        SystemFontInfo(name: 'LXGW WenKai', supportsCjk: true),
+        SystemFontInfo(name: 'Microsoft YaHei UI', supportsCjk: true),
+        SystemFontInfo(name: 'Noto Sans SC', supportsCjk: true),
+      ]);
+      expect(sorted.first.name, equals('Noto Sans SC'));
+      expect(sorted.last.name, equals('Arial'));
+    });
+
+    test('disables FontVariation axes on static custom fonts and steps up FontWeight on boost', () {
+      final staticTheme = AppTheme.light(
+        desktopOverride: true,
+        customFontFamily: 'Microsoft YaHei UI',
+        fontWeightBoost: 1,
+      );
+      final staticTokens = staticTheme.extension<IntelDesignTokens>()!;
+      expect(staticTokens.useVariableFontAxis, isFalse);
+      expect(staticTokens.varRegular, isNull);
+      expect(staticTokens.varSemiBold, isNull);
+      expect(staticTokens.wRegular, equals(FontWeight.w500));
+      expect(staticTokens.wSemiBold, equals(FontWeight.w700));
+      expect(staticTheme.textTheme.bodyMedium?.fontFamily, equals('Microsoft YaHei UI'));
+      expect(staticTheme.textTheme.bodyMedium?.fontVariations, isNull);
+
+      final varTheme = AppTheme.light(
+        desktopOverride: true,
+        customFontFamily: '',
+        fontWeightBoost: 1,
+      );
+      final varTokens = varTheme.extension<IntelDesignTokens>()!;
+      expect(varTokens.useVariableFontAxis, isTrue);
+      expect(varTokens.varRegular?.first.value, equals(490));
+      expect(varTokens.varSemiBold?.first.value, equals(700));
     });
   });
 }

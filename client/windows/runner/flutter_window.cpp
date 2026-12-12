@@ -3,7 +3,10 @@
 #include <dpapi.h>
 #include <wincrypt.h>
 
+#include <algorithm>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -86,6 +89,80 @@ std::optional<std::string> DpapiDecrypt(const std::string& cipher_b64) {
   return plain;
 }
 
+std::string WideToUtf8(const wchar_t* wstr) {
+  if (!wstr || !*wstr) return {};
+  int needed = ::WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+  if (needed <= 1) return {};
+  std::string out(needed - 1, '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
+struct FontEnumCtx {
+  std::map<std::string, bool> fonts;  // familyName -> supportsCjk
+  bool mark_cjk = false;
+};
+
+int CALLBACK EnumFontFamiliesProc(const LOGFONTW* lpelfe,
+                                  const TEXTMETRICW* /*lpntme*/,
+                                  DWORD font_type,
+                                  LPARAM lparam) {
+  if (!lpelfe || !lparam) return 1;
+  // Keep only scalable TrueType / OpenType fonts and skip vertical "@..." faces.
+  if ((font_type & TRUETYPE_FONTTYPE) == 0) return 1;
+  if (lpelfe->lfFaceName[0] == L'\0' || lpelfe->lfFaceName[0] == L'@') return 1;
+
+  std::string name = WideToUtf8(lpelfe->lfFaceName);
+  if (name.empty()) return 1;
+
+  // Skip icon/symbol-only fonts that cannot render normal prose.
+  if (name.find("Wingdings") != std::string::npos ||
+      name.find("Webdings") != std::string::npos ||
+      name.find("Marlett") != std::string::npos ||
+      name.find("MDL2 Assets") != std::string::npos ||
+      name.find("Fluent Icons") != std::string::npos ||
+      name.find("Symbol") != std::string::npos ||
+      name.find("Emoji") != std::string::npos) {
+    return 1;
+  }
+
+  auto* ctx = reinterpret_cast<FontEnumCtx*>(lparam);
+  auto it = ctx->fonts.find(name);
+  if (it == ctx->fonts.end()) {
+    ctx->fonts.emplace(std::move(name), ctx->mark_cjk);
+  } else if (ctx->mark_cjk) {
+    it->second = true;
+  }
+  return 1;
+}
+
+flutter::EncodableList EnumerateInstalledSystemFonts() {
+  FontEnumCtx ctx;
+  HDC hdc = ::GetDC(nullptr);
+  if (hdc) {
+    LOGFONTW lf{};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    ctx.mark_cjk = false;
+    ::EnumFontFamiliesExW(hdc, &lf, EnumFontFamiliesProc, reinterpret_cast<LPARAM>(&ctx), 0);
+
+    // Second pass with GB2312_CHARSET to tag fonts with Simplified Chinese coverage.
+    lf.lfCharSet = GB2312_CHARSET;
+    ctx.mark_cjk = true;
+    ::EnumFontFamiliesExW(hdc, &lf, EnumFontFamiliesProc, reinterpret_cast<LPARAM>(&ctx), 0);
+    ::ReleaseDC(nullptr, hdc);
+  }
+
+  flutter::EncodableList list;
+  list.reserve(ctx.fonts.size());
+  for (const auto& kv : ctx.fonts) {
+    flutter::EncodableMap item;
+    item[flutter::EncodableValue("name")] = flutter::EncodableValue(kv.first);
+    item[flutter::EncodableValue("cjk")] = flutter::EncodableValue(kv.second);
+    list.push_back(flutter::EncodableValue(std::move(item)));
+  }
+  return list;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -151,6 +228,23 @@ bool FlutterWindow::OnCreate() {
       });
   secure_channel_ = std::move(secure_channel);
 
+  // Native Win32 system font enumeration channel for custom font picker.
+  auto font_channel =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "io.intelhub.client/fonts",
+          &flutter::StandardMethodCodec::GetInstance());
+  font_channel->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+        if (call.method_name() == "listSystemFonts") {
+          result->Success(flutter::EncodableValue(EnumerateInstalledSystemFonts()));
+        } else {
+          result->NotImplemented();
+        }
+      });
+  font_channel_ = std::move(font_channel);
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   flutter_controller_->ForceRedraw();
 
@@ -158,6 +252,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  font_channel_.reset();
   secure_channel_.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;

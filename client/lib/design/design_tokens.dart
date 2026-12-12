@@ -35,6 +35,8 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
   final double panelRadius;
   final double cardRadius;
   final double sheetRadius;
+  final bool useVariableFontAxis;
+  final int fontWeightBoost;
 
   const IntelDesignTokens({
     required this.isDesktopWinUI,
@@ -66,6 +68,8 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     required this.panelRadius,
     required this.cardRadius,
     required this.sheetRadius,
+    this.useVariableFontAxis = false,
+    this.fontWeightBoost = 0,
   });
 
   static bool get useWinUIPlatform => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
@@ -77,12 +81,20 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     return forPlatform(isDark: dark);
   }
 
-  static IntelDesignTokens forPlatform({required bool isDark, bool? desktopOverride}) {
+  static IntelDesignTokens forPlatform({
+    required bool isDark,
+    bool? desktopOverride,
+    bool? useVariableFontAxis,
+    int fontWeightBoost = 0,
+  }) {
     final desktop = desktopOverride ?? useWinUIPlatform;
-    if (desktop) {
-      return isDark ? winuiDark : winuiLight;
+    final base = desktop ? (isDark ? winuiDark : winuiLight) : (isDark ? m3Dark : m3Light);
+    final varAxis = useVariableFontAxis ?? desktop;
+    final boost = fontWeightBoost.clamp(0, 1);
+    if (base.useVariableFontAxis == varAxis && base.fontWeightBoost == boost) {
+      return base;
     }
-    return isDark ? m3Dark : m3Light;
+    return base.copyWith(useVariableFontAxis: varAxis, fontWeightBoost: boost);
   }
 
   // ==================== WinUI 3 / Fluent 2 Tokens ====================
@@ -116,6 +128,7 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     panelRadius: 8,
     cardRadius: 8,
     sheetRadius: 12,
+    useVariableFontAxis: true,
   );
 
   static const IntelDesignTokens winuiDark = IntelDesignTokens(
@@ -148,6 +161,7 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     panelRadius: 8,
     cardRadius: 8,
     sheetRadius: 12,
+    useVariableFontAxis: true,
   );
 
   // ==================== Android Material 3 Expressive Tokens ====================
@@ -263,12 +277,22 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
   Color get amberBar => bgCanvas.computeLuminance() > 0.5 ? const Color(0xFFD97706) : const Color(0xFFF59E0B);
   Color get infoBarBorder => accent.withValues(alpha: bgCanvas.computeLuminance() > 0.5 ? 0.16 : 0.22);
 
-  /// Variable font weight axes (Noto Sans SC on Windows 11) for crisp grayscale AA stems.
-  FontWeight get wMedium => FontWeight.w500;
-  FontWeight get wSemiBold => FontWeight.w600;
-  List<FontVariation>? get varRegular => isDesktopWinUI ? const [FontVariation.weight(440)] : null;
-  List<FontVariation>? get varMedium => isDesktopWinUI ? const [FontVariation.weight(520)] : null;
-  List<FontVariation>? get varSemiBold => isDesktopWinUI ? const [FontVariation.weight(650)] : null;
+  /// Adaptive font weight & variable-font axes:
+  /// - Variable fonts (e.g. Noto Sans SC, Segoe UI Variable) use smooth `wght` axes.
+  /// - Static fonts (e.g. Microsoft YaHei UI, LXGW WenKai) never receive `FontVariation`
+  ///   and step up standard `FontWeight` cleanly when weight boost is enabled.
+  FontWeight get wRegular =>
+      fontWeightBoost > 0 && !useVariableFontAxis ? FontWeight.w500 : FontWeight.w400;
+  FontWeight get wMedium =>
+      fontWeightBoost > 0 && !useVariableFontAxis ? FontWeight.w600 : FontWeight.w500;
+  FontWeight get wSemiBold =>
+      fontWeightBoost > 0 && !useVariableFontAxis ? FontWeight.w700 : FontWeight.w600;
+  List<FontVariation>? get varRegular =>
+      useVariableFontAxis ? [FontVariation.weight(fontWeightBoost > 0 ? 490 : 440)] : null;
+  List<FontVariation>? get varMedium =>
+      useVariableFontAxis ? [FontVariation.weight(fontWeightBoost > 0 ? 570 : 520)] : null;
+  List<FontVariation>? get varSemiBold =>
+      useVariableFontAxis ? [FontVariation.weight(fontWeightBoost > 0 ? 700 : 650)] : null;
 
   @override
   IntelDesignTokens copyWith({
@@ -301,6 +325,8 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     double? panelRadius,
     double? cardRadius,
     double? sheetRadius,
+    bool? useVariableFontAxis,
+    int? fontWeightBoost,
   }) {
     return IntelDesignTokens(
       isDesktopWinUI: isDesktopWinUI ?? this.isDesktopWinUI,
@@ -332,6 +358,8 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
       panelRadius: panelRadius ?? this.panelRadius,
       cardRadius: cardRadius ?? this.cardRadius,
       sheetRadius: sheetRadius ?? this.sheetRadius,
+      useVariableFontAxis: useVariableFontAxis ?? this.useVariableFontAxis,
+      fontWeightBoost: fontWeightBoost ?? this.fontWeightBoost,
     );
   }
 
@@ -368,6 +396,8 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
       panelRadius: panelRadius + (other.panelRadius - panelRadius) * t,
       cardRadius: cardRadius + (other.cardRadius - cardRadius) * t,
       sheetRadius: sheetRadius + (other.sheetRadius - sheetRadius) * t,
+      useVariableFontAxis: t < 0.5 ? useVariableFontAxis : other.useVariableFontAxis,
+      fontWeightBoost: t < 0.5 ? fontWeightBoost : other.fontWeightBoost,
     );
   }
 }

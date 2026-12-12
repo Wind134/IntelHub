@@ -76,9 +76,26 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
             title: 'informationHub',
             locale: const Locale('zh', 'CN'),
             debugShowCheckedModeBanner: false,
-            theme: AppTheme.light(desktopOverride: _useDesktopShell),
-            darkTheme: AppTheme.dark(desktopOverride: _useDesktopShell),
+            theme: AppTheme.light(
+              desktopOverride: _useDesktopShell,
+              customFontFamily: _store.uiFontFamily,
+              fontWeightBoost: _store.uiFontWeightBoost,
+            ),
+            darkTheme: AppTheme.dark(
+              desktopOverride: _useDesktopShell,
+              customFontFamily: _store.uiFontFamily,
+              fontWeightBoost: _store.uiFontWeightBoost,
+            ),
             themeMode: _store.themeMode,
+            builder: (context, child) {
+              if (child == null) return const SizedBox.shrink();
+              if ((_store.uiFontScale - 1.0).abs() < 0.001) return child;
+              final mq = MediaQuery.of(context);
+              return MediaQuery(
+                data: mq.copyWith(textScaler: TextScaler.linear(_store.uiFontScale)),
+                child: child,
+              );
+            },
             home: !_store.bootstrapped
                 ? const _BootstrapSplash()
                 : !_store.authenticated

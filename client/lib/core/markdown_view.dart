@@ -1,8 +1,8 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+import '../design/design_tokens.dart';
 
 /// Normalizes CJK Markdown bold spans (`**...**`) so CommonMark flanking-delimiter
 /// rules never leave raw `**` unrendered when Chinese punctuation touches `**`
@@ -86,12 +86,13 @@ class IntelMarkdownView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final t = context.intelTokens;
     final cs = theme.colorScheme;
     final tt = theme.textTheme;
     final isDark = theme.brightness == Brightness.dark;
-    final boldWeight = FontWeight.w600;
-    final winRegularVar = Platform.isWindows ? const [FontVariation.weight(440)] : null;
-    final winBoldVar = Platform.isWindows ? const [FontVariation.weight(660)] : null;
+    final boldWeight = t.wSemiBold;
+    final regVar = t.varRegular;
+    final boldVar = t.varSemiBold;
     final normalized = normalizeCjkMarkdown(data);
 
     return MarkdownBody(
@@ -107,15 +108,15 @@ class IntelMarkdownView extends StatelessWidget {
         }
       },
       styleSheet: MarkdownStyleSheet(
-        p: tt.bodyMedium?.copyWith(height: 1.68, fontVariations: winRegularVar),
+        p: tt.bodyMedium?.copyWith(height: 1.68, fontWeight: t.wRegular, fontVariations: regVar),
         pPadding: const EdgeInsets.only(bottom: 8),
-        h1: tt.headlineSmall?.copyWith(fontSize: 18, fontWeight: boldWeight, fontVariations: winBoldVar),
+        h1: tt.headlineSmall?.copyWith(fontSize: 18, fontWeight: boldWeight, fontVariations: boldVar),
         h1Padding: const EdgeInsets.only(top: 12, bottom: 6),
-        h2: tt.titleLarge?.copyWith(fontSize: 16, fontWeight: boldWeight, fontVariations: winBoldVar),
+        h2: tt.titleLarge?.copyWith(fontSize: 16, fontWeight: boldWeight, fontVariations: boldVar),
         h2Padding: const EdgeInsets.only(top: 12, bottom: 6),
-        h3: tt.titleMedium?.copyWith(fontSize: 15, fontWeight: boldWeight, fontVariations: winBoldVar),
+        h3: tt.titleMedium?.copyWith(fontSize: 15, fontWeight: boldWeight, fontVariations: boldVar),
         h3Padding: const EdgeInsets.only(top: 10, bottom: 4),
-        strong: TextStyle(fontWeight: boldWeight, fontVariations: winBoldVar, color: cs.onSurface),
+        strong: TextStyle(fontWeight: boldWeight, fontVariations: boldVar, color: cs.onSurface),
         em: TextStyle(fontStyle: FontStyle.italic, color: cs.onSurface),
         listBullet: tt.bodyMedium?.copyWith(color: cs.primary, fontWeight: boldWeight),
         listIndent: 20,

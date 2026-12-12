@@ -1,18 +1,12 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import '../design/design_tokens.dart';
+import '../platform/font_service.dart';
 
 /// Unified Light & Dark theme builder wired to platform-specific IntelDesignTokens:
 /// - Windows/Desktop -> WinUI 3 (Fluent 2 Mica + Layering)
 /// - Android/Mobile  -> Material 3 Expressive (Tonal Elevation + Large Radius)
 class AppTheme {
-  static String? get _fontFamily => Platform.isWindows ? 'Noto Sans SC' : null;
-  static List<String>? get _fontFallback => Platform.isWindows
-      ? const ['Segoe UI Variable', 'Microsoft YaHei UI', 'Segoe UI', 'Segoe UI Emoji']
-      : null;
-
   static const PageTransitionsTheme _pageTransitions = PageTransitionsTheme(
     builders: {
       TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
@@ -20,36 +14,56 @@ class AppTheme {
     },
   );
 
-  static TextTheme _buildTextTheme(Color primary, Color secondary) {
+  static TextTheme _buildTextTheme(
+    IntelDesignTokens t,
+    String? fontFamily,
+    List<String>? fontFallback,
+  ) {
     final base = TextStyle(
-      fontFamily: _fontFamily,
-      fontFamilyFallback: _fontFallback,
+      fontFamily: fontFamily,
+      fontFamilyFallback: fontFallback,
       letterSpacing: 0,
-      color: primary,
+      color: t.textPrimary,
     );
-    // On Windows 11, Noto Sans SC Variable Font supports continuous wght axes (440/520/650),
-    // eliminating Skia grayscale AA thinness while degrading cleanly to YaHei UI on Win10.
-    final winRegularVar = Platform.isWindows ? const [FontVariation.weight(440)] : null;
-    final winMediumVar = Platform.isWindows ? const [FontVariation.weight(520)] : null;
-    final winSemiBoldVar = Platform.isWindows ? const [FontVariation.weight(650)] : null;
     return TextTheme(
-      headlineSmall: base.copyWith(fontSize: 20, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.38),
-      titleLarge: base.copyWith(fontSize: 18, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.38),
-      titleMedium: base.copyWith(fontSize: 15, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.42),
-      titleSmall: base.copyWith(fontSize: 14, fontWeight: FontWeight.w600, fontVariations: winSemiBoldVar, height: 1.42),
-      bodyLarge: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, fontVariations: winRegularVar, height: 1.66),
-      bodyMedium: base.copyWith(fontSize: 14, fontWeight: FontWeight.w400, fontVariations: winRegularVar, height: 1.6),
-      bodySmall: base.copyWith(fontSize: 12.5, fontWeight: FontWeight.w400, fontVariations: winRegularVar, height: 1.5, color: secondary),
-      labelLarge: base.copyWith(fontSize: 13, fontWeight: FontWeight.w500, fontVariations: winMediumVar),
-      labelMedium: base.copyWith(fontSize: 12, fontWeight: FontWeight.w500, fontVariations: winMediumVar, color: secondary),
-      labelSmall: base.copyWith(fontSize: 11.5, fontWeight: FontWeight.w500, fontVariations: winMediumVar, color: secondary),
+      headlineSmall: base.copyWith(fontSize: 20, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, height: 1.38),
+      titleLarge: base.copyWith(fontSize: 18, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, height: 1.38),
+      titleMedium: base.copyWith(fontSize: 15, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, height: 1.42),
+      titleSmall: base.copyWith(fontSize: 14, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, height: 1.42),
+      bodyLarge: base.copyWith(fontSize: 14, fontWeight: t.wRegular, fontVariations: t.varRegular, height: 1.66),
+      bodyMedium: base.copyWith(fontSize: 14, fontWeight: t.wRegular, fontVariations: t.varRegular, height: 1.6),
+      bodySmall: base.copyWith(
+        fontSize: 12.5,
+        fontWeight: t.wRegular,
+        fontVariations: t.varRegular,
+        height: 1.5,
+        color: t.textSecondary,
+      ),
+      labelLarge: base.copyWith(fontSize: 13, fontWeight: t.wMedium, fontVariations: t.varMedium),
+      labelMedium: base.copyWith(fontSize: 12, fontWeight: t.wMedium, fontVariations: t.varMedium, color: t.textSecondary),
+      labelSmall: base.copyWith(fontSize: 11.5, fontWeight: t.wMedium, fontVariations: t.varMedium, color: t.textSecondary),
     );
   }
 
-  static ThemeData build({required Brightness brightness, bool? desktopOverride}) {
+  static ThemeData build({
+    required Brightness brightness,
+    bool? desktopOverride,
+    String customFontFamily = '',
+    int fontWeightBoost = 0,
+  }) {
     final isDark = brightness == Brightness.dark;
-    final tokens = IntelDesignTokens.forPlatform(isDark: isDark, desktopOverride: desktopOverride);
+    final isDesktop = desktopOverride ?? IntelDesignTokens.useWinUIPlatform;
+    final primaryFont = FontService.resolvePrimaryFamily(customFontFamily, isWindowsOverride: isDesktop);
+    final fallbackFonts = FontService.resolveFallbackChain(customFontFamily, isWindowsOverride: isDesktop);
+    final useVarAxis = isDesktop && FontService.isVariableFont(customFontFamily, isWindowsOverride: isDesktop);
+    final tokens = IntelDesignTokens.forPlatform(
+      isDark: isDark,
+      desktopOverride: desktopOverride,
+      useVariableFontAxis: useVarAxis,
+      fontWeightBoost: fontWeightBoost,
+    );
     final radius = tokens.isDesktopWinUI ? 6.0 : 14.0;
+    final textTheme = _buildTextTheme(tokens, primaryFont, fallbackFonts);
 
     final colorScheme = isDark
         ? ColorScheme.dark(
@@ -86,14 +100,14 @@ class AppTheme {
     return ThemeData(
       useMaterial3: true,
       brightness: brightness,
-      fontFamily: _fontFamily,
-      fontFamilyFallback: _fontFallback,
+      fontFamily: primaryFont,
+      fontFamilyFallback: fallbackFonts,
       pageTransitionsTheme: _pageTransitions,
       scaffoldBackgroundColor: tokens.bgCanvas,
       colorScheme: colorScheme,
       extensions: <ThemeExtension<dynamic>>[tokens],
-      textTheme: _buildTextTheme(tokens.textPrimary, tokens.textSecondary),
-      primaryTextTheme: _buildTextTheme(tokens.textPrimary, tokens.textSecondary),
+      textTheme: textTheme,
+      primaryTextTheme: textTheme,
       dividerColor: tokens.borderSubtle,
       tooltipTheme: tokens.isDesktopWinUI
           ? TooltipThemeData(
@@ -112,8 +126,10 @@ class AppTheme {
               textStyle: TextStyle(
                 fontSize: 12,
                 color: tokens.textPrimary,
-                fontFamily: _fontFamily,
-                fontFamilyFallback: _fontFallback,
+                fontFamily: primaryFont,
+                fontFamilyFallback: fallbackFonts,
+                fontWeight: tokens.wRegular,
+                fontVariations: tokens.varRegular,
               ),
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
               waitDuration: const Duration(milliseconds: 550),
@@ -170,9 +186,27 @@ class AppTheme {
     );
   }
 
-  static ThemeData light({bool? desktopOverride}) =>
-      build(brightness: Brightness.light, desktopOverride: desktopOverride);
+  static ThemeData light({
+    bool? desktopOverride,
+    String customFontFamily = '',
+    int fontWeightBoost = 0,
+  }) =>
+      build(
+        brightness: Brightness.light,
+        desktopOverride: desktopOverride,
+        customFontFamily: customFontFamily,
+        fontWeightBoost: fontWeightBoost,
+      );
 
-  static ThemeData dark({bool? desktopOverride}) =>
-      build(brightness: Brightness.dark, desktopOverride: desktopOverride);
+  static ThemeData dark({
+    bool? desktopOverride,
+    String customFontFamily = '',
+    int fontWeightBoost = 0,
+  }) =>
+      build(
+        brightness: Brightness.dark,
+        desktopOverride: desktopOverride,
+        customFontFamily: customFontFamily,
+        fontWeightBoost: fontWeightBoost,
+      );
 }

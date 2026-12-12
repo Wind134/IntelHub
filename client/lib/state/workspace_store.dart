@@ -162,6 +162,10 @@ class IntelWorkspaceStore extends ChangeNotifier {
   bool pauseAutoInsert = false;
   AndroidGestureMode androidGestureMode = AndroidGestureMode.cardSwipe;
   double detectedRefreshHz = 60.0;
+  // Local-only typography preferences (kept per OS so Windows/Android fonts never conflict)
+  String uiFontFamily = '';
+  double uiFontScale = 1.0;
+  int uiFontWeightBoost = 0; // 0 = standard, 1 = slightly bolder against AA thinness
 
   // Navigation & Auth
   bool bootstrapped = false;
@@ -351,6 +355,9 @@ class IntelWorkspaceStore extends ChangeNotifier {
     pauseAutoInsert = prefs.getBool('live_pause_auto_insert') ?? false;
     liveUnreadOnly = prefs.getBool('live_unread_only') ?? false;
     androidGestureMode = AndroidGestureMode.fromStorage(prefs.getString('android_gesture_mode'));
+    uiFontFamily = (prefs.getString('ui_font_family') ?? '').trim();
+    uiFontScale = (prefs.getDouble('ui_font_scale') ?? 1.0).clamp(0.90, 1.20);
+    uiFontWeightBoost = (prefs.getInt('ui_font_weight_boost') ?? 0).clamp(0, 1);
 
     final savedRead = prefs.getStringList('read_event_ids_v1');
     if (savedRead != null) {
@@ -537,6 +544,48 @@ class IntelWorkspaceStore extends ChangeNotifier {
     _safeNotify();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('android_gesture_mode', mode.storageValue);
+  }
+
+  Future<void> setUiFontFamily(String family) async {
+    final normalized = family.trim();
+    if (uiFontFamily == normalized) return;
+    uiFontFamily = normalized;
+    _safeNotify();
+    final prefs = await SharedPreferences.getInstance();
+    if (normalized.isEmpty) {
+      await prefs.remove('ui_font_family');
+    } else {
+      await prefs.setString('ui_font_family', normalized);
+    }
+  }
+
+  Future<void> setUiFontScale(double scale) async {
+    final clamped = double.parse(scale.clamp(0.90, 1.20).toStringAsFixed(2));
+    if ((uiFontScale - clamped).abs() < 0.001) return;
+    uiFontScale = clamped;
+    _safeNotify();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('ui_font_scale', clamped);
+  }
+
+  Future<void> setUiFontWeightBoost(int boost) async {
+    final clamped = boost.clamp(0, 1);
+    if (uiFontWeightBoost == clamped) return;
+    uiFontWeightBoost = clamped;
+    _safeNotify();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('ui_font_weight_boost', clamped);
+  }
+
+  Future<void> resetFontPreferences() async {
+    uiFontFamily = '';
+    uiFontScale = 1.0;
+    uiFontWeightBoost = 0;
+    _safeNotify();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('ui_font_family');
+    await prefs.remove('ui_font_scale');
+    await prefs.remove('ui_font_weight_boost');
   }
 
   void setNavIndex(int idx) {
