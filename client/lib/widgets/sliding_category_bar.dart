@@ -4,8 +4,8 @@ import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 import '../state/workspace_store.dart';
 
-/// Sliding category selector shared across WinUI 3 Desktop (SelectorBar with 150ms pill + 2.5px bottom bar)
-/// and Android Material 3 Expressive (240ms spring pill that morphs to amber on >=8 breaking tab).
+/// Sliding category selector matching `.selector-bar` on WinUI 3 Desktop (28px compact, all 6 tabs fit cleanly)
+/// and Material 3 Expressive spring pill on Android Mobile.
 class SlidingCategoryBar extends StatefulWidget {
   const SlidingCategoryBar({
     super.key,
@@ -73,7 +73,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
       });
     }
 
-    if (animateScroll && _scrollCtrl.hasClients) {
+    if (animateScroll && _scrollCtrl.hasClients && _scrollCtrl.position.maxScrollExtent > 0) {
       final viewport = _scrollCtrl.position.viewportDimension;
       final target = (offset.dx + width / 2 - viewport / 2).clamp(
         0.0,
@@ -104,7 +104,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
     final pillBg = widget.isDesktop
         ? (isBreaking ? t.amberSoft : t.accentSoft)
         : (isBreaking ? t.amberSoft : t.accentContainer);
-    final underlineColor = isBreaking ? t.amber : t.accent;
+    final underlineColor = isBreaking ? t.amberBar : t.accent;
 
     final tabsContent = SingleChildScrollView(
       controller: _scrollCtrl,
@@ -117,7 +117,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
         },
         child: SizeChangedLayoutNotifier(
           child: SizedBox(
-            height: widget.isDesktop ? 34 : 38,
+            height: widget.isDesktop ? 28 : 38,
             child: Stack(
               key: _rowKey,
               clipBehavior: Clip.none,
@@ -127,9 +127,9 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
                     duration: duration,
                     curve: curve,
                     left: _pillLeft,
-                    top: widget.isDesktop ? 2 : 3,
+                    top: widget.isDesktop ? 0 : 3,
                     width: _pillWidth,
-                    height: widget.isDesktop ? 30 : 32,
+                    height: widget.isDesktop ? 28 : 32,
                     child: AnimatedContainer(
                       duration: duration,
                       curve: MotionPhysics.fluentStandard,
@@ -143,23 +143,22 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
                   AnimatedPositioned(
                     duration: duration,
                     curve: curve,
-                    left: _pillLeft + 8,
+                    left: _pillLeft + 7,
                     bottom: 0,
-                    width: (_pillWidth - 16).clamp(8.0, 200.0),
+                    width: (_pillWidth - 14).clamp(10.0, 200.0),
                     height: 2.5,
                     child: AnimatedContainer(
                       duration: duration,
                       decoration: BoxDecoration(
                         color: underlineColor,
-                        borderRadius: BorderRadius.circular(2),
+                        borderRadius: BorderRadius.circular(99),
                       ),
                     ),
                   ),
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final tab in LiveFilterTab.values)
-                      _buildTabItem(tab, t),
+                    for (final tab in LiveFilterTab.values) _buildTabItem(tab, t),
                   ],
                 ),
               ],
@@ -186,30 +185,29 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
     if (active) {
       textColor = tab.isBreaking ? t.amber : (widget.isDesktop ? t.accent : t.accentOnContainer);
     } else {
-      textColor = tab.isBreaking ? t.amber.withValues(alpha: 0.85) : t.textSecondary;
+      textColor = t.textSecondary;
     }
 
     return Padding(
       padding: EdgeInsets.only(right: widget.isDesktop ? 2 : 4),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
           key: _tabKeys[tab],
-          borderRadius: BorderRadius.circular(widget.isDesktop ? 5 : 999),
-          hoverColor: t.hoverBg,
+          behavior: HitTestBehavior.opaque,
           onTap: () {
             if (!widget.isDesktop) IntelHaptics.selection();
             widget.onSelect(tab);
           },
           child: Container(
-            height: widget.isDesktop ? 34 : 38,
-            padding: EdgeInsets.symmetric(horizontal: widget.isDesktop ? 10 : 13),
+            height: widget.isDesktop ? 28 : 38,
+            padding: EdgeInsets.symmetric(horizontal: widget.isDesktop ? 8 : 13),
             alignment: Alignment.center,
             child: Text(
               tab.label,
               style: TextStyle(
                 fontSize: widget.isDesktop ? 12.5 : 13.5,
-                fontWeight: active ? FontWeight.w700 : (widget.isDesktop ? FontWeight.w400 : FontWeight.w500),
+                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                 color: textColor,
               ),
             ),

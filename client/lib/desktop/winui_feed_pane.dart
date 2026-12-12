@@ -7,10 +7,15 @@ import '../design/design_tokens.dart';
 import '../state/workspace_store.dart';
 import '../widgets/score_tier_badge.dart';
 import '../widgets/sliding_category_bar.dart';
+import 'winui_controls.dart';
 
-/// WinUI 3 Desktop Live Feed Pane (380px elevated rounded layer surface).
-/// Features 0ms instant selection, pending-push buffer banner, unread indicator dot,
-/// read title attenuation, and native right-click MenuFlyout.
+/// WinUI 3 Desktop Live Feed Pane (380px elevated rounded layer panel).
+/// Matches `.feed-pane` in `informationhub_winui_3.html` 1:1:
+/// - Dedicated header row ("实时突发流" + unread toggle + refresh icon button)
+/// - Dedicated 28px SelectorBar row where all 6 categories fit cleanly
+/// - Floating anti-jump new-events pill centered over the feed
+/// - Cards with subtle blue selection tint + 3px left inset accent bar (NO heavy full outline),
+///   plain secondary category label, 6px unread dot beside title, and 2-line summary excerpt.
 class WinUIFeedPane extends StatefulWidget {
   const WinUIFeedPane({
     super.key,
@@ -70,53 +75,48 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
         Offset.zero & overlay.size,
       ),
       color: t.cardBg,
-      elevation: 8,
+      elevation: 10,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(8),
-        side: BorderSide(color: t.borderSubtle),
+        side: BorderSide(color: t.borderControl),
       ),
       items: [
         PopupMenuItem(
           value: 'read',
-          height: 36,
+          height: 34,
           child: _FlyoutRow(
-            icon: isRead ? Icons.mark_email_unread_outlined : Icons.done_all_rounded,
             label: isRead ? '标为未读' : '标为已读',
           ),
         ),
         PopupMenuItem(
           value: 'bookmark',
-          height: 36,
+          height: 34,
           child: _FlyoutRow(
-            icon: ev.isBookmarked ? Icons.bookmark_remove_outlined : Icons.bookmark_add_outlined,
-            label: ev.isBookmarked ? '取消收藏' : '加入收藏',
+            label: ev.isBookmarked ? '取消收藏' : '收藏事件',
             shortcut: 'B',
           ),
         ),
+        const PopupMenuDivider(height: 6),
         PopupMenuItem(
           value: 'source',
-          height: 36,
+          height: 34,
           child: const _FlyoutRow(
-            icon: Icons.open_in_new_rounded,
-            label: '查看原文',
+            label: '打开原文预览',
             shortcut: 'O',
           ),
         ),
         PopupMenuItem(
           value: 'copy',
-          height: 36,
+          height: 34,
           child: const _FlyoutRow(
-            icon: Icons.content_copy_rounded,
             label: '复制摘要',
           ),
         ),
-        const PopupMenuDivider(height: 6),
         PopupMenuItem(
           value: 'ask',
-          height: 36,
-          child: _FlyoutRow(
-            icon: Icons.auto_awesome_rounded,
-            label: '针对本事件追问 AI',
+          height: 34,
+          child: const _FlyoutRow(
+            label: '针对此事件追问',
             shortcut: '/',
             accent: true,
           ),
@@ -158,11 +158,46 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          // Top SelectorBar + Utility Actions
+          // 1. Dedicated Feed Header ("实时突发流" + utility icon buttons)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 10, 6),
+            child: Row(
+              children: [
+                Text(
+                  '实时突发流',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.15,
+                    color: t.textPrimary,
+                  ),
+                ),
+                const Spacer(),
+                WinButton(
+                  variant: WinButtonVariant.subtle,
+                  height: 28,
+                  active: store.liveUnreadOnly,
+                  icon: store.liveUnreadOnly ? Icons.mark_chat_unread_rounded : Icons.filter_list_rounded,
+                  tooltip: store.liveUnreadOnly ? '显示全部情报' : '仅看未读',
+                  onPressed: () => store.setLiveUnreadOnly(!store.liveUnreadOnly),
+                ),
+                const SizedBox(width: 2),
+                WinButton(
+                  variant: WinButtonVariant.subtle,
+                  height: 28,
+                  icon: Icons.refresh_rounded,
+                  tooltip: '刷新实时流 (R)',
+                  onPressed: store.loadingLive ? null : () => store.refreshLiveEvents(),
+                ),
+              ],
+            ),
+          ),
+
+          // 2. Dedicated 28px SelectorBar Row
           Container(
-            padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             decoration: BoxDecoration(
-              color: t.cardBg,
               border: Border(bottom: BorderSide(color: t.borderSubtle)),
             ),
             child: SlidingCategoryBar(
@@ -170,93 +205,14 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
               reducedMotion: store.reducedMotion,
               isDesktop: true,
               onSelect: (tab) => store.setLiveTab(tab),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Tooltip(
-                    message: store.liveUnreadOnly ? '显示全部情报' : '仅看未读',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(5),
-                      onTap: () => store.setLiveUnreadOnly(!store.liveUnreadOnly),
-                      child: Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          color: store.liveUnreadOnly ? t.accentSoft : Colors.transparent,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Icon(
-                          store.liveUnreadOnly ? Icons.mark_chat_unread_rounded : Icons.filter_list_rounded,
-                          size: 15,
-                          color: store.liveUnreadOnly ? t.accent : t.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  Tooltip(
-                    message: '刷新情报流 (R)',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(5),
-                      onTap: store.loadingLive ? null : () => store.refreshLiveEvents(),
-                      child: SizedBox(
-                        width: 28,
-                        height: 28,
-                        child: store.loadingLive
-                            ? Padding(
-                                padding: const EdgeInsets.all(7),
-                                child: CircularProgressIndicator(strokeWidth: 1.8, color: t.accent),
-                              )
-                            : Icon(Icons.refresh_rounded, size: 16, color: t.textSecondary),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
             ),
           ),
-
-          // Pending New Push Banner
-          if (pendingCount > 0)
-            Material(
-              color: t.accentSoft,
-              child: InkWell(
-                onTap: () {
-                  store.flushPendingEvents();
-                  if (widget.scrollController.hasClients) {
-                    widget.scrollController.animateTo(
-                      0,
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.easeOutCubic,
-                    );
-                  }
-                },
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                  decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(color: t.accent.withValues(alpha: 0.25))),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.arrow_upward_rounded, size: 14, color: t.accent),
-                      const SizedBox(width: 6),
-                      Text(
-                        '有 $pendingCount 条新突发 · 点击插入顶部',
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.accent),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
 
           if (store.loadError != null)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              color: t.danger.withValues(alpha: 0.1),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              color: t.danger.withValues(alpha: 0.08),
               child: Text(
                 store.loadError!,
                 style: TextStyle(fontSize: 12, color: t.danger),
@@ -265,16 +221,18 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
               ),
             ),
 
-          // Feed List
+          // 3. Feed List + Floating Anti-Jump Pill
           Expanded(
-            child: events.isEmpty
-                ? Center(
+            child: Stack(
+              children: [
+                if (events.isEmpty)
+                  Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.inbox_outlined, size: 32, color: t.textTertiary),
+                          Icon(Icons.inbox_outlined, size: 30, color: t.textTertiary),
                           const SizedBox(height: 8),
                           Text(
                             store.loadingLive
@@ -283,21 +241,22 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                             style: TextStyle(fontSize: 13, color: t.textSecondary),
                           ),
                           if (store.liveUnreadOnly) ...[
-                            const SizedBox(height: 8),
-                            TextButton(
+                            const SizedBox(height: 10),
+                            WinButton(
+                              label: '查看全部情报',
                               onPressed: () => store.setLiveUnreadOnly(false),
-                              child: const Text('查看全部情报'),
                             ),
                           ],
                         ],
                       ),
                     ),
                   )
-                : FluidScrollArea(
+                else
+                  FluidScrollArea(
                     controller: widget.scrollController,
                     child: ListView.separated(
                       controller: widget.scrollController,
-                      padding: const EdgeInsets.all(8),
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
                       itemCount: events.length + (store.loadingMoreLive ? 1 : 0),
                       separatorBuilder: (_, __) => const SizedBox(height: 6),
                       itemBuilder: (ctx, i) {
@@ -306,9 +265,9 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                             padding: const EdgeInsets.symmetric(vertical: 12),
                             child: Center(
                               child: SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 1.8, color: t.accent),
                               ),
                             ),
                           );
@@ -327,6 +286,63 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                       },
                     ),
                   ),
+
+                // Floating New Events Pill (matching `.new-events-banner`)
+                if (pendingCount > 0)
+                  Positioned(
+                    top: 10,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () {
+                            store.flushPendingEvents();
+                            if (widget.scrollController.hasClients) {
+                              widget.scrollController.animateTo(
+                                0,
+                                duration: const Duration(milliseconds: 180),
+                                curve: Curves.easeOutCubic,
+                              );
+                            }
+                          },
+                          child: Container(
+                            height: 30,
+                            padding: const EdgeInsets.symmetric(horizontal: 13),
+                            decoration: BoxDecoration(
+                              color: t.accent,
+                              borderRadius: BorderRadius.circular(99),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.14),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.arrow_upward_rounded, size: 13, color: t.onAccent),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '新增 $pendingCount 条突发，点击查看',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: t.onAccent,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ],
       ),
@@ -357,16 +373,14 @@ class _WinUIEventCard extends StatefulWidget {
 
 class _WinUIEventCardState extends State<_WinUIEventCard> {
   bool _hovered = false;
+  bool _bmHovered = false;
 
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final ev = widget.event;
-    final isHigh = ev.score >= 8;
-
-    final bg = widget.selected
-        ? t.selectedBg
-        : (_hovered ? t.hoverBg : t.cardBg);
+    final bg = widget.selected ? t.selectedBg : (_hovered ? t.hoverBg : t.cardBg);
+    final showBm = ev.isBookmarked || _hovered || widget.selected;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -375,115 +389,135 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
       child: GestureDetector(
         onTap: widget.onTap,
         onSecondaryTapDown: widget.onSecondaryTapDown,
-        child: Container(
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(8),
-            border: widget.selected
-                ? Border.all(color: t.accent.withValues(alpha: 0.48), width: 1)
-                : t.cardBorder(),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (isHigh)
-                  Container(
-                    width: 3.5,
-                    color: t.amber,
-                  ),
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(isHigh ? 9.5 : 12, 9, 10, 9),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            if (!widget.isRead) ...[
-                              Container(
-                                width: 6.5,
-                                height: 6.5,
-                                decoration: BoxDecoration(
-                                  color: t.accent,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                            ],
-                            ScoreTierBadge(score: ev.score, compact: true),
-                            const SizedBox(width: 6),
-                            CategoryTagChip(label: ev.shortCategoryLabel, compact: true),
-                            const Spacer(),
-                            Text(
-                              formatRelativeTime(ev.publishedAt),
-                              style: TextStyle(fontSize: 11, color: t.textTertiary),
-                            ),
-                            if (ev.isBookmarked || _hovered || widget.selected) ...[
-                              const SizedBox(width: 4),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(4),
-                                onTap: widget.onToggleBookmark,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(2),
-                                  child: Icon(
-                                    ev.isBookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
-                                    size: 14.5,
-                                    color: ev.isBookmarked ? t.amber : t.textTertiary,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
+        child: Stack(
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(6),
+                border: widget.selected
+                    ? Border(
+                        top: const BorderSide(color: Colors.transparent, width: 1),
+                        left: const BorderSide(color: Colors.transparent, width: 1),
+                        right: const BorderSide(color: Colors.transparent, width: 1),
+                        bottom: BorderSide(color: t.borderSubtle, width: 1),
+                      )
+                    : t.cardBorder(),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Top meta row: ScoreBadge + plain Category text ... time + hover bookmark
+                  Row(
+                    children: [
+                      ScoreTierBadge(score: ev.score, compact: true),
+                      const SizedBox(width: 6),
+                      Text(
+                        ev.categoryLabel,
+                        style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                      ),
+                      const Spacer(),
+                      Text(
+                        formatRelativeTime(ev.publishedAt),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: t.textTertiary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
-                        const SizedBox(height: 6),
-                        Text(
+                      ),
+                      const SizedBox(width: 4),
+                      AnimatedOpacity(
+                        opacity: showBm ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 80),
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          onEnter: (_) => setState(() => _bmHovered = true),
+                          onExit: (_) => setState(() => _bmHovered = false),
+                          child: GestureDetector(
+                            onTap: widget.onToggleBookmark,
+                            child: Container(
+                              width: 22,
+                              height: 22,
+                              decoration: BoxDecoration(
+                                color: _bmHovered ? t.surfaceSubtleHover : Colors.transparent,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              alignment: Alignment.center,
+                              child: Icon(
+                                ev.isBookmarked ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+                                size: 14,
+                                color: ev.isBookmarked ? t.amberBar : t.textTertiary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+
+                  // Title row with 6px blue unread dot aligned next to first line
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (!widget.isRead)
+                        Container(
+                          width: 6,
+                          height: 6,
+                          margin: const EdgeInsets.only(top: 6.5, right: 6),
+                          decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle),
+                        ),
+                      Expanded(
+                        child: Text(
                           ev.zhTitle,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 13.5,
                             height: 1.4,
-                            fontWeight: widget.isRead ? FontWeight.w400 : FontWeight.w600,
+                            fontWeight: widget.isRead ? FontWeight.w500 : FontWeight.w600,
                             color: widget.isRead ? t.readTitle : t.textPrimary,
                           ),
                         ),
-                        if (ev.sourceName.isNotEmpty || ev.entities.isNotEmpty) ...[
-                          const SizedBox(height: 5),
-                          Row(
-                            children: [
-                              if (ev.sourceName.isNotEmpty)
-                                Flexible(
-                                  child: Text(
-                                    ev.sourceName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.5, color: t.textTertiary),
-                                  ),
-                                ),
-                              if (ev.entities.isNotEmpty) ...[
-                                if (ev.sourceName.isNotEmpty)
-                                  Text(' · ', style: TextStyle(fontSize: 11.5, color: t.textTertiary)),
-                                Flexible(
-                                  child: Text(
-                                    ev.entities.take(2).join(' / '),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.5, color: t.textSecondary),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ],
-                      ],
+                      ),
+                    ],
+                  ),
+
+                  // 2-line summary excerpt (matching `.card-summary`)
+                  if (ev.summary.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      ev.summary.replaceAll(RegExp(r'\s+'), ' ').trim(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.48,
+                        color: t.textSecondary,
+                      ),
                     ),
+                  ],
+                ],
+              ),
+            ),
+
+            // WinUI 3 signature 3px inset left accent pill on selected card
+            if (widget.selected)
+              Positioned(
+                left: 0,
+                top: 10,
+                bottom: 10,
+                child: Container(
+                  width: 3,
+                  decoration: BoxDecoration(
+                    color: t.accent,
+                    borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
                   ),
                 ),
-              ],
-            ),
-          ),
+              ),
+          ],
         ),
       ),
     );
@@ -492,13 +526,11 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
 
 class _FlyoutRow extends StatelessWidget {
   const _FlyoutRow({
-    required this.icon,
     required this.label,
     this.shortcut,
     this.accent = false,
   });
 
-  final IconData icon;
   final String label;
   final String? shortcut;
   final bool accent;
@@ -506,15 +538,16 @@ class _FlyoutRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
-    final fg = accent ? t.accent : t.textPrimary;
     return Row(
       children: [
-        Icon(icon, size: 15, color: fg),
-        const SizedBox(width: 9),
         Expanded(
           child: Text(
             label,
-            style: TextStyle(fontSize: 13, fontWeight: accent ? FontWeight.w600 : FontWeight.w400, color: fg),
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: accent ? FontWeight.w600 : FontWeight.w400,
+              color: accent ? t.accent : t.textPrimary,
+            ),
           ),
         ),
         if (shortcut != null)

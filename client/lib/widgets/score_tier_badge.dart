@@ -35,12 +35,15 @@ class ScoreTierBadge extends StatelessWidget {
 
     return Container(
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 6 : 8,
-        vertical: compact ? 2 : 3,
+        horizontal: compact ? 6 : 7,
+        vertical: compact ? 1.5 : 2.5,
       ),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(t.isDesktop ? 4 : 999),
+        border: score >= 8 && t.isDesktop
+            ? Border.all(color: t.scoreHighBorder, width: 1)
+            : null,
       ),
       child: Text(
         '$score/10',

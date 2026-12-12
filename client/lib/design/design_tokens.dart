@@ -244,12 +244,28 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
   Color get borderStrong => borderStrongBottom;
   Color get textTertiary => textFaint;
   Color get readTitle => textReadTitle;
-  Color get scoreHighBg => amber;
-  Color get scoreHighFg => onAmber;
+  // WinUI 3 prototype uses soft amber pill + border on desktop; M3 uses solid amber pill on mobile
+  Color get scoreHighBg => isDesktopWinUI ? amberSoft : amber;
+  Color get scoreHighFg => isDesktopWinUI ? amber : onAmber;
+  Color get scoreHighBorder => isDesktopWinUI ? amber.withValues(alpha: 0.28) : Colors.transparent;
   Color get scoreMidBg => accentContainer;
   Color get scoreMidFg => onAccentContainer;
   Color get scoreLowBg => neutralBadgeBg;
   Color get scoreLowFg => neutralBadgeFg;
+  Color get surfaceSubtle => isDesktopWinUI
+      ? (bgCanvas.computeLuminance() > 0.5 ? const Color(0x09000000) : const Color(0x0DFFFFFF))
+      : surfaceLow;
+  Color get surfaceSubtleHover => isDesktopWinUI
+      ? (bgCanvas.computeLuminance() > 0.5 ? const Color(0x0E000000) : const Color(0x16FFFFFF))
+      : surfaceCardHover;
+  Color get borderControl => isDesktopWinUI
+      ? (bgCanvas.computeLuminance() > 0.5 ? const Color(0x17000000) : const Color(0x17FFFFFF))
+      : borderSubtle;
+  Color get borderControlBottom => isDesktopWinUI
+      ? (bgCanvas.computeLuminance() > 0.5 ? const Color(0x38000000) : const Color(0x29FFFFFF))
+      : borderStrongBottom;
+  Color get amberBar => bgCanvas.computeLuminance() > 0.5 ? const Color(0xFFD97706) : const Color(0xFFF59E0B);
+  Color get infoBarBorder => accent.withValues(alpha: bgCanvas.computeLuminance() > 0.5 ? 0.16 : 0.22);
 
   @override
   IntelDesignTokens copyWith({

@@ -8,17 +8,23 @@ import 'package:window_manager/window_manager.dart';
 import '../core/models.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
+import '../platform/windows_mica.dart';
 import '../platform/windows_tray.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
 import '../views/briefing_view.dart';
 import '../views/settings_view.dart';
 import '../widgets/score_tier_badge.dart';
+import 'winui_controls.dart';
 import 'winui_detail_pane.dart';
 import 'winui_feed_pane.dart';
 import 'winui_shortcuts.dart';
 
-/// Complete Windows 11 WinUI 3 / Fluent 2 Desktop Workspace Shell.
+/// Complete Windows 11 WinUI 3 / Fluent 2 Desktop Workspace Shell:
+/// - True Windows 11 DWM Mica backdrop (with subtle dual-radial Mica gradient fallback)
+/// - 40px custom TitleBar with gradient brand badge, pulsing live-status InfoBadge, and razor-sharp 46x32 caption controls
+/// - 68px compact NavigationView rail with translucent subtle active fill & 160ms vertical 3x18px accent indicator
+/// - Full global keyboard navigation (J/K + 1.2s dwell read, 1-6, Space, B, O, /, R, ?, layered Esc)
 class WinUIShell extends StatefulWidget {
   const WinUIShell({super.key, required this.store});
 
@@ -142,7 +148,6 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     final nextEv = list[nextIdx];
     widget.store.selectEvent(nextEv, markAsRead: false);
 
-    // 1.2s dwell auto-read so fast J/K scanning doesn't falsely mark skipped items read.
     _dwellReadTimer?.cancel();
     _dwellReadTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted && widget.store.selectedEvent?.id == nextEv.id) {
@@ -151,8 +156,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     });
 
     if (_feedScrollCtrl.hasClients) {
-      const approxCardExtent = 104.0;
-      final target = (nextIdx * approxCardExtent - 110).clamp(
+      const approxCardExtent = 122.0;
+      final target = (nextIdx * approxCardExtent - 120).clamp(
         0.0,
         _feedScrollCtrl.position.maxScrollExtent,
       );
@@ -172,7 +177,6 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     if (!mounted || event is! KeyDownEvent) return false;
     final key = event.logicalKey;
 
-    // Layered Esc always works even if an input is focused
     if (key == LogicalKeyboardKey.escape) {
       if (_statusFlyoutOpen) {
         setState(() => _statusFlyoutOpen = false);
@@ -190,14 +194,12 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       return false;
     }
 
-    // Do not hijack single-key shortcuts when a modal dialog or text field has focus
     if (isEditableTextFocused()) return false;
     if (ModalRoute.of(context)?.isCurrent != true) return false;
     if (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isAltPressed) {
       return false;
     }
 
-    // '?' shortcut works across all views
     if (key == LogicalKeyboardKey.question ||
         (key == LogicalKeyboardKey.slash && HardwareKeyboard.instance.isShiftPressed)) {
       showWinUIShortcutsDialog(context);
@@ -280,98 +282,111 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final store = widget.store;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final useRealMica = Platform.isWindows && WindowsMicaController.instance.isMicaActive;
 
     return Scaffold(
-      backgroundColor: t.micaBg,
-      body: Stack(
-        children: [
-          Column(
-            children: [
-              _buildTitleBar(t),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(0, 0, 8, 8),
-                  child: Row(
-                    children: [
-                      _WinUINavRail(
-                        selectedIndex: store.navIndex,
-                        hasLiveUnreadDot: store.unreadLiveNavDot && store.navIndex != 0,
-                        reducedMotion: store.reducedMotion,
-                        onSelect: (idx) {
-                          setState(() => _statusFlyoutOpen = false);
-                          store.setNavIndex(idx);
-                        },
-                      ),
-                      Expanded(
-                        child: _buildActiveWorkspace(t),
-                      ),
-                    ],
+      backgroundColor: useRealMica ? Colors.transparent : t.micaBg,
+      body: Container(
+        decoration: useRealMica
+            ? null
+            : BoxDecoration(
+                color: t.micaBg,
+                gradient: RadialGradient(
+                  center: const Alignment(-0.75, -0.82),
+                  radius: 1.1,
+                  colors: [
+                    isDark ? const Color(0x0E4CC2FF) : const Color(0x0B0067C0),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                _buildTitleBar(t),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 0, 8, 8),
+                    child: Row(
+                      children: [
+                        _WinUINavRail(
+                          selectedIndex: store.navIndex,
+                          hasLiveUnreadDot: store.unreadLiveNavDot && store.navIndex != 0,
+                          reducedMotion: store.reducedMotion,
+                          onSelect: (idx) {
+                            setState(() => _statusFlyoutOpen = false);
+                            store.setNavIndex(idx);
+                          },
+                        ),
+                        Expanded(
+                          child: _buildActiveWorkspace(t),
+                        ),
+                      ],
+                    ),
                   ),
+                ),
+              ],
+            ),
+
+            // Fluent StatusFlyout overlay
+            if (_statusFlyoutOpen) ...[
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTap: () => setState(() => _statusFlyoutOpen = false),
+                ),
+              ),
+              Positioned(
+                left: 122,
+                top: 42,
+                child: _WinUIStatusFlyout(
+                  store: store,
+                  onClose: () => setState(() => _statusFlyoutOpen = false),
                 ),
               ),
             ],
-          ),
 
-          // StatusFlyout overlay backdrop & card
-          if (_statusFlyoutOpen) ...[
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: () => setState(() => _statusFlyoutOpen = false),
-              ),
-            ),
-            Positioned(
-              left: 160,
-              top: 42,
-              child: _WinUIStatusFlyout(
-                store: store,
-                onClose: () => setState(() => _statusFlyoutOpen = false),
-              ),
-            ),
-          ],
-
-          // Corner Undo Toast
-          if (_toastMessage != null)
-            Positioned(
-              right: 20,
-              bottom: 20,
-              child: Material(
-                elevation: 8,
-                borderRadius: BorderRadius.circular(8),
-                color: t.cardBg,
+            // Corner Fluent Toast
+            if (_toastMessage != null)
+              Positioned(
+                right: 18,
+                bottom: 18,
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: t.borderStrong),
+                    color: t.cardBg.withValues(alpha: 0.96),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: t.borderControl),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.14),
+                        blurRadius: 16,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.check_circle_outline_rounded, size: 16, color: t.accent),
-                      const SizedBox(width: 8),
-                      Text(
-                        _toastMessage!,
-                        style: TextStyle(fontSize: 13, color: t.textPrimary),
-                      ),
+                      Text(_toastMessage!, style: TextStyle(fontSize: 12.5, color: t.textPrimary)),
                       if (_toastActionLabel != null && _toastAction != null) ...[
                         const SizedBox(width: 12),
-                        TextButton(
+                        WinButton(
+                          variant: WinButtonVariant.subtle,
+                          active: true,
+                          height: 24,
+                          label: _toastActionLabel,
                           onPressed: _toastAction,
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            foregroundColor: t.accent,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          ),
-                          child: Text(_toastActionLabel!, style: const TextStyle(fontWeight: FontWeight.w600)),
                         ),
                       ],
                     ],
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -440,88 +455,83 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
   Widget _buildTitleBar(IntelDesignTokens t) {
     final store = widget.store;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isPausedOrOffline = !store.wsConnected || store.pauseAutoInsert;
 
-    return Container(
+    return SizedBox(
       height: 40,
-      color: t.micaBg,
       child: Row(
         children: [
           const SizedBox(width: 14),
-          // Brand mark
+          // 20x20 Fluent gradient brand badge
           Container(
-            width: 22,
-            height: 22,
+            width: 20,
+            height: 20,
             decoration: BoxDecoration(
-              color: t.accent,
-              borderRadius: BorderRadius.circular(6),
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF0078D4), Color(0xFF005A9E)],
+              ),
+              borderRadius: BorderRadius.circular(5),
+              boxShadow: const [
+                BoxShadow(color: Color(0x590067C0), blurRadius: 3, offset: Offset(0, 1)),
+              ],
             ),
             alignment: Alignment.center,
-            child: const Icon(Icons.radar_rounded, size: 14, color: Colors.white),
+            child: const Icon(Icons.bolt_rounded, size: 13, color: Colors.white),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 10),
           Text(
             'informationHub',
             style: TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.w600,
               color: t.textPrimary,
-              letterSpacing: 0.1,
+              letterSpacing: -0.1,
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
 
-          // Clickable live status pill -> StatusFlyout
-          InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: () {
-              setState(() => _statusFlyoutOpen = !_statusFlyoutOpen);
-              if (_statusFlyoutOpen) store.probeLatency();
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-              decoration: BoxDecoration(
-                color: _statusFlyoutOpen
-                    ? t.accentSoft
-                    : (store.wsConnected ? t.greenSoft : t.amberSoft),
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: (store.wsConnected ? t.green : t.amber).withValues(alpha: 0.3),
+          // Clickable 24px live status pill with pulsing radar dot
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () {
+                setState(() => _statusFlyoutOpen = !_statusFlyoutOpen);
+                if (_statusFlyoutOpen) store.probeLatency();
+              },
+              child: Container(
+                height: 24,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: isPausedOrOffline ? t.amberSoft : t.greenSoft,
+                  borderRadius: BorderRadius.circular(99),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    WinLivePulseDot(
+                      color: isPausedOrOffline ? t.amberBar : t.green,
+                      animate: !isPausedOrOffline && !store.reducedMotion,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      !store.wsConnected
+                          ? '重连中'
+                          : (store.pauseAutoInsert ? '已暂停顶入' : '实时在线'),
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: isPausedOrOffline ? t.amber : t.green,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 6.5,
-                    height: 6.5,
-                    decoration: BoxDecoration(
-                      color: store.wsConnected ? t.green : t.amber,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    store.wsConnected
-                        ? (store.lastLatencyMs != null ? '实时在线 · ${store.lastLatencyMs}ms' : '实时在线')
-                        : '重连中…',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: store.wsConnected ? t.green : t.amber,
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 14,
-                    color: store.wsConnected ? t.green : t.amber,
-                  ),
-                ],
-              ),
             ),
           ),
 
-          // Draggable empty titlebar region
+          // Draggable empty titlebar area
           Expanded(
             child: Platform.isWindows
                 ? GestureDetector(
@@ -538,48 +548,33 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
                 : const SizedBox.expand(),
           ),
 
-          // Utility icon buttons (? shortcuts + Dark/Light switch)
-          Tooltip(
-            message: '键盘快捷键 (?)',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(5),
-              onTap: () => showWinUIShortcutsDialog(context),
-              child: SizedBox(
-                width: 32,
-                height: 30,
-                child: Icon(Icons.help_outline_rounded, size: 16, color: t.textSecondary),
-              ),
-            ),
+          // Right utility ghost buttons (? shortcuts & dark/light toggle)
+          WinButton(
+            variant: WinButtonVariant.subtle,
+            height: 28,
+            icon: Icons.help_outline_rounded,
+            tooltip: '键盘快捷键 (?)',
+            onPressed: () => showWinUIShortcutsDialog(context),
           ),
           const SizedBox(width: 2),
-          Tooltip(
-            message: isDark ? '切换浅色模式' : '切换深色模式',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(5),
-              onTap: () => store.toggleDarkLight(context),
-              child: SizedBox(
-                width: 32,
-                height: 30,
-                child: Icon(
-                  isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-                  size: 16,
-                  color: t.textSecondary,
-                ),
-              ),
-            ),
+          WinButton(
+            variant: WinButtonVariant.subtle,
+            height: 28,
+            icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+            tooltip: isDark ? '切换浅色云母' : '切换深色云母',
+            onPressed: () => store.toggleDarkLight(context),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 8),
 
-          // Strict Windows 11 46x32 caption controls
+          // Strict Windows 11 46x32px caption controls with 1px vector glyphs
           if (Platform.isWindows) ...[
             _WinCaptionButton(
-              icon: Icons.remove_rounded,
+              glyphType: 'min',
               tooltip: '最小化',
               onTap: () => windowManager.minimize(),
             ),
             _WinCaptionButton(
-              icon: _isMaximized ? Icons.filter_none_rounded : Icons.crop_square_rounded,
-              iconSize: _isMaximized ? 12 : 13.5,
+              glyphType: _isMaximized ? 'restore' : 'max',
               tooltip: _isMaximized ? '还原' : '最大化',
               onTap: () async {
                 if (await windowManager.isMaximized()) {
@@ -590,7 +585,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
               },
             ),
             _WinCaptionButton(
-              icon: Icons.close_rounded,
+              glyphType: 'close',
               tooltip: store.winMinimizeToTray ? '隐藏到系统托盘' : '关闭',
               isClose: true,
               onTap: () => onWindowClose(),
@@ -616,13 +611,13 @@ class _WinUINavRail extends StatelessWidget {
   final ValueChanged<int> onSelect;
 
   static const _items = <(IconData, IconData, String)>[
-    (Icons.bolt_outlined, Icons.bolt_rounded, '实时'),
-    (Icons.inventory_2_outlined, Icons.inventory_2_rounded, '历史库'),
-    (Icons.auto_stories_outlined, Icons.auto_stories_rounded, '内参'),
+    (Icons.bolt_outlined, Icons.bolt_rounded, '实时流'),
+    (Icons.search_outlined, Icons.search_rounded, '历史库'),
+    (Icons.menu_book_outlined, Icons.menu_book_rounded, '内参'),
     (Icons.settings_outlined, Icons.settings_rounded, '系统'),
   ];
 
-  static const double _itemHeight = 56.0;
+  static const double _itemHeight = 54.0;
   static const double _itemGap = 4.0;
 
   @override
@@ -633,24 +628,23 @@ class _WinUINavRail extends StatelessWidget {
     return SizedBox(
       width: 68,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
         child: Stack(
           children: [
-            // Smooth 160ms vertical sliding 3x18px WinUI NavigationView indicator pill
             AnimatedPositioned(
               duration: MotionPhysics.resolve(
                 MotionPhysics.winuiNavIndicator,
                 reducedMotion: reducedMotion,
               ),
               curve: MotionPhysics.fluentStandard,
-              left: 4,
+              left: 1,
               top: indicatorTop,
               child: Container(
                 width: 3,
                 height: 18,
                 decoration: BoxDecoration(
                   color: t.accent,
-                  borderRadius: BorderRadius.circular(2),
+                  borderRadius: BorderRadius.circular(99),
                 ),
               ),
             ),
@@ -700,6 +694,11 @@ class _NavRailButtonState extends State<_NavRailButton> {
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
+    // Translucent WinUI 3 nav selection over Mica (NOT opaque white blocks!)
+    final bg = widget.selected
+        ? t.surfaceSubtle
+        : (_hovered ? t.surfaceSubtleHover : Colors.transparent);
+
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -707,13 +706,10 @@ class _NavRailButtonState extends State<_NavRailButton> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
-          width: 56,
-          height: 56,
-          margin: const EdgeInsets.symmetric(horizontal: 6),
+          width: double.infinity,
+          height: 54,
           decoration: BoxDecoration(
-            color: widget.selected
-                ? t.layerBg
-                : (_hovered ? t.hoverBg : Colors.transparent),
+            color: bg,
             borderRadius: BorderRadius.circular(6),
           ),
           child: Stack(
@@ -724,16 +720,16 @@ class _NavRailButtonState extends State<_NavRailButton> {
                 children: [
                   Icon(
                     widget.icon,
-                    size: 20,
-                    color: widget.selected ? t.accent : t.textSecondary,
+                    size: 18,
+                    color: widget.selected ? t.accent : (_hovered ? t.textPrimary : t.textSecondary),
                   ),
                   const SizedBox(height: 3),
                   Text(
                     widget.label,
                     style: TextStyle(
                       fontSize: 11,
-                      fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w400,
-                      color: widget.selected ? t.accent : t.textSecondary,
+                      fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w500,
+                      color: widget.selected ? t.accent : (_hovered ? t.textPrimary : t.textSecondary),
                     ),
                   ),
                 ],
@@ -741,12 +737,12 @@ class _NavRailButtonState extends State<_NavRailButton> {
               if (widget.showDot)
                 Positioned(
                   right: 13,
-                  top: 10,
+                  top: 9,
                   child: Container(
                     width: 7,
                     height: 7,
                     decoration: BoxDecoration(
-                      color: t.amber,
+                      color: t.amberBar,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -771,135 +767,113 @@ class _WinUIStatusFlyout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
-    return Material(
-      elevation: 12,
-      borderRadius: BorderRadius.circular(8),
-      color: t.cardBg,
-      child: Container(
-        width: 300,
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: t.borderStrong),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+    return Container(
+      width: 288,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: t.cardBg.withValues(alpha: 0.97),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: t.borderControl),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.16),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '实时情报流连接状态',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.textPrimary),
+          ),
+          const SizedBox(height: 8),
+          _FlyoutMetaRow(
+            label: '节点延迟',
+            value: store.lastLatencyMs != null ? '${store.lastLatencyMs}ms' : '检测中…',
+            valueColor: store.wsConnected ? t.green : t.amber,
+          ),
+          _FlyoutMetaRow(
+            label: '最近同步',
+            value: formatSyncClock(store.lastSyncAt),
+          ),
+          _FlyoutMetaRow(
+            label: '暂存突发',
+            value: '${store.pendingLiveEvents.length} 条',
+          ),
+          Divider(height: 16, color: t.borderSubtle),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
               children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: store.wsConnected ? t.green : t.amber,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  store.wsConnected ? 'WebSocket 实时流已连接' : 'WebSocket 正在自动重连',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: t.textPrimary),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            _StatusMetaRow(label: '当前节点', value: store.api.baseUrl.isEmpty ? '未配置' : store.api.baseUrl),
-            _StatusMetaRow(
-              label: '网络延迟',
-              value: store.lastLatencyMs != null ? '${store.lastLatencyMs} ms' : '测量中…',
-            ),
-            _StatusMetaRow(label: '最近同步', value: formatSyncClock(store.lastSyncAt)),
-            _StatusMetaRow(label: '待插入缓冲', value: '${store.pendingLiveEvents.length} 条'),
-            Divider(height: 18, color: t.borderSubtle),
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('暂停自动插入', style: TextStyle(fontSize: 13, color: t.textPrimary)),
-                      Text('新突发暂存顶部横幅，避免阅读跳动', style: TextStyle(fontSize: 11.5, color: t.textTertiary)),
-                    ],
-                  ),
-                ),
-                Switch(
+                Expanded(child: Text('暂停实时顶入', style: TextStyle(fontSize: 12.5, color: t.textPrimary))),
+                WinToggleSwitch(
                   value: store.pauseAutoInsert,
+                  reducedMotion: store.reducedMotion,
                   onChanged: (v) => store.setPauseAutoInsert(v),
                 ),
               ],
             ),
-            const SizedBox(height: 6),
-            Row(
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('减弱动效', style: TextStyle(fontSize: 13, color: t.textPrimary)),
-                      Text('关闭平滑滑块与抽屉过渡动画', style: TextStyle(fontSize: 11.5, color: t.textTertiary)),
-                    ],
-                  ),
-                ),
-                Switch(
+                Expanded(child: Text('精简动效 (0ms)', style: TextStyle(fontSize: 12.5, color: t.textPrimary))),
+                WinToggleSwitch(
                   value: store.reducedMotion,
+                  reducedMotion: store.reducedMotion,
                   onChanged: (v) => store.setReducedMotion(v),
                 ),
               ],
             ),
-            const SizedBox(height: 10),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                TextButton(
-                  onPressed: () {
-                    store.connectWebSocket();
-                    store.refreshLiveEvents();
-                    onClose();
-                  },
-                  child: const Text('重连并同步'),
-                ),
-                const SizedBox(width: 6),
-                FilledButton(
-                  onPressed: onClose,
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                  ),
-                  child: const Text('完成'),
-                ),
-              ],
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          WinButton(
+            label: '重连实时流并同步',
+            expand: true,
+            onPressed: () {
+              store.connectWebSocket();
+              store.refreshLiveEvents();
+              onClose();
+            },
+          ),
+        ],
       ),
     );
   }
 }
 
-class _StatusMetaRow extends StatelessWidget {
-  const _StatusMetaRow({required this.label, required this.value});
+class _FlyoutMetaRow extends StatelessWidget {
+  const _FlyoutMetaRow({
+    required this.label,
+    required this.value,
+    this.valueColor,
+  });
 
   final String label;
   final String value;
+  final Color? valueColor;
 
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2.5),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          SizedBox(
-            width: 68,
-            child: Text(label, style: TextStyle(fontSize: 12, color: t.textTertiary)),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: t.textSecondary),
+          Text(label, style: TextStyle(fontSize: 12.5, color: t.textSecondary)),
+          const Spacer(),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontFamily: 'Consolas',
+              fontWeight: valueColor != null ? FontWeight.w600 : FontWeight.w400,
+              color: valueColor ?? t.textPrimary,
             ),
           ),
         ],
@@ -910,18 +884,16 @@ class _StatusMetaRow extends StatelessWidget {
 
 class _WinCaptionButton extends StatefulWidget {
   const _WinCaptionButton({
-    required this.icon,
+    required this.glyphType,
     required this.tooltip,
     required this.onTap,
     this.isClose = false,
-    this.iconSize = 15,
   });
 
-  final IconData icon;
+  final String glyphType;
   final String tooltip;
   final VoidCallback onTap;
   final bool isClose;
-  final double iconSize;
 
   @override
   State<_WinCaptionButton> createState() => _WinCaptionButtonState();
@@ -934,7 +906,7 @@ class _WinCaptionButtonState extends State<_WinCaptionButton> {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final bg = _hovered
-        ? (widget.isClose ? const Color(0xFFC42B1C) : t.hoverBg)
+        ? (widget.isClose ? const Color(0xFFC42B1C) : t.surfaceSubtleHover)
         : Colors.transparent;
     final fg = _hovered && widget.isClose ? Colors.white : t.textPrimary;
 
@@ -951,7 +923,7 @@ class _WinCaptionButtonState extends State<_WinCaptionButton> {
             height: 32,
             color: bg,
             alignment: Alignment.center,
-            child: Icon(widget.icon, size: widget.iconSize, color: fg),
+            child: WinCaptionGlyph(type: widget.glyphType, color: fg),
           ),
         ),
       ),

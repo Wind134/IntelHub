@@ -5,8 +5,7 @@ import '../core/models.dart';
 import '../design/design_tokens.dart';
 
 /// Structured 3-row "核心影响推演" card (核心事实 / 受影响板块 / 推演逻辑).
-/// Automatically falls back to rich Markdown rendering if server impactAnalysis
-/// contains structured Markdown headings/tables (e.g., ETF post-close reports).
+/// Matches WinUI 3 Fluent InfoBar (`#F0F6FC` calm blue) on desktop and M3 tonal card on mobile.
 class StructuredImpactCard extends StatelessWidget {
   const StructuredImpactCard({
     super.key,
@@ -26,16 +25,18 @@ class StructuredImpactCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final structured = event.structuredImpact;
-    final isHigh = event.score >= 8;
+    final useAmber = !isDesktop && event.score >= 8;
 
     return Container(
       width: double.infinity,
-      padding: EdgeInsets.all(isDesktop ? 14 : 16),
+      padding: isDesktop ? const EdgeInsets.symmetric(horizontal: 16, vertical: 13) : const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isHigh ? t.amberSoft.withValues(alpha: t.isDesktop ? 0.65 : 0.72) : t.accentSoft,
-        borderRadius: BorderRadius.circular(isDesktop ? 8 : 20),
+        color: isDesktop ? t.surfaceInfoBar : (useAmber ? t.amberSoft.withValues(alpha: 0.72) : t.accentSoft),
+        borderRadius: BorderRadius.circular(isDesktop ? 6 : 20),
         border: Border.all(
-          color: isHigh ? t.amber.withValues(alpha: 0.28) : t.accent.withValues(alpha: 0.22),
+          color: isDesktop
+              ? t.infoBarBorder
+              : (useAmber ? t.amber.withValues(alpha: 0.28) : t.accent.withValues(alpha: 0.22)),
           width: 1,
         ),
       ),
@@ -45,18 +46,17 @@ class StructuredImpactCard extends StatelessWidget {
           Row(
             children: [
               Icon(
-                isHigh ? Icons.bolt_rounded : Icons.insights_rounded,
-                size: 16,
-                color: isHigh ? t.amber : t.accent,
+                useAmber ? Icons.bolt_rounded : Icons.insights_rounded,
+                size: 15,
+                color: useAmber ? t.amber : t.accent,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 7),
               Text(
                 '核心影响推演',
                 style: TextStyle(
                   fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: isHigh ? t.amber : t.accent,
-                  letterSpacing: 0.2,
+                  fontWeight: FontWeight.w600,
+                  color: useAmber ? t.amber : t.accent,
                 ),
               ),
               const Spacer(),
@@ -91,7 +91,7 @@ class StructuredImpactCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
                 color: t.greenSoft.withValues(alpha: 0.75),
-                borderRadius: BorderRadius.circular(isDesktop ? 6 : 12),
+                borderRadius: BorderRadius.circular(isDesktop ? 5 : 12),
               ),
               child: Text(
                 '核验注记：${event.verificationNote}',
@@ -123,25 +123,25 @@ class _ImpactRow extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
-          width: isDesktop ? 74 : 78,
+          width: isDesktop ? 72 : 78,
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 12.5,
+              fontSize: 12,
               fontWeight: FontWeight.w600,
               color: t.textSecondary,
               height: 1.55,
             ),
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 10),
         Expanded(
           child: SelectableText(
             value,
             style: TextStyle(
-              fontSize: isDesktop ? 13.5 : 14,
+              fontSize: isDesktop ? 13 : 14,
               color: t.textPrimary,
-              height: 1.58,
+              height: 1.52,
             ),
           ),
         ),

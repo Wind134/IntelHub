@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../design/design_tokens.dart';
+import 'winui_controls.dart';
 
 /// Returns true when a text input widget currently holds keyboard focus.
 bool isEditableTextFocused() {
@@ -11,86 +12,76 @@ bool isEditableTextFocused() {
 }
 
 Future<void> showWinUIShortcutsDialog(BuildContext context) async {
-  final t = context.intelTokens;
   const items = <(String, String)>[
-    ('J / ↓', '选择下一条情报（停留 1.2 秒自动标已读）'),
-    ('K / ↑', '选择上一条情报'),
-    ('1 – 6', '快速切换顶部分类标签（全部 / 金融 / AI / 大厂 / 全球 / ≥8分）'),
-    ('Space', '展开或收起当前详情正文摘要'),
-    ('B', '收藏 / 取消收藏当前情报（支持右下角撤销）'),
-    ('O', '打开原文预览弹窗 / 浏览器直达'),
-    ('/', '呼出底部 AI 追问抽屉并聚焦输入框'),
-    ('R', '立即刷新当前情报流'),
-    ('?', '打开或关闭快捷键说明'),
-    ('Esc', '分层退回：浮层 → AI 抽屉 → 实体时间线下钻'),
+    ('J / ↓', '切换下一条突发事件（停留 1.2s 自动标已读）'),
+    ('K / ↑', '切换上一条突发事件'),
+    ('1 – 6', '切换中栏 6 个分类筛选标签'),
+    ('Space', '展开 / 收起「正文摘要」'),
+    ('B', '收藏 / 取消收藏当前事件'),
+    ('O', '打开原文预览对话框'),
+    ('/', '聚焦底部 AI 追问输入框并抬起对话抽屉'),
+    ('R', '手动刷新实时流'),
+    ('?', '打开键盘快捷键说明'),
+    ('Esc', '依次关闭浮层 / 对话框 / AI 抽屉 / 退出实体时间轴'),
   ];
 
-  await showDialog<void>(
+  await showWinContentDialog<void>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: t.cardBg,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(8),
-        side: BorderSide(color: t.borderSubtle),
-      ),
-      title: Row(
-        children: [
-          Icon(Icons.keyboard_rounded, size: 18, color: t.accent),
-          const SizedBox(width: 8),
-          Text(
-            '键盘快捷键',
-            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: t.textPrimary),
-          ),
-        ],
-      ),
-      content: SizedBox(
-        width: 480,
-        child: Column(
+    title: '键盘快捷键',
+    maxWidth: 500,
+    content: Builder(
+      builder: (ctx) {
+        final t = ctx.intelTokens;
+        return Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             for (final (keys, desc) in items)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 7),
+                decoration: BoxDecoration(
+                  border: Border(bottom: BorderSide(color: t.borderSubtle)),
+                ),
                 child: Row(
                   children: [
                     Container(
-                      width: 82,
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      width: 78,
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
-                        color: t.layerBg,
+                        color: t.surfaceSubtle,
                         borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: t.borderStrong),
+                        border: Border.all(color: t.borderControl),
                       ),
                       child: Text(
                         keys,
                         style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: t.textPrimary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: t.textSecondary,
                           fontFamily: 'Consolas',
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 14),
                     Expanded(
                       child: Text(
                         desc,
-                        style: TextStyle(fontSize: 13, color: t.textSecondary),
+                        style: TextStyle(fontSize: 13, color: t.textPrimary),
                       ),
                     ),
                   ],
                 ),
               ),
           ],
-        ),
-      ),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('知道了'),
-        ),
-      ],
+        );
+      },
     ),
+    actions: [
+      WinButton(
+        label: '关闭',
+        variant: WinButtonVariant.accent,
+        onPressed: () => Navigator.of(context).pop(),
+      ),
+    ],
   );
 }

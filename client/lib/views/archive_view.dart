@@ -4,12 +4,13 @@ import 'package:intl/intl.dart';
 import '../core/fluid_motion.dart';
 import '../core/markdown_view.dart';
 import '../core/models.dart';
+import '../desktop/winui_controls.dart';
 import '../desktop/winui_detail_pane.dart';
 import '../design/design_tokens.dart';
 import '../state/workspace_store.dart';
 import '../widgets/score_tier_badge.dart';
 
-/// Unified Archive View (FTS5 full-text search, quick Bookmarked/Read tabs, filters, and AI History Review).
+/// Unified Archive View: WinUI 3 controls on desktop, Material 3 Expressive on mobile.
 class ArchiveView extends StatefulWidget {
   const ArchiveView({
     super.key,
@@ -90,100 +91,154 @@ class _ArchiveViewState extends State<ArchiveView> {
     var dialogClosed = false;
     final t = context.intelTokens;
 
+    Future<void> runReview(StateSetter setDlg) async {
+      if (qCtrl.text.trim().isEmpty) return;
+      setDlg(() => running = true);
+      ragNotifier.value = '';
+      final buf = StringBuffer();
+      var lastFlush = DateTime.fromMillisecondsSinceEpoch(0);
+      final bounds = IntelWorkspaceStore.dateRangeBounds(store.archiveDateRange);
+      try {
+        await for (final delta in store.api.streamAsk(
+          endpointPath: '/api/v1/history/ask',
+          payload: {
+            'question': qCtrl.text.trim(),
+            'entity': store.archiveEntity ?? '',
+            'from_ts': bounds.fromTs ?? 0,
+            'to_ts': bounds.toTs ?? 0,
+          },
+        )) {
+          if (dialogClosed) break;
+          buf.write(delta);
+          final now = DateTime.now();
+          if (now.difference(lastFlush).inMilliseconds >= 65) {
+            lastFlush = now;
+            if (!dialogClosed) ragNotifier.value = buf.toString();
+          }
+        }
+        if (!dialogClosed) ragNotifier.value = buf.toString();
+      } catch (e) {
+        if (!dialogClosed) ragNotifier.value = '⚠️ 检索失败：$e';
+      } finally {
+        if (!dialogClosed) setDlg(() => running = false);
+      }
+    }
+
     await showDialog<void>(
       context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.32),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          backgroundColor: t.cardBg,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 24),
-            side: BorderSide(color: t.borderSubtle),
-          ),
-          title: Row(
-            children: [
-              Icon(Icons.auto_awesome_rounded, color: t.accent, size: 19),
-              const SizedBox(width: 8),
-              const Text('跨周期历史复盘 AI 问答'),
-            ],
-          ),
-          content: SizedBox(
-            width: (MediaQuery.sizeOf(ctx).width - 64).clamp(280.0, 640.0),
-            height: (MediaQuery.sizeOf(ctx).height * 0.54).clamp(260.0, 440.0),
-            child: Column(
-              children: [
-                TextField(
-                  controller: qCtrl,
-                  decoration: const InputDecoration(
-                    hintText: '例如：梳理过去三个月英伟达与 AI 芯片的关键突发脉络',
+        builder: (ctx, setDlg) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: Container(
+              decoration: BoxDecoration(
+                color: t.layerBg,
+                borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 24),
+                border: Border.all(color: t.borderControl),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.24),
+                    blurRadius: 40,
+                    offset: const Offset(0, 18),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Expanded(
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: t.layerBg,
-                      borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 14),
-                      border: Border.all(color: t.borderSubtle),
-                    ),
-                    child: SingleChildScrollView(
-                      child: ValueListenableBuilder<String>(
-                        valueListenable: ragNotifier,
-                        builder: (_, answer, __) => answer.isEmpty
-                            ? Text(
-                                '点击下方“开始历史复盘”，将自动检索永久 SQLite 历史库并引用 [#EVT-...] 生成报告（模型：${store.strongModel}）。',
-                                style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.auto_awesome_rounded, color: t.accent, size: 17),
+                            const SizedBox(width: 8),
+                            Text(
+                              '跨周期历史复盘 AI 问答',
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: t.textPrimary),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        widget.isDesktop
+                            ? WinTextBox(
+                                controller: qCtrl,
+                                placeholder: '例如：梳理过去三个月英伟达与 AI 芯片的关键突发脉络',
+                                onSubmitted: (_) => runReview(setDlg),
                               )
-                            : IntelMarkdownView(data: answer),
-                      ),
+                            : TextField(
+                                controller: qCtrl,
+                                decoration: const InputDecoration(
+                                  hintText: '例如：梳理过去三个月英伟达与 AI 芯片的关键突发脉络',
+                                ),
+                              ),
+                        const SizedBox(height: 12),
+                        Container(
+                          height: 320,
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: t.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 14),
+                            border: Border.all(color: t.borderSubtle),
+                          ),
+                          child: SingleChildScrollView(
+                            child: ValueListenableBuilder<String>(
+                              valueListenable: ragNotifier,
+                              builder: (_, answer, __) => answer.isEmpty
+                                  ? Text(
+                                      '点击下方“开始历史复盘”，将自动检索永久 SQLite 历史库并引用 [#EVT-...] 生成报告（模型：${store.strongModel}）。',
+                                      style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                                    )
+                                  : IntelMarkdownView(data: answer),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                ),
-              ],
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+                    decoration: BoxDecoration(
+                      color: t.micaBg,
+                      border: Border(top: BorderSide(color: t.borderSubtle)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (widget.isDesktop) ...[
+                          WinButton(label: '关闭', onPressed: () => Navigator.pop(ctx)),
+                          const SizedBox(width: 8),
+                          WinButton(
+                            variant: WinButtonVariant.accent,
+                            icon: Icons.play_arrow_rounded,
+                            label: running ? '复盘生成中…' : '开始历史复盘',
+                            onPressed: running ? null : () => runReview(setDlg),
+                          ),
+                        ] else ...[
+                          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
+                          const SizedBox(width: 8),
+                          FilledButton.icon(
+                            onPressed: running ? null : () => runReview(setDlg),
+                            icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                            label: Text(running ? '复盘生成中…' : '开始历史复盘'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('关闭')),
-            FilledButton.icon(
-              onPressed: running
-                  ? null
-                  : () async {
-                      if (qCtrl.text.trim().isEmpty) return;
-                      setDlg(() => running = true);
-                      ragNotifier.value = '';
-                      final buf = StringBuffer();
-                      var lastFlush = DateTime.fromMillisecondsSinceEpoch(0);
-                      final bounds = IntelWorkspaceStore.dateRangeBounds(store.archiveDateRange);
-                      try {
-                        await for (final delta in store.api.streamAsk(
-                          endpointPath: '/api/v1/history/ask',
-                          payload: {
-                            'question': qCtrl.text.trim(),
-                            'entity': store.archiveEntity ?? '',
-                            'from_ts': bounds.fromTs ?? 0,
-                            'to_ts': bounds.toTs ?? 0,
-                          },
-                        )) {
-                          if (dialogClosed) break;
-                          buf.write(delta);
-                          final now = DateTime.now();
-                          if (now.difference(lastFlush).inMilliseconds >= 65) {
-                            lastFlush = now;
-                            if (!dialogClosed) ragNotifier.value = buf.toString();
-                          }
-                        }
-                        if (!dialogClosed) ragNotifier.value = buf.toString();
-                      } catch (e) {
-                        if (!dialogClosed) ragNotifier.value = '⚠️ 检索失败：$e';
-                      } finally {
-                        if (!dialogClosed) setDlg(() => running = false);
-                      }
-                    },
-              icon: const Icon(Icons.play_arrow_rounded, size: 17),
-              label: Text(running ? '复盘生成中…' : '开始历史复盘'),
-            ),
-          ],
         ),
       ),
     );
@@ -219,9 +274,9 @@ class _ArchiveViewState extends State<ArchiveView> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.inventory_2_outlined, size: 36, color: t.textTertiary),
+                            Icon(Icons.search_off_rounded, size: 32, color: t.textTertiary),
                             const SizedBox(height: 8),
-                            Text('没有匹配的历史情报', style: TextStyle(fontSize: 13.5, color: t.textSecondary)),
+                            Text('没有匹配的历史情报', style: TextStyle(fontSize: 13, color: t.textSecondary)),
                           ],
                         ),
                       )
@@ -262,154 +317,185 @@ class _ArchiveViewState extends State<ArchiveView> {
         : '${DateFormat('MM/dd').format(range.start)}-${DateFormat('MM/dd').format(range.end)}';
 
     return Container(
-      padding: EdgeInsets.fromLTRB(widget.isDesktop ? 12 : 14, widget.isDesktop ? 10 : 12, widget.isDesktop ? 12 : 14, 10),
+      padding: EdgeInsets.fromLTRB(widget.isDesktop ? 14 : 14, widget.isDesktop ? 12 : 12, widget.isDesktop ? 14 : 14, 10),
       decoration: BoxDecoration(
-        color: widget.isDesktop ? t.cardBg : t.micaBg,
+        color: widget.isDesktop ? t.layerBg : t.micaBg,
         border: widget.isDesktop ? Border(bottom: BorderSide(color: t.borderSubtle)) : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (!widget.isDesktop) ...[
-            Row(
-              children: [
-                Text(
-                  '历史情报库',
-                  style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800, color: t.textPrimary),
+          Row(
+            children: [
+              Text(
+                widget.isDesktop ? '历史库与收藏归档' : '历史情报库',
+                style: TextStyle(
+                  fontSize: widget.isDesktop ? 16 : 21,
+                  fontWeight: widget.isDesktop ? FontWeight.w600 : FontWeight.w800,
+                  color: t.textPrimary,
                 ),
-                const Spacer(),
+              ),
+              const Spacer(),
+              if (widget.isDesktop)
+                WinButton(
+                  icon: Icons.auto_awesome_rounded,
+                  iconColor: t.accent,
+                  label: 'AI 历史复盘',
+                  height: 28,
+                  onPressed: _openHistoricalRagDialog,
+                )
+              else
                 FilledButton.tonalIcon(
                   onPressed: _openHistoricalRagDialog,
                   icon: const Icon(Icons.auto_awesome_rounded, size: 16),
                   label: const Text('AI 复盘'),
                   style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
                 ),
-              ],
-            ),
-            const SizedBox(height: 10),
-          ],
-
-          // Search Bar + Desktop AI Review button
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _searchCtrl,
-                  onSubmitted: (v) {
-                    store.archiveSearchQuery = v;
-                    store.refreshArchiveEvents();
-                  },
-                  decoration: InputDecoration(
-                    hintText: 'FTS5 全文检索（标题、摘要、实体）…',
-                    isDense: true,
-                    prefixIcon: Icon(Icons.search_rounded, size: 18, color: t.textSecondary),
-                    suffixIcon: _searchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded, size: 16),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              store.archiveSearchQuery = '';
-                              store.refreshArchiveEvents();
-                            },
-                          )
-                        : null,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                  ),
-                ),
-              ),
-              if (widget.isDesktop) ...[
-                const SizedBox(width: 8),
-                Tooltip(
-                  message: '跨周期历史复盘 AI 问答',
-                  child: FilledButton.tonalIcon(
-                    onPressed: _openHistoricalRagDialog,
-                    icon: const Icon(Icons.auto_awesome_rounded, size: 15),
-                    label: const Text('AI 复盘'),
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-                    ),
-                  ),
-                ),
-              ],
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
 
-          // Quick Tabs: All / Bookmarked / Read + Date / Score / Category
+          // Search Box
+          if (widget.isDesktop)
+            WinTextBox(
+              controller: _searchCtrl,
+              prefixIcon: Icons.search_rounded,
+              placeholder: '检索历史事件标题、实体或编号…',
+              onSubmitted: (v) {
+                store.archiveSearchQuery = v;
+                store.refreshArchiveEvents();
+              },
+              suffix: _searchCtrl.text.isNotEmpty
+                  ? WinButton(
+                      variant: WinButtonVariant.subtle,
+                      height: 26,
+                      icon: Icons.close_rounded,
+                      onPressed: () {
+                        _searchCtrl.clear();
+                        store.archiveSearchQuery = '';
+                        store.refreshArchiveEvents();
+                      },
+                    )
+                  : null,
+            )
+          else
+            TextField(
+              controller: _searchCtrl,
+              onSubmitted: (v) {
+                store.archiveSearchQuery = v;
+                store.refreshArchiveEvents();
+              },
+              decoration: InputDecoration(
+                hintText: 'FTS5 全文检索（标题、摘要、实体）…',
+                isDense: true,
+                prefixIcon: Icon(Icons.search_rounded, size: 18, color: t.textSecondary),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              ),
+            ),
+          const SizedBox(height: 9),
+
+          // Filters row
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final qf in ArchiveQuickFilter.values) ...[
-                  ChoiceChip(
-                    label: Text(qf.label, style: const TextStyle(fontSize: 12)),
-                    selected: store.archiveQuickFilter == qf,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) => store.setArchiveQuickFilter(qf),
+                if (widget.isDesktop) ...[
+                  for (final qf in ArchiveQuickFilter.values) ...[
+                    WinPillButton(
+                      label: qf.label,
+                      selected: store.archiveQuickFilter == qf,
+                      onTap: () => store.setArchiveQuickFilter(qf),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  WinPillButton(
+                    leadingIcon: Icons.date_range_rounded,
+                    label: rangeLabel,
+                    selected: range != null,
+                    onTap: _pickDateRange,
                   ),
+                  if (range != null) ...[
+                    const SizedBox(width: 4),
+                    WinButton(
+                      variant: WinButtonVariant.subtle,
+                      height: 28,
+                      icon: Icons.close_rounded,
+                      tooltip: '清除日期范围',
+                      onPressed: () {
+                        store.archiveDateRange = null;
+                        store.notifyLocalChange();
+                        store.refreshArchiveEvents();
+                      },
+                    ),
+                  ],
                   const SizedBox(width: 6),
-                ],
-                ActionChip(
-                  avatar: Icon(Icons.date_range_rounded, size: 14, color: range != null ? t.accent : t.textSecondary),
-                  label: Text(rangeLabel, style: const TextStyle(fontSize: 12)),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _pickDateRange,
-                ),
-                if (range != null) ...[
-                  const SizedBox(width: 4),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close_rounded, size: 15),
-                    tooltip: '清除日期范围',
-                    onPressed: () {
-                      store.archiveDateRange = null;
-                      store.notifyLocalChange();
-                      store.refreshArchiveEvents();
-                    },
-                  ),
-                ],
-                const SizedBox(width: 6),
-                DropdownButtonHideUnderline(
-                  child: DropdownButton<int>(
+                  WinComboBox<int>(
                     value: store.archiveMinScore,
-                    isDense: true,
-                    style: TextStyle(fontSize: 12, color: t.textPrimary),
                     items: const [
-                      DropdownMenuItem(value: 1, child: Text('全部分数')),
-                      DropdownMenuItem(value: 6, child: Text('≥6分')),
-                      DropdownMenuItem(value: 8, child: Text('≥8分突发')),
-                      DropdownMenuItem(value: 9, child: Text('≥9分特急')),
+                      (value: 1, label: '全部分数'),
+                      (value: 6, label: '≥6分'),
+                      (value: 8, label: '≥8分突发'),
+                      (value: 9, label: '≥9分特急'),
                     ],
                     onChanged: (v) {
-                      if (v == null) return;
                       store.archiveMinScore = v;
                       store.notifyLocalChange();
                       store.refreshArchiveEvents();
                     },
                   ),
-                ),
-                const SizedBox(width: 8),
-                DropdownButtonHideUnderline(
-                  child: DropdownButton<String>(
+                  const SizedBox(width: 6),
+                  WinComboBox<String>(
                     value: store.archiveCategory,
-                    isDense: true,
-                    style: TextStyle(fontSize: 12, color: t.textPrimary),
                     items: const [
-                      DropdownMenuItem(value: 'all', child: Text('全部分类')),
-                      DropdownMenuItem(value: 'finance', child: Text('金融')),
-                      DropdownMenuItem(value: 'ai', child: Text('AI')),
-                      DropdownMenuItem(value: 'bigtech', child: Text('大厂')),
-                      DropdownMenuItem(value: 'world', child: Text('全球')),
+                      (value: 'all', label: '全部分类'),
+                      (value: 'finance', label: '金融'),
+                      (value: 'ai', label: 'AI'),
+                      (value: 'bigtech', label: '大厂'),
+                      (value: 'world', label: '全球'),
                     ],
                     onChanged: (v) {
-                      if (v == null) return;
                       store.archiveCategory = v;
                       store.notifyLocalChange();
                       store.refreshArchiveEvents();
                     },
                   ),
-                ),
+                ] else ...[
+                  for (final qf in ArchiveQuickFilter.values) ...[
+                    ChoiceChip(
+                      label: Text(qf.label, style: const TextStyle(fontSize: 12)),
+                      selected: store.archiveQuickFilter == qf,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => store.setArchiveQuickFilter(qf),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  ActionChip(
+                    avatar: Icon(Icons.date_range_rounded, size: 14, color: range != null ? t.accent : t.textSecondary),
+                    label: Text(rangeLabel, style: const TextStyle(fontSize: 12)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _pickDateRange,
+                  ),
+                  const SizedBox(width: 6),
+                  DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      value: store.archiveMinScore,
+                      isDense: true,
+                      style: TextStyle(fontSize: 12, color: t.textPrimary),
+                      items: const [
+                        DropdownMenuItem(value: 1, child: Text('全部分数')),
+                        DropdownMenuItem(value: 6, child: Text('≥6分')),
+                        DropdownMenuItem(value: 8, child: Text('≥8分突发')),
+                        DropdownMenuItem(value: 9, child: Text('≥9分特急')),
+                      ],
+                      onChanged: (v) {
+                        if (v == null) return;
+                        store.archiveMinScore = v;
+                        store.notifyLocalChange();
+                        store.refreshArchiveEvents();
+                      },
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -422,7 +508,7 @@ class _ArchiveViewState extends State<ArchiveView> {
     final store = widget.store;
     final lv = ListView.separated(
       controller: _listScrollCtrl,
-      padding: EdgeInsets.all(widget.isDesktop ? 8 : 14),
+      padding: EdgeInsets.all(widget.isDesktop ? 10 : 14),
       itemCount: list.length + (store.loadingMoreArchive ? 1 : 0),
       separatorBuilder: (_, __) => SizedBox(height: widget.isDesktop ? 6 : 10),
       itemBuilder: (ctx, i) {
@@ -436,80 +522,97 @@ class _ArchiveViewState extends State<ArchiveView> {
         final selected = widget.isDesktop && store.selectedEvent?.id == ev.id;
         final isRead = store.isRead(ev.id);
 
-        return Material(
-          color: selected ? t.selectedBg : t.cardBg,
-          borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-            hoverColor: t.hoverBg,
-            onTap: () {
-              if (widget.isDesktop) {
-                store.selectEvent(ev, markAsRead: true);
-              } else {
-                widget.onOpenMobileDetail?.call(ev, list);
-              }
-            },
-            child: Container(
-              padding: EdgeInsets.all(widget.isDesktop ? 11 : 14),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 18),
-                border: selected
-                    ? Border.all(color: t.accent.withValues(alpha: 0.45))
-                    : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+        return Stack(
+          children: [
+            Material(
+              color: selected ? t.selectedBg : t.cardBg,
+              borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 18),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 18),
+                hoverColor: t.hoverBg,
+                onTap: () {
+                  if (widget.isDesktop) {
+                    store.selectEvent(ev, markAsRead: true);
+                  } else {
+                    widget.onOpenMobileDetail?.call(ev, list);
+                  }
+                },
+                child: Container(
+                  padding: EdgeInsets.fromLTRB(widget.isDesktop ? 14 : 14, 10, 12, 10),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 18),
+                    border: selected
+                        ? Border(bottom: BorderSide(color: t.borderSubtle))
+                        : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      ScoreTierBadge(score: ev.score, compact: true),
-                      const SizedBox(width: 6),
-                      CategoryTagChip(label: ev.shortCategoryLabel, compact: true),
-                      const Spacer(),
-                      if (ev.isBookmarked) ...[
-                        Icon(Icons.bookmark_rounded, size: 14, color: t.amber),
-                        const SizedBox(width: 4),
-                      ],
-                      Text(
-                        formatExactTime(ev.publishedAt),
-                        style: TextStyle(fontSize: 11, color: t.textTertiary),
+                      Row(
+                        children: [
+                          ScoreTierBadge(score: ev.score, compact: true),
+                          const SizedBox(width: 6),
+                          Text(
+                            ev.categoryLabel,
+                            style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                          ),
+                          const Spacer(),
+                          if (ev.isBookmarked) ...[
+                            Icon(Icons.bookmark_rounded, size: 14, color: t.amberBar),
+                            const SizedBox(width: 4),
+                          ],
+                          Text(
+                            formatExactTime(ev.publishedAt),
+                            style: TextStyle(fontSize: 11, color: t.textTertiary),
+                          ),
+                        ],
                       ),
+                      const SizedBox(height: 5),
+                      Text(
+                        ev.zhTitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: widget.isDesktop ? 13.5 : 15,
+                          fontWeight: isRead ? FontWeight.w500 : FontWeight.w600,
+                          height: 1.4,
+                          color: isRead ? t.readTitle : t.textPrimary,
+                        ),
+                      ),
+                      if (ev.summary.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          ev.summary.replaceAll(RegExp(r'\s+'), ' ').trim(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, height: 1.45, color: t.textSecondary),
+                        ),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    ev.zhTitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: widget.isDesktop ? 13.5 : 15,
-                      fontWeight: isRead ? FontWeight.w500 : FontWeight.w600,
-                      height: 1.4,
-                      color: isRead ? t.readTitle : t.textPrimary,
-                    ),
-                  ),
-                  if (ev.summary.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      ev.summary,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12.5, height: 1.45, color: t.textSecondary),
-                    ),
-                  ],
-                ],
+                ),
               ),
             ),
-          ),
+            if (selected)
+              Positioned(
+                left: 0,
+                top: 10,
+                bottom: 10,
+                child: Container(
+                  width: 3,
+                  decoration: BoxDecoration(
+                    color: t.accent,
+                    borderRadius: const BorderRadius.horizontal(right: Radius.circular(3)),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );
 
     if (widget.isDesktop) {
-      return FluidScrollArea(
-        controller: _listScrollCtrl,
-        child: lv,
-      );
+      return FluidScrollArea(controller: _listScrollCtrl, child: lv);
     }
     return RefreshIndicator(
       color: t.accent,

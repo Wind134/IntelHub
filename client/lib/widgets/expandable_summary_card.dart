@@ -8,8 +8,8 @@ import '../core/summary_reader.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 
-/// Expandable intelligence summary card (Fluent Expander on Desktop / M3 Tonal Card on Mobile).
-/// Supports controlled expand state (for desktop `Space` shortcut) and inline copy feedback.
+/// Expandable intelligence summary card matching `.article-expander` on Desktop
+/// and M3 expandable card on Mobile.
 class ExpandableSummaryCard extends StatefulWidget {
   const ExpandableSummaryCard({
     super.key,
@@ -32,6 +32,8 @@ class ExpandableSummaryCard extends StatefulWidget {
 
 class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
   bool _copied = false;
+  bool _copyHover = false;
+  bool _toggleHover = false;
   Timer? _copyTimer;
 
   @override
@@ -59,7 +61,7 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
     final t = context.intelTokens;
     final raw = widget.event.summary.trim();
     final paragraphs = splitIntoReadableParagraphs(raw);
-    final isLong = raw.length > 160 || paragraphs.length > 2;
+    final isLong = raw.length > 150 || paragraphs.length > 2;
     final showExpanded = !isLong || widget.expanded;
 
     final duration = MotionPhysics.resolve(
@@ -71,177 +73,171 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
       width: double.infinity,
       decoration: BoxDecoration(
         color: t.cardBg,
-        borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 20),
+        borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 20),
         border: widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle, width: 1),
       ),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              widget.isDesktop ? 14 : 16,
-              widget.isDesktop ? 10 : 12,
-              widget.isDesktop ? 10 : 12,
-              8,
+          // Header
+          Container(
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.isDesktop ? 14 : 16,
+              vertical: widget.isDesktop ? 9 : 11,
+            ),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: t.borderSubtle)),
             ),
             child: Row(
               children: [
-                Icon(Icons.article_outlined, size: 16, color: t.textSecondary),
-                const SizedBox(width: 6),
                 Text(
-                  '中文情报摘要',
+                  '正文摘要',
                   style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
                     color: t.textPrimary,
                   ),
                 ),
-                const SizedBox(width: 8),
-                if (raw.isNotEmpty)
+                if (raw.isNotEmpty) ...[
+                  const SizedBox(width: 8),
                   Text(
-                    '${raw.length} 字',
-                    style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                    '${paragraphs.length} 段 · ${raw.length} 字',
+                    style: TextStyle(fontSize: 12, color: t.textTertiary),
                   ),
+                ],
                 const Spacer(),
-                InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: _copySummary,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _copied ? Icons.check_rounded : Icons.content_copy_rounded,
-                          size: 13.5,
-                          color: _copied ? t.green : t.textSecondary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          _copied ? '已复制 ✓' : '复制',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: _copied ? t.green : t.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                if (isLong) ...[
-                  const SizedBox(width: 4),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(6),
-                    onTap: widget.onToggleExpanded,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  onEnter: (_) => setState(() => _copyHover = true),
+                  onExit: (_) => setState(() => _copyHover = false),
+                  child: GestureDetector(
+                    onTap: _copySummary,
+                    child: Container(
+                      height: 26,
+                      padding: const EdgeInsets.symmetric(horizontal: 9),
+                      decoration: BoxDecoration(
+                        color: _copyHover ? t.surfaceSubtleHover : Colors.transparent,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          Icon(
+                            _copied ? Icons.check_rounded : Icons.content_copy_rounded,
+                            size: 13,
+                            color: _copied ? t.green : t.textSecondary,
+                          ),
+                          const SizedBox(width: 5),
                           Text(
-                            showExpanded ? '收起' : '展开全文',
+                            _copied ? '已复制 ✓' : '复制',
                             style: TextStyle(
                               fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: t.accent,
+                              fontWeight: _copied ? FontWeight.w600 : FontWeight.w400,
+                              color: _copied ? t.green : t.textSecondary,
                             ),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(
-                            showExpanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
-                            size: 16,
-                            color: t.accent,
                           ),
                         ],
                       ),
                     ),
                   ),
-                ],
+                ),
               ],
             ),
           ),
-          Divider(height: 1, thickness: 1, color: t.borderSubtle),
+
+          // Body
           AnimatedSize(
             duration: duration,
             curve: MotionPhysics.fluentStandard,
             alignment: Alignment.topCenter,
             child: Padding(
-              padding: EdgeInsets.all(widget.isDesktop ? 14 : 16),
+              padding: EdgeInsets.fromLTRB(
+                widget.isDesktop ? 16 : 16,
+                widget.isDesktop ? 14 : 16,
+                widget.isDesktop ? 16 : 16,
+                isLong ? 6 : 14,
+              ),
               child: raw.isEmpty
                   ? Text('暂无补充摘要。', style: TextStyle(fontSize: 13.5, color: t.textTertiary))
-                  : showExpanded
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            for (var i = 0; i < paragraphs.length; i++) ...[
-                              SelectableText(
-                                paragraphs[i],
-                                style: TextStyle(
-                                  fontSize: widget.isDesktop ? 14 : 15,
-                                  height: widget.isDesktop ? 1.72 : 1.78,
-                                  color: t.textPrimary,
-                                ),
-                              ),
-                              if (i < paragraphs.length - 1) const SizedBox(height: 10),
-                            ],
-                            if (isLong) ...[
-                              const SizedBox(height: 12),
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton.icon(
-                                  onPressed: widget.onToggleExpanded,
-                                  icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 16),
-                                  label: const Text('收起正文'),
-                                  style: TextButton.styleFrom(
-                                    visualDensity: VisualDensity.compact,
-                                    foregroundColor: t.accent,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        )
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0; i < (showExpanded ? paragraphs.length : paragraphs.length.clamp(0, 2)); i++) ...[
+                          SelectableText(
+                            paragraphs[i],
+                            style: TextStyle(
+                              fontSize: widget.isDesktop ? 13.5 : 15,
+                              height: widget.isDesktop ? 1.72 : 1.78,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                          if (i < (showExpanded ? paragraphs.length : paragraphs.length.clamp(0, 2)) - 1)
+                            const SizedBox(height: 10),
+                        ],
+                      ],
+                    ),
+            ),
+          ),
+
+          // Footer toggle matching `.expander-footer`
+          if (isLong)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 2, 16, 10),
+              child: Row(
+                children: [
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    onEnter: (_) => setState(() => _toggleHover = true),
+                    onExit: (_) => setState(() => _toggleHover = false),
+                    child: GestureDetector(
+                      onTap: widget.onToggleExpanded,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: _toggleHover ? t.accentSoft : Colors.transparent,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              paragraphs.take(2).join('\n'),
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
+                              showExpanded ? '收起正文' : '展开全文',
                               style: TextStyle(
-                                fontSize: widget.isDesktop ? 14 : 15,
-                                height: widget.isDesktop ? 1.68 : 1.72,
-                                color: t.textPrimary,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: t.accent,
                               ),
                             ),
-                            const SizedBox(height: 10),
-                            InkWell(
-                              borderRadius: BorderRadius.circular(6),
-                              onTap: widget.onToggleExpanded,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 4),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      widget.isDesktop ? '展开全文（空格键 Space）' : '点击展开全文',
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: t.accent,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Icon(Icons.expand_more_rounded, size: 16, color: t.accent),
-                                  ],
-                                ),
-                              ),
+                            const SizedBox(width: 4),
+                            AnimatedRotation(
+                              turns: showExpanded ? 0.5 : 0.0,
+                              duration: duration,
+                              curve: MotionPhysics.fluentStandard,
+                              child: Icon(Icons.keyboard_arrow_down_rounded, size: 16, color: t.accent),
                             ),
                           ],
                         ),
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  if (widget.isDesktop)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: t.surfaceSubtle,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: t.borderControl),
+                      ),
+                      child: Text(
+                        'Space',
+                        style: TextStyle(fontSize: 10.5, color: t.textTertiary, fontFamily: 'Consolas'),
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
         ],
       ),
     );
