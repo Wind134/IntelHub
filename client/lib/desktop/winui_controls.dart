@@ -100,52 +100,39 @@ class _WinButtonState extends State<WinButton> {
         onTapUp: disabled ? null : (_) => setState(() => _pressed = false),
         onTapCancel: () => setState(() => _pressed = false),
         onTap: widget.onPressed,
-        child: AnimatedScale(
-          scale: _pressed ? 0.98 : 1.0,
-          duration: const Duration(milliseconds: 70),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 80),
-            height: widget.height,
-            padding: widget.padding ?? defaultPad,
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(5),
-              border: border,
-              boxShadow: widget.variant == WinButtonVariant.standard && !widget.active
-                  ? [
-                      BoxShadow(
-                        color: t.borderControlBottom.withValues(alpha: 0.45),
-                        offset: const Offset(0, 1),
-                        blurRadius: 0,
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (widget.icon != null)
-                  Icon(
-                    widget.icon,
-                    size: widget.label == null ? 15 : 14,
-                    color: widget.iconColor ?? fg,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 80),
+          height: widget.height,
+          padding: widget.padding ?? defaultPad,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(5),
+            border: border,
+          ),
+          child: Row(
+            mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              if (widget.icon != null)
+                Icon(
+                  widget.icon,
+                  size: widget.label == null ? 15 : 14,
+                  color: widget.iconColor ?? fg,
+                ),
+              if (widget.icon != null && widget.label != null) const SizedBox(width: 6),
+              if (widget.label != null)
+                Text(
+                  widget.label!,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: widget.active || widget.variant == WinButtonVariant.accent
+                        ? t.wSemiBold
+                        : t.wMedium,
+                    color: fg,
+                    height: 1.15,
                   ),
-                if (widget.icon != null && widget.label != null) const SizedBox(width: 6),
-                if (widget.label != null)
-                  Text(
-                    widget.label!,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: widget.active || widget.variant == WinButtonVariant.accent
-                          ? t.wSemiBold
-                          : t.wMedium,
-                      color: fg,
-                      height: 1.15,
-                    ),
-                  ),
-              ],
-            ),
+                ),
+            ],
           ),
         ),
       ),
@@ -292,18 +279,11 @@ class _WinTextBoxState extends State<WinTextBox> {
       decoration: BoxDecoration(
         color: inputBg,
         borderRadius: BorderRadius.circular(5),
-        border: Border.all(color: t.borderControl, width: 1),
-        boxShadow: _focused
-            ? null
-            : [
-                BoxShadow(
-                  color: t.borderControlBottom.withValues(alpha: 0.55),
-                  offset: const Offset(0, 1),
-                  blurRadius: 0,
-                ),
-              ],
+        border: Border.all(
+          color: _focused ? t.accent.withValues(alpha: 0.55) : t.borderControl,
+          width: 1,
+        ),
       ),
-      clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
           Center(
@@ -509,13 +489,6 @@ class _WinComboBoxState<T> extends State<WinComboBox<T>> {
             color: _hovered ? t.hoverBg : t.cardBg,
             borderRadius: BorderRadius.circular(5),
             border: Border.all(color: t.borderControl, width: 1),
-            boxShadow: [
-              BoxShadow(
-                color: t.borderControlBottom.withValues(alpha: 0.45),
-                offset: const Offset(0, 1),
-                blurRadius: 0,
-              ),
-            ],
           ),
           child: Row(
             mainAxisSize: widget.width == null ? MainAxisSize.min : MainAxisSize.max,

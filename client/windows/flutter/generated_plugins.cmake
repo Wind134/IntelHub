@@ -4,7 +4,6 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   firebase_core
-  flutter_acrylic
   local_notifier
   screen_retriever_windows
   tray_manager

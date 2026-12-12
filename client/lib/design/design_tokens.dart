@@ -224,17 +224,8 @@ class IntelDesignTokens extends ThemeExtension<IntelDesignTokens> {
     return Border.all(color: borderSubtle, width: 1);
   }
 
-  /// Subtle 1px bottom elevation bevel that strictly follows rounded corners on WinUI 3 cards.
-  List<BoxShadow>? cardShadows({bool selected = false}) {
-    if (!isDesktopWinUI || selected) return null;
-    return [
-      BoxShadow(
-        color: borderStrongBottom.withValues(alpha: 0.28),
-        offset: const Offset(0, 1),
-        blurRadius: 0,
-      ),
-    ];
-  }
+  /// Avoid zero-blur BoxShadow on Windows ANGLE D3D11 (triggers Intel Arc/Xe diagonal seam artifacts).
+  List<BoxShadow>? cardShadows({bool selected = false}) => null;
 
   // Concise semantic getters shared by Desktop WinUI & Mobile M3 widgets
   bool get isDesktop => isDesktopWinUI;

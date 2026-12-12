@@ -214,25 +214,27 @@ class _SettingsViewState extends State<SettingsView> {
     final store = widget.store;
 
     if (widget.isDesktop) {
-      return Container(
-        decoration: BoxDecoration(
-          color: t.layerBg,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: t.borderSubtle),
-        ),
-        child: FluidScrollArea(
-          controller: _scrollCtrl,
-          child: LayoutBuilder(
-            builder: (ctx, constraints) {
-              final twoCol = constraints.maxWidth >= 880;
-              return ListView(
-                controller: _scrollCtrl,
-                padding: const EdgeInsets.fromLTRB(26, 20, 26, 32),
-                children: [
-                  _buildDesktopSettingsBody(t, store, twoCol: twoCol),
-                ],
-              );
-            },
+      return RepaintBoundary(
+        child: Container(
+          decoration: BoxDecoration(
+            color: t.layerBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: t.borderSubtle),
+          ),
+          child: FluidScrollArea(
+            controller: _scrollCtrl,
+            child: LayoutBuilder(
+              builder: (ctx, constraints) {
+                final twoCol = constraints.maxWidth >= 880;
+                return ListView(
+                  controller: _scrollCtrl,
+                  padding: const EdgeInsets.fromLTRB(26, 20, 26, 32),
+                  children: [
+                    _buildDesktopSettingsBody(t, store, twoCol: twoCol),
+                  ],
+                );
+              },
+            ),
           ),
         ),
       );

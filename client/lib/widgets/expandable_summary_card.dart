@@ -69,16 +69,15 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
       reducedMotion: widget.reducedMotion,
     );
 
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: t.cardBg,
-        borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 20),
-        border: widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle, width: 1),
-        boxShadow: widget.isDesktop ? t.cardShadows() : null,
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
+    return RepaintBoundary(
+      child: Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 20),
+          border: widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle, width: 1),
+        ),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Header
@@ -241,6 +240,7 @@ class _ExpandableSummaryCardState extends State<ExpandableSummaryCard> {
               ),
             ),
         ],
+      ),
       ),
     );
   }

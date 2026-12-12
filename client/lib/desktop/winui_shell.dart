@@ -8,7 +8,6 @@ import 'package:window_manager/window_manager.dart';
 import '../core/models.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
-import '../platform/windows_mica.dart';
 import '../platform/windows_tray.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
@@ -283,24 +282,21 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     final t = context.intelTokens;
     final store = widget.store;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final useRealMica = Platform.isWindows && WindowsMicaController.instance.isMicaActive;
 
     return Scaffold(
-      backgroundColor: useRealMica ? Colors.transparent : t.micaBg,
+      backgroundColor: t.micaBg,
       body: Container(
-        decoration: useRealMica
-            ? null
-            : BoxDecoration(
-                color: t.micaBg,
-                gradient: RadialGradient(
-                  center: const Alignment(-0.75, -0.82),
-                  radius: 1.1,
-                  colors: [
-                    isDark ? const Color(0x0E4CC2FF) : const Color(0x0B0067C0),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
+        decoration: BoxDecoration(
+          color: t.micaBg,
+          gradient: RadialGradient(
+            center: const Alignment(-0.78, -0.84),
+            radius: 1.15,
+            colors: [
+              isDark ? const Color(0x0E4CC2FF) : const Color(0x0C0067C0),
+              Colors.transparent,
+            ],
+          ),
+        ),
         child: Stack(
           children: [
             Column(

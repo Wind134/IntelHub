@@ -148,14 +148,14 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
     final store = widget.store;
     final ev = store.selectedEvent;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: t.layerBg,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: t.borderSubtle, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ev == null
+    return RepaintBoundary(
+      child: Container(
+        decoration: BoxDecoration(
+          color: t.layerBg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: t.borderSubtle, width: 1),
+        ),
+        child: ev == null
           ? Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -272,13 +272,14 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                     ),
                   ),
 
-                // 3. Overlay Expandable AI Drawer (slides over detail pane above 56px AI bar)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 56,
-                  child: _buildOverlayAiDrawer(ev, store.sessionFor(ev.eventCode), t),
-                ),
+                // 3. Overlay Expandable AI Drawer (mounted only when open to avoid idle saveLayer on Windows GPU)
+                if (widget.aiDrawerOpen)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 56,
+                    child: _buildOverlayAiDrawer(ev, store.sessionFor(ev.eventCode), t),
+                  ),
 
                 // 4. Docked 56px Bottom AI Bar ([联网] LEFT -> WinTextBox CENTER -> [追问] RIGHT)
                 Positioned(
@@ -289,6 +290,7 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                 ),
               ],
             ),
+      ),
     );
   }
 
@@ -347,103 +349,80 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
   }
 
   Widget _buildOverlayAiDrawer(IntelEvent ev, AiEventSession session, IntelDesignTokens t) {
-    final dur = MotionPhysics.resolve(
-      MotionPhysics.winuiAiDrawer,
-      reducedMotion: widget.store.reducedMotion,
-    );
-    final open = widget.aiDrawerOpen;
-
-    return IgnorePointer(
-      ignoring: !open,
-      child: AnimatedSlide(
-        duration: dur,
-        curve: MotionPhysics.fluentStandard,
-        offset: open ? Offset.zero : const Offset(0, 1.05),
-        child: AnimatedOpacity(
-          duration: dur,
-          opacity: open ? 1.0 : 0.0,
-          child: Container(
-            height: 310,
-            decoration: BoxDecoration(
-              color: t.layerBg,
-              border: Border(top: BorderSide(color: t.borderControl)),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.08),
-                  blurRadius: 24,
-                  offset: const Offset(0, -8),
-                ),
-              ],
+    return RepaintBoundary(
+      child: Container(
+        height: 310,
+        decoration: BoxDecoration(
+          color: t.layerBg,
+          border: Border(top: BorderSide(color: t.borderControl)),
+        ),
+        child: Column(
+          children: [
+            Container(
+              height: 38,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              decoration: BoxDecoration(
+                border: Border(bottom: BorderSide(color: t.borderSubtle)),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: t.accentSoft,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      ev.eventCode,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'Consolas',
+                        color: t.accent,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      ev.zhTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.textPrimary),
+                    ),
+                  ),
+                  if (session.asking) ...[
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(strokeWidth: 1.8, color: t.accent),
+                    ),
+                    const SizedBox(width: 6),
+                    Text('生成中…', style: TextStyle(fontSize: 11.5, color: t.accent)),
+                  ],
+                  const SizedBox(width: 6),
+                  WinButton(
+                    variant: WinButtonVariant.subtle,
+                    height: 26,
+                    icon: Icons.keyboard_arrow_down_rounded,
+                    tooltip: '收起追问 (Esc)',
+                    onPressed: () => widget.onAiDrawerChanged(false),
+                  ),
+                ],
+              ),
             ),
-            child: Column(
-              children: [
-                Container(
-                  height: 38,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(color: t.borderSubtle)),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                        decoration: BoxDecoration(
-                          color: t.accentSoft,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          ev.eventCode,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            fontFamily: 'Consolas',
-                            color: t.accent,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          ev.zhTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.textPrimary),
-                        ),
-                      ),
-                      if (session.asking) ...[
-                        const SizedBox(width: 8),
-                        SizedBox(
-                          width: 11,
-                          height: 11,
-                          child: CircularProgressIndicator(strokeWidth: 1.8, color: t.accent),
-                        ),
-                        const SizedBox(width: 6),
-                        Text('生成中…', style: TextStyle(fontSize: 11.5, color: t.accent)),
-                      ],
-                      const SizedBox(width: 6),
-                      WinButton(
-                        variant: WinButtonVariant.subtle,
-                        height: 26,
-                        icon: Icons.keyboard_arrow_down_rounded,
-                        tooltip: '收起追问 (Esc)',
-                        onPressed: () => widget.onAiDrawerChanged(false),
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: AiThreadPanel(
-                    event: ev,
-                    session: session,
-                    strongModel: widget.store.strongModel,
-                    scrollController: _aiScrollCtrl,
-                    isDesktop: true,
-                    onAskQuickPrompt: (q) => _submitAi(ev, q),
-                  ),
-                ),
-              ],
+            Expanded(
+              child: AiThreadPanel(
+                event: ev,
+                session: session,
+                strongModel: widget.store.strongModel,
+                scrollController: _aiScrollCtrl,
+                isDesktop: true,
+                onAskQuickPrompt: (q) => _submitAi(ev, q),
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );

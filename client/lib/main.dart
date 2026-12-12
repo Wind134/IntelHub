@@ -8,20 +8,18 @@ import 'core/auth_screen.dart';
 import 'core/fluid_motion.dart';
 import 'desktop/winui_shell.dart';
 import 'mobile/m3_shell.dart';
-import 'platform/windows_mica.dart';
 import 'state/workspace_store.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   if (Platform.isWindows) {
-    await WindowsMicaController.instance.init();
     await windowManager.ensureInitialized();
     const opts = WindowOptions(
       size: Size(1240, 800),
       minimumSize: Size(920, 620),
       center: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: Color(0xFFF3F3F3),
       skipTaskbar: false,
       titleBarStyle: TitleBarStyle.hidden,
       title: 'informationHub',
@@ -50,21 +48,14 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _store.addListener(_syncWindowsMica);
     _store.bootstrap();
   }
 
   @override
   void dispose() {
-    _store.removeListener(_syncWindowsMica);
     WidgetsBinding.instance.removeObserver(this);
     _store.dispose();
     super.dispose();
-  }
-
-  @override
-  void didChangePlatformBrightness() {
-    _syncWindowsMica();
   }
 
   @override
@@ -74,22 +65,8 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
 
   bool get _useDesktopShell => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
-  void _syncWindowsMica() {
-    if (!Platform.isWindows) return;
-    final platformDark = WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
-    final isDark = switch (_store.themeMode) {
-      ThemeMode.dark => true,
-      ThemeMode.light => false,
-      ThemeMode.system => platformDark,
-    };
-    WindowsMicaController.instance.apply(dark: isDark);
-  }
-
   @override
   Widget build(BuildContext context) {
-    if (Platform.isWindows) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncWindowsMica());
-    }
     return AnimatedBuilder(
       animation: _store,
       builder: (context, _) {

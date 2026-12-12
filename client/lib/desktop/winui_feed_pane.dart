@@ -149,14 +149,14 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
     final events = store.visibleLiveEvents;
     final pendingCount = store.pendingMatchingCount;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: t.layerBg,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: t.borderSubtle, width: 1),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
+    return RepaintBoundary(
+      child: Container(
+        decoration: BoxDecoration(
+          color: t.layerBg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: t.borderSubtle, width: 1),
+        ),
+        child: Column(
         children: [
           // 1. Dedicated Feed Header ("实时突发流" + utility icon buttons)
           Padding(
@@ -346,6 +346,7 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
           ),
         ],
       ),
+      ),
     );
   }
 }
@@ -429,11 +430,9 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                           fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
-                      const SizedBox(width: 4),
-                      AnimatedOpacity(
-                        opacity: showBm ? 1.0 : 0.0,
-                        duration: const Duration(milliseconds: 80),
-                        child: MouseRegion(
+                      if (showBm) ...[
+                        const SizedBox(width: 4),
+                        MouseRegion(
                           cursor: SystemMouseCursors.click,
                           onEnter: (_) => setState(() => _bmHovered = true),
                           onExit: (_) => setState(() => _bmHovered = false),
@@ -455,7 +454,7 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                             ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 5),
