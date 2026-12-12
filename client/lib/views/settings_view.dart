@@ -599,20 +599,20 @@ class _SettingsViewState extends State<SettingsView> {
     final modelsAndUsageSection = <Widget>[
       _sectionHeading('AI 三槽位模型路由', t),
       Container(
-        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: t.cardBg,
           borderRadius: BorderRadius.circular(8),
           border: t.cardBorder(),
-          boxShadow: t.cardShadows(),
         ),
         child: Column(
           children: [
             if (providers.isNotEmpty) ...[
               _modelPickerRow(
-                label: '模型服务商',
+                icon: Icons.cloud_outlined,
+                title: '模型服务商',
+                subtitle: '统一路由网关与 API 接入点',
                 picker: WinComboBox<String>(
-                  width: 230,
+                  width: 210,
                   value: activeProv!.name,
                   items: [for (final p in providers) (value: p.name, label: p.name)],
                   onChanged: (v) {
@@ -627,12 +627,15 @@ class _SettingsViewState extends State<SettingsView> {
                   },
                 ),
               ),
-              const SizedBox(height: 10),
+              Divider(height: 1, color: t.borderSubtle),
             ],
             _modelPickerRow(
-              label: '初筛极速模型 (Fast)',
+              icon: Icons.bolt_rounded,
+              iconColor: t.amberBar,
+              title: '初筛极速模型',
+              subtitle: 'Fast · 秒级事件初筛、分类与打分',
               picker: WinComboBox<String>(
-                width: 230,
+                width: 210,
                 value: store.fastModel,
                 items: modelItems(store.fastModel),
                 onChanged: (v) {
@@ -641,11 +644,14 @@ class _SettingsViewState extends State<SettingsView> {
                 },
               ),
             ),
-            const SizedBox(height: 10),
+            Divider(height: 1, color: t.borderSubtle),
             _modelPickerRow(
-              label: '容错兜底模型 (Fallback)',
+              icon: Icons.shield_outlined,
+              iconColor: t.green,
+              title: '容错兜底模型',
+              subtitle: 'Fallback · 限流或超时自动接管',
               picker: WinComboBox<String>(
-                width: 230,
+                width: 210,
                 value: store.fallbackModel,
                 items: modelItems(store.fallbackModel),
                 onChanged: (v) {
@@ -654,11 +660,14 @@ class _SettingsViewState extends State<SettingsView> {
                 },
               ),
             ),
-            const SizedBox(height: 10),
+            Divider(height: 1, color: t.borderSubtle),
             _modelPickerRow(
-              label: '深度研判模型 (Strong)',
+              icon: Icons.auto_awesome_rounded,
+              iconColor: t.accent,
+              title: '深度研判模型',
+              subtitle: 'Strong · 事件追问、历史复盘与内参',
               picker: WinComboBox<String>(
-                width: 230,
+                width: 210,
                 value: store.strongModel,
                 items: modelItems(store.strongModel),
                 onChanged: (v) {
@@ -667,22 +676,38 @@ class _SettingsViewState extends State<SettingsView> {
                 },
               ),
             ),
-            const SizedBox(height: 14),
-            Align(
-              alignment: Alignment.centerRight,
-              child: WinButton(
-                variant: WinButtonVariant.accent,
-                label: store.savingModels ? '同步中…' : '热同步模型配置',
-                onPressed: store.savingModels
-                    ? null
-                    : () async {
-                        try {
-                          final msg = await store.saveModelSettings();
-                          widget.onShowToast(msg);
-                        } catch (e) {
-                          widget.onShowToast('保存模型配置失败：$e');
-                        }
-                      },
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              decoration: BoxDecoration(
+                color: t.surfaceSubtle,
+                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(7)),
+                border: Border(top: BorderSide(color: t.borderSubtle)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '修改后实时生效，无需重启后端服务',
+                      style: TextStyle(fontSize: 12, color: t.textSecondary),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  WinButton(
+                    variant: WinButtonVariant.accent,
+                    icon: Icons.sync_rounded,
+                    label: store.savingModels ? '同步中…' : '热同步模型配置',
+                    onPressed: store.savingModels
+                        ? null
+                        : () async {
+                            try {
+                              final msg = await store.saveModelSettings();
+                              widget.onShowToast(msg);
+                            } catch (e) {
+                              widget.onShowToast('保存模型配置失败：$e');
+                            }
+                          },
+                  ),
+                ],
               ),
             ),
           ],
@@ -809,13 +834,56 @@ class _SettingsViewState extends State<SettingsView> {
     );
   }
 
-  Widget _modelPickerRow({required String label, required Widget picker}) {
+  Widget _modelPickerRow({
+    required IconData icon,
+    Color? iconColor,
+    required String title,
+    required String subtitle,
+    required Widget picker,
+  }) {
     final t = context.intelTokens;
-    return Row(
-      children: [
-        Expanded(child: Text(label, style: TextStyle(fontSize: 13, color: t.textPrimary))),
-        picker,
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: (iconColor ?? t.textSecondary).withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, size: 15, color: iconColor ?? t.textSecondary),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: t.textSecondary),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          picker,
+        ],
+      ),
     );
   }
 

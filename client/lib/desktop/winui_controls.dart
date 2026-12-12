@@ -492,15 +492,26 @@ class _WinComboBoxState<T> extends State<WinComboBox<T>> {
           ),
           child: Row(
             mainAxisSize: widget.width == null ? MainAxisSize.min : MainAxisSize.max,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(
-                child: Text(
-                  currentLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12.5, color: t.textPrimary),
+              if (widget.width != null)
+                Expanded(
+                  child: Text(
+                    currentLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: t.textPrimary),
+                  ),
+                )
+              else
+                Flexible(
+                  child: Text(
+                    currentLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: t.textPrimary),
+                  ),
                 ),
-              ),
               const SizedBox(width: 8),
               Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: t.textSecondary),
             ],
