@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:intel_hub_client/core/app_theme.dart';
+import 'package:intel_hub_client/core/markdown_view.dart';
 import 'package:intel_hub_client/core/models.dart';
 import 'package:intel_hub_client/core/updater.dart';
 import 'package:intel_hub_client/design/design_tokens.dart';
@@ -153,6 +154,41 @@ void main() {
       expect(AppUpdater.isNewer('v1.7.0', '1.6.0'), isTrue);
       expect(AppUpdater.isNewer('v1.7.0', 'v1.7.0'), isFalse);
       expect(AppUpdater.isNewer('1.6.9', '1.7.0+107009'), isFalse);
+    });
+  });
+
+  group('CJK Markdown bold normalization', () {
+    test('fixes CommonMark flanking failures around Chinese punctuation and trailing spaces', () {
+      const sample1 = '因此，现阶段较稳妥的理解是：**关税风险上升，尚不能从这条简讯判断。**原始信息也标为“none”。';
+      expect(
+        normalizeCjkMarkdown(sample1),
+        equals('因此，现阶段较稳妥的理解是：**关税风险上升，尚不能从这条简讯判断。** 原始信息也标为“none”。'),
+      );
+
+      const sample2 = '- **科创50ETF华夏（588000） **: +¥18.88亿';
+      expect(
+        normalizeCjkMarkdown(sample2),
+        equals('- **科创50ETF华夏（588000）**: +¥18.88亿'),
+      );
+
+      const sample3 = '正文`keep **raw** inside code`以及称**“关税”**风险';
+      expect(
+        normalizeCjkMarkdown(sample3),
+        equals('正文`keep **raw** inside code`以及称 **“关税”** 风险'),
+      );
+    });
+
+    testWidgets('IntelMarkdownView renders CJK bold span without literal asterisks', (tester) async {
+      const sample = '因此，现阶段较稳妥的理解是：**关税风险上升，尚不能判断。**原始信息仍待核验。';
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(body: IntelMarkdownView(data: sample)),
+        ),
+      );
+      final selectableTexts = tester.widgetList<SelectableText>(find.byType(SelectableText));
+      final rendered = selectableTexts.map((w) => w.textSpan?.toPlainText() ?? w.data ?? '').join();
+      expect(rendered, isNot(contains('**')));
+      expect(rendered, contains('关税风险上升'));
     });
   });
 }
