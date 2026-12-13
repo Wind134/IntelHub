@@ -1,6 +1,7 @@
 package io.intelhub.client
 
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -9,8 +10,15 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.Display
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -27,10 +35,91 @@ class MainActivity : FlutterActivity() {
     private val secureChannelName = "io.intelhub.client/secure"
     private val keyAlias = "informationhub_local_vault_key_v1"
     private var currentRefreshRate: Float = 60.0f
+    private var highRefreshEnabled: Boolean = true
+    private var hookedSurfaceView: SurfaceView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableImmersiveEdgeToEdge()
         applyHighRefreshRate(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyHighRefreshRate(highRefreshEnabled)
+    }
+
+    override fun onFlutterUiDisplayed() {
+        super.onFlutterUiDisplayed()
+        applyHighRefreshRate(highRefreshEnabled)
+    }
+
+    private fun findSurfaceView(view: View?): SurfaceView? {
+        if (view == null) return null
+        if (view is SurfaceView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val found = findSurfaceView(view.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun applySurfaceFrameRate(surface: Surface?, targetHz: Float) {
+        if (surface == null || !surface.isValid) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            surface.setFrameRate(
+                targetHz,
+                Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                Surface.CHANGE_FRAME_RATE_ALWAYS
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            surface.setFrameRate(targetHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+        }
+    }
+
+    private fun ensureSurfaceFrameRateVote(targetHz: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val sv = hookedSurfaceView ?: findSurfaceView(window?.decorView) ?: return
+        if (hookedSurfaceView !== sv) {
+            hookedSurfaceView = sv
+            sv.holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    applySurfaceFrameRate(holder.surface, if (highRefreshEnabled) currentRefreshRate else 0f)
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    applySurfaceFrameRate(holder.surface, if (highRefreshEnabled) currentRefreshRate else 0f)
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {}
+            })
+        }
+        applySurfaceFrameRate(sv.holder.surface, targetHz)
+    }
+
+    private fun enableImmersiveEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
+        run {
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            window.attributes = lp
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
     }
 
     private fun generateKeystoreKey(): SecretKey {
@@ -92,6 +181,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun applyHighRefreshRate(enabled: Boolean): Double {
+        highRefreshEnabled = enabled
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return 60.0
         }
@@ -111,6 +201,7 @@ class MainActivity : FlutterActivity() {
                 lp.preferredRefreshRate = 0f
                 window.attributes = lp
                 currentRefreshRate = 60.0f
+                ensureSurfaceFrameRateVote(0f)
                 return 60.0
             }
 
@@ -127,6 +218,7 @@ class MainActivity : FlutterActivity() {
                 lp.preferredRefreshRate = bestMode.refreshRate
                 window.attributes = lp
                 currentRefreshRate = bestMode.refreshRate
+                ensureSurfaceFrameRateVote(bestMode.refreshRate)
                 return bestMode.refreshRate.toDouble()
             }
         } catch (_: Exception) {

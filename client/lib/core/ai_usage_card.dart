@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../desktop/winui_controls.dart';
+import '../design/design_tokens.dart';
 import 'models.dart';
 
 final DateFormat _fmtResetShort = DateFormat('MM-dd HH:mm');
@@ -21,71 +23,93 @@ class AiUsageCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.intelTokens;
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final u = usage;
     final quota = u?.quota;
+    final outerRadius = t.isDesktop ? 8.0 : 20.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Expanded(child: Text('AI 订阅额度与 Token 消耗', style: tt.titleLarge)),
+            Expanded(
+              child: Text(
+                'AI 订阅额度与 Token 消耗',
+                style: TextStyle(
+                  fontSize: t.isDesktop ? 13 : 15,
+                  fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
+                  color: t.textPrimary,
+                ),
+              ),
+            ),
             if (quota != null && quota.available)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                margin: const EdgeInsets.only(right: 4),
+                padding: EdgeInsets.symmetric(horizontal: t.isDesktop ? 8 : 9, vertical: 3),
+                margin: const EdgeInsets.only(right: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(999),
+                  color: t.greenSoft,
+                  borderRadius: BorderRadius.circular(t.isDesktop ? 4 : 999),
                 ),
                 child: Text(
                   '${quota.provider} 实时同步',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF059669)),
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.green),
                 ),
               ),
-            IconButton(
-              tooltip: '立即刷新订阅额度与 Token 统计',
-              onPressed: refreshing ? null : onRefresh,
-              icon: refreshing
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.refresh_rounded, size: 18),
-            ),
+            if (t.isDesktop)
+              WinButton(
+                variant: WinButtonVariant.subtle,
+                height: 28,
+                icon: Icons.refresh_rounded,
+                label: refreshing ? '刷新中…' : '刷新',
+                tooltip: '立即刷新订阅额度与 Token 统计',
+                onPressed: refreshing ? null : onRefresh,
+              )
+            else
+              IconButton(
+                tooltip: '立即刷新订阅额度与 Token 统计',
+                visualDensity: VisualDensity.compact,
+                onPressed: refreshing ? null : onRefresh,
+                icon: refreshing
+                    ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: t.accent))
+                    : Icon(Icons.refresh_rounded, size: 19, color: t.textSecondary),
+              ),
           ],
         ),
-        const SizedBox(height: 4),
-        Text(
-          '上方展示 OpenCode Go 官方实时剩余额度（全账号口径）；下方统计本情报系统各场景与模型的精确 Token 消耗。',
-          style: tt.bodySmall,
-        ),
-        const SizedBox(height: 10),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: u == null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      child: Text('连接服务端后将自动加载额度与 Token 账本', style: tt.bodySmall),
-                    ),
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final wide = constraints.maxWidth >= 620;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (quota != null) ...[
-                            _buildQuotaSection(context, cs, tt, quota, wide),
-                            const Divider(height: 28),
-                          ],
-                          _buildLocalLedgerSection(context, cs, tt, u, wide),
-                        ],
-                      );
-                    },
-                  ),
+        const SizedBox(height: 6),
+        Container(
+          width: double.infinity,
+          padding: EdgeInsets.all(t.isDesktop ? 18 : 16),
+          decoration: BoxDecoration(
+            color: t.cardBg,
+            borderRadius: BorderRadius.circular(outerRadius),
+            border: t.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle),
           ),
+          child: u == null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Text('连接服务端后将自动加载额度与 Token 账本', style: tt.bodySmall),
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final wide = constraints.maxWidth >= 620;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (quota != null) ...[
+                          _buildQuotaSection(context, cs, tt, quota, wide),
+                          Divider(height: 28, color: t.borderSubtle),
+                        ],
+                        _buildLocalLedgerSection(context, cs, tt, u, wide),
+                      ],
+                    );
+                  },
+                ),
         ),
       ],
     );
@@ -185,31 +209,73 @@ class AiUsageCard extends StatelessWidget {
             Text(u.month.key, style: tt.bodySmall?.copyWith(fontSize: 11)),
           ],
         ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            _TokenKpiBox(
-              label: '今日消耗',
-              primary: formatTokenCount(u.today.totalTokens),
-              detail: '入 ${formatTokenCount(u.today.promptTokens)} · 出 ${formatTokenCount(u.today.completionTokens)} · ${u.today.requestCount} 次',
-              accent: cs.primary,
+        const SizedBox(height: 10),
+        if (wide)
+          Row(
+            children: [
+              Expanded(
+                child: _TokenKpiBox(
+                  label: '今日消耗',
+                  primary: formatTokenCount(u.today.totalTokens),
+                  detail: '入 ${formatTokenCount(u.today.promptTokens)} · 出 ${formatTokenCount(u.today.completionTokens)} · ${u.today.requestCount} 次',
+                  accent: cs.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _TokenKpiBox(
+                  label: '本月累计',
+                  primary: formatTokenCount(u.month.totalTokens),
+                  detail: '入 ${formatTokenCount(u.month.promptTokens)} · 出 ${formatTokenCount(u.month.completionTokens)} · ${u.month.requestCount} 次',
+                  accent: const Color(0xFF10B981),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _TokenKpiBox(
+                  label: '近 7 日活跃日均',
+                  primary: formatTokenCount(avg7d),
+                  detail: '近 7 日合计 ${formatTokenCount(total7d)}',
+                  accent: const Color(0xFF6366F1),
+                ),
+              ),
+            ],
+          )
+        else ...[
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _TokenKpiBox(
+                    label: '今日消耗',
+                    primary: formatTokenCount(u.today.totalTokens),
+                    detail: '入 ${formatTokenCount(u.today.promptTokens)} · 出 ${formatTokenCount(u.today.completionTokens)}\n共 ${u.today.requestCount} 次调用',
+                    accent: cs.primary,
+                    compact: true,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _TokenKpiBox(
+                    label: '本月累计',
+                    primary: formatTokenCount(u.month.totalTokens),
+                    detail: '入 ${formatTokenCount(u.month.promptTokens)} · 出 ${formatTokenCount(u.month.completionTokens)}\n共 ${u.month.requestCount} 次调用',
+                    accent: const Color(0xFF10B981),
+                    compact: true,
+                  ),
+                ),
+              ],
             ),
-            _TokenKpiBox(
-              label: '本月累计',
-              primary: formatTokenCount(u.month.totalTokens),
-              detail: '入 ${formatTokenCount(u.month.promptTokens)} · 出 ${formatTokenCount(u.month.completionTokens)} · ${u.month.requestCount} 次',
-              accent: const Color(0xFF10B981),
-            ),
-            _TokenKpiBox(
-              label: '近 7 日活跃日均',
-              primary: formatTokenCount(avg7d),
-              detail: '近 7 日合计 ${formatTokenCount(total7d)}',
-              accent: const Color(0xFF6366F1),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          _TokenKpiWideStrip(
+            label: '近 7 日活跃日均',
+            primary: formatTokenCount(avg7d),
+            badge: '7 日合计 ${formatTokenCount(total7d)}',
+            accent: const Color(0xFF6366F1),
+          ),
+        ],
         if (u.daily7d.isNotEmpty) ...[
           const SizedBox(height: 16),
           Text('近 7 日消耗趋势', style: tt.labelLarge),
@@ -262,12 +328,13 @@ class _QuotaWindowTile extends StatelessWidget {
             ? const Color(0xFFF59E0B)
             : cs.error;
 
+    final t = context.intelTokens;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: cs.outline.withValues(alpha: 0.45)),
+        color: t.surfaceLow,
+        borderRadius: BorderRadius.circular(t.isDesktop ? 6 : 14),
+        border: Border.all(color: t.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -319,37 +386,133 @@ class _TokenKpiBox extends StatelessWidget {
   final String primary;
   final String detail;
   final Color accent;
+  final bool compact;
 
   const _TokenKpiBox({
     required this.label,
     required this.primary,
     required this.detail,
     required this.accent,
+    this.compact = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final t = context.intelTokens;
     final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     return Container(
-      constraints: const BoxConstraints(minWidth: 165),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 11 : 12, vertical: compact ? 10 : 10),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(t.isDesktop ? 6 : 12),
         border: Border.all(color: accent.withValues(alpha: 0.22)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11)),
+          Text(label, style: tt.bodySmall?.copyWith(fontSize: 11)),
           const SizedBox(height: 3),
-          Text(
-            '$primary tokens',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700, color: cs.onSurface),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Flexible(
+                child: Text(
+                  primary,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: (compact ? tt.titleMedium : tt.titleMedium)?.copyWith(
+                    fontSize: compact ? 16 : 15,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                'tokens',
+                style: tt.bodySmall?.copyWith(fontSize: 10.5, color: cs.onSurface.withValues(alpha: 0.65)),
+              ),
+            ],
           ),
-          const SizedBox(height: 2),
-          Text(detail, style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11)),
+          const SizedBox(height: 4),
+          Text(
+            detail,
+            style: tt.bodySmall?.copyWith(fontSize: 10.5, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TokenKpiWideStrip extends StatelessWidget {
+  final String label;
+  final String primary;
+  final String badge;
+  final Color accent;
+
+  const _TokenKpiWideStrip({
+    required this.label,
+    required this.primary,
+    required this.badge,
+    required this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accent.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: tt.bodySmall?.copyWith(fontSize: 11)),
+                const SizedBox(height: 2),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(
+                      primary,
+                      style: tt.titleMedium?.copyWith(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'tokens',
+                      style: tt.bodySmall?.copyWith(fontSize: 10.5, color: cs.onSurface.withValues(alpha: 0.65)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              badge,
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: accent),
+            ),
+          ),
         ],
       ),
     );

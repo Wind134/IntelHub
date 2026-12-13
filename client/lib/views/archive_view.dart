@@ -7,6 +7,7 @@ import '../core/models.dart';
 import '../desktop/winui_controls.dart';
 import '../desktop/winui_detail_pane.dart';
 import '../design/design_tokens.dart';
+import '../mobile/m3_sheets.dart';
 import '../state/workspace_store.dart';
 import '../widgets/score_tier_badge.dart';
 
@@ -476,24 +477,35 @@ class _ArchiveViewState extends State<ArchiveView> {
                     onPressed: _pickDateRange,
                   ),
                   const SizedBox(width: 6),
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<int>(
-                      value: store.archiveMinScore,
-                      isDense: true,
-                      style: TextStyle(fontSize: 12, color: t.textPrimary),
-                      items: const [
-                        DropdownMenuItem(value: 1, child: Text('全部分数')),
-                        DropdownMenuItem(value: 6, child: Text('≥6分')),
-                        DropdownMenuItem(value: 8, child: Text('≥8分突发')),
-                        DropdownMenuItem(value: 9, child: Text('≥9分特急')),
-                      ],
-                      onChanged: (v) {
-                        if (v == null) return;
-                        store.archiveMinScore = v;
-                        store.notifyLocalChange();
-                        store.refreshArchiveEvents();
+                  ActionChip(
+                    avatar: Icon(Icons.tune_rounded, size: 14, color: store.archiveMinScore > 1 ? t.accent : t.textSecondary),
+                    label: Text(
+                      switch (store.archiveMinScore) {
+                        6 => '≥6分',
+                        8 => '≥8分突发',
+                        9 => '≥9分特急',
+                        _ => '全部分数',
                       },
+                      style: const TextStyle(fontSize: 12),
                     ),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () async {
+                      final picked = await showM3OptionPickerSheet<int>(
+                        context: context,
+                        title: '按重要度分数筛选',
+                        currentValue: store.archiveMinScore,
+                        options: const [
+                          (value: 1, label: '全部分数', badge: null),
+                          (value: 6, label: '≥ 6 分以上', badge: '重要'),
+                          (value: 8, label: '≥ 8 分突发', badge: 'P1'),
+                          (value: 9, label: '≥ 9 分特急', badge: '核心'),
+                        ],
+                      );
+                      if (picked == null) return;
+                      store.archiveMinScore = picked;
+                      store.notifyLocalChange();
+                      store.refreshArchiveEvents();
+                    },
                   ),
                 ],
               ],
