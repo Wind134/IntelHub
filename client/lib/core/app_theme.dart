@@ -72,6 +72,8 @@ class AppTheme {
             primaryContainer: tokens.accentContainer,
             onPrimaryContainer: tokens.onAccentContainer,
             secondary: tokens.green,
+            secondaryContainer: tokens.accentContainer,
+            onSecondaryContainer: tokens.onAccentContainer,
             surface: tokens.surfaceCard,
             onSurface: tokens.textPrimary,
             surfaceContainerLowest: tokens.bgCanvas,
@@ -87,6 +89,8 @@ class AppTheme {
             primaryContainer: tokens.accentContainer,
             onPrimaryContainer: tokens.onAccentContainer,
             secondary: tokens.green,
+            secondaryContainer: tokens.accentContainer,
+            onSecondaryContainer: tokens.onAccentContainer,
             surface: tokens.surfaceCard,
             onSurface: tokens.textPrimary,
             surfaceContainerLowest: tokens.bgCanvas,
@@ -99,6 +103,7 @@ class AppTheme {
 
     return ThemeData(
       useMaterial3: true,
+      platform: tokens.isDesktopWinUI ? null : TargetPlatform.android,
       brightness: brightness,
       fontFamily: primaryFont,
       fontFamilyFallback: fallbackFonts,

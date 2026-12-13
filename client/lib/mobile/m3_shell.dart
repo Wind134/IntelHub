@@ -127,49 +127,147 @@ class _M3ShellState extends State<M3Shell> {
           ),
         ],
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: _M3CapsuleBottomBar(
         selectedIndex: store.navIndex,
-        onDestinationSelected: _onTabTapped,
-        backgroundColor: t.cardBg,
-        surfaceTintColor: Colors.transparent,
-        indicatorColor: t.accentContainer,
-        height: 68,
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        destinations: [
-          NavigationDestination(
-            icon: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                const Icon(Icons.bolt_outlined),
-                if (store.unreadLiveNavDot && store.navIndex != 0)
-                  Positioned(
-                    right: -3,
-                    top: -2,
-                    child: Container(
-                      width: 8,
-                      height: 8,
-                      decoration: BoxDecoration(color: t.amber, shape: BoxShape.circle),
-                    ),
+        showLiveDot: store.unreadLiveNavDot && store.navIndex != 0,
+        reducedMotion: store.reducedMotion,
+        onSelected: _onTabTapped,
+      ),
+    );
+  }
+}
+
+/// Custom Material 3 Expressive bottom bar where the active pill cleanly encloses
+/// BOTH the icon and text label, and extends edge-to-edge beneath Android's gesture bar.
+class _M3CapsuleBottomBar extends StatelessWidget {
+  const _M3CapsuleBottomBar({
+    required this.selectedIndex,
+    required this.showLiveDot,
+    required this.reducedMotion,
+    required this.onSelected,
+  });
+
+  final int selectedIndex;
+  final bool showLiveDot;
+  final bool reducedMotion;
+  final ValueChanged<int> onSelected;
+
+  static const _tabs = <({String label, IconData icon, IconData activeIcon})>[
+    (label: '实时', icon: Icons.bolt_outlined, activeIcon: Icons.bolt_rounded),
+    (label: '历史库', icon: Icons.inventory_2_outlined, activeIcon: Icons.inventory_2_rounded),
+    (label: '内参', icon: Icons.auto_stories_outlined, activeIcon: Icons.auto_stories_rounded),
+    (label: '系统', icon: Icons.settings_outlined, activeIcon: Icons.settings_rounded),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final dur = MotionPhysics.resolve(
+      const Duration(milliseconds: 220),
+      reducedMotion: reducedMotion,
+    );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: t.cardBg,
+        border: Border(top: BorderSide(color: t.borderSubtle, width: 1)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+          child: Row(
+            children: [
+              for (var i = 0; i < _tabs.length; i++)
+                Expanded(
+                  child: _CapsuleTabItem(
+                    label: _tabs[i].label,
+                    icon: _tabs[i].icon,
+                    activeIcon: _tabs[i].activeIcon,
+                    selected: selectedIndex == i,
+                    showDot: i == 0 && showLiveDot,
+                    duration: dur,
+                    onTap: () => onSelected(i),
                   ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CapsuleTabItem extends StatelessWidget {
+  const _CapsuleTabItem({
+    required this.label,
+    required this.icon,
+    required this.activeIcon,
+    required this.selected,
+    required this.showDot,
+    required this.duration,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final IconData activeIcon;
+  final bool selected;
+  final bool showDot;
+  final Duration duration;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final fg = selected ? t.accentOnContainer : t.textSecondary;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedContainer(
+            duration: duration,
+            curve: MotionPhysics.m3Emphasized,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: selected ? t.accentContainer : Colors.transparent,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(selected ? activeIcon : icon, size: 21, color: fg),
+                    if (showDot)
+                      Positioned(
+                        right: -4,
+                        top: -2,
+                        child: Container(
+                          width: 7.5,
+                          height: 7.5,
+                          decoration: BoxDecoration(color: t.amber, shape: BoxShape.circle),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: fg,
+                    height: 1.15,
+                  ),
+                ),
               ],
             ),
-            selectedIcon: Icon(Icons.bolt_rounded, color: t.accentOnContainer),
-            label: '实时',
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.inventory_2_outlined),
-            selectedIcon: Icon(Icons.inventory_2_rounded, color: t.accentOnContainer),
-            label: '历史库',
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.auto_stories_outlined),
-            selectedIcon: Icon(Icons.auto_stories_rounded, color: t.accentOnContainer),
-            label: '内参',
-          ),
-          NavigationDestination(
-            icon: const Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings_rounded, color: t.accentOnContainer),
-            label: '系统',
           ),
         ],
       ),

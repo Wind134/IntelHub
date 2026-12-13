@@ -245,13 +245,26 @@ class _M3LivePageState extends State<M3LivePage> {
                               color: store.liveUnreadOnly ? Colors.transparent : t.borderSubtle,
                             ),
                           ),
-                          child: Text(
-                            store.liveUnreadOnly ? '仅未读' : '全部',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: store.liveUnreadOnly ? t.accentOnContainer : t.textSecondary,
-                            ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                store.liveUnreadOnly
+                                    ? Icons.mark_email_unread_rounded
+                                    : Icons.filter_list_rounded,
+                                size: 14,
+                                color: store.liveUnreadOnly ? t.accentOnContainer : t.textSecondary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                store.liveUnreadOnly ? '仅未读' : '未读筛选',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: store.liveUnreadOnly ? t.accentOnContainer : t.textSecondary,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),

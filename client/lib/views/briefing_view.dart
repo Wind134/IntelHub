@@ -6,6 +6,7 @@ import '../core/markdown_view.dart';
 import '../core/models.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../mobile/m3_sheets.dart';
 import '../state/workspace_store.dart';
 
 /// Unified Daily Briefing / Digest View (WinUI 3 on Desktop, M3 Expressive on Mobile).
@@ -165,17 +166,24 @@ class _BriefingViewState extends State<BriefingView> {
                     onPressed: store.generatingDigest ? null : _generateToday,
                   ),
                 ] else ...[
-                  DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: activeMonth,
-                      isDense: true,
-                      style: TextStyle(fontSize: 12.5, color: t.textSecondary),
-                      items: [
-                        const DropdownMenuItem(value: '', child: Text('全部月份')),
-                        for (final m in months) DropdownMenuItem(value: m, child: Text(m)),
-                      ],
-                      onChanged: (m) => store.loadDigests(month: m ?? ''),
-                    ),
+                  ActionChip(
+                    avatar: Icon(Icons.calendar_month_outlined, size: 15, color: t.accent),
+                    label: Text(activeMonth.isEmpty ? '全部月份' : activeMonth, style: const TextStyle(fontSize: 12)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () async {
+                      final picked = await showM3OptionPickerSheet<String>(
+                        context: context,
+                        title: '按月份筛选内参',
+                        currentValue: activeMonth,
+                        options: [
+                          const (value: '', label: '全部月份', badge: null),
+                          for (final m in months) (value: m, label: m, badge: null),
+                        ],
+                      );
+                      if (picked != null) {
+                        store.loadDigests(month: picked);
+                      }
+                    },
                   ),
                   const SizedBox(width: 8),
                   FilledButton.tonalIcon(

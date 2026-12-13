@@ -119,10 +119,18 @@ class _M3SwipeEventCardState extends State<M3SwipeEventCard> with SingleTickerPr
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (isHigh) Container(width: 3.5, color: t.amber),
+                if (isHigh)
+                  Container(
+                    width: 3.5,
+                    margin: const EdgeInsets.fromLTRB(5, 13, 0, 13),
+                    decoration: BoxDecoration(
+                      color: t.amber,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
                 Expanded(
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(isHigh ? 12 : 15, 13, 14, 13),
+                    padding: EdgeInsets.fromLTRB(isHigh ? 10 : 15, 13, 14, 13),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

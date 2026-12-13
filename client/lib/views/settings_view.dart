@@ -8,6 +8,7 @@ import '../core/updater.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
+import '../mobile/m3_sheets.dart';
 import '../platform/fcm_service.dart';
 import '../platform/font_service.dart';
 import '../platform/native_notifier.dart';
@@ -1212,6 +1213,105 @@ class _SettingsViewState extends State<SettingsView> {
     );
   }
 
+  Widget _mobileModelSlotTile({
+    required IntelDesignTokens t,
+    required IconData icon,
+    required Color iconColor,
+    required String title,
+    required String subtitle,
+    required String value,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: t.surfaceLow,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: () {
+          IntelHaptics.selection();
+          onTap();
+        },
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: t.borderSubtle),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: iconColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(icon, size: 15, color: iconColor),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: t.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: t.cardBg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        value.isNotEmpty ? value : '点击选择模型',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: value.isNotEmpty ? t.textPrimary : t.textTertiary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(Icons.unfold_more_rounded, size: 17, color: t.textSecondary),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // Mobile Material 3 Expressive Sub-Sections
   // ---------------------------------------------------------------------------
@@ -1222,9 +1322,11 @@ class _SettingsViewState extends State<SettingsView> {
     final activeProv = providers.where((p) => p.name == store.selectedProvider).firstOrNull ??
         (providers.isNotEmpty ? providers.first : null);
     final options = activeProv?.models ?? const <String>[];
-    List<DropdownMenuItem<String>> buildItems(String cur) {
+    List<({String value, String label, String? badge})> buildModelOptions(String cur) {
       final ids = <String>{...options, if (cur.isNotEmpty) cur};
-      return ids.map((id) => DropdownMenuItem(value: id, child: Text(id, overflow: TextOverflow.ellipsis))).toList();
+      return [
+        for (final id in ids) (value: id, label: id, badge: id == cur ? '当前' : null),
+      ];
     }
 
     switch (_activeSection) {
@@ -1263,7 +1365,7 @@ class _SettingsViewState extends State<SettingsView> {
                 value: store.pauseAutoInsert,
                 onChanged: (v) => store.setPauseAutoInsert(v),
               ),
-              if (Platform.isAndroid) ...[
+              if (Platform.isAndroid || !widget.isDesktop) ...[
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Android 前台保活通知'),
@@ -1434,7 +1536,7 @@ class _SettingsViewState extends State<SettingsView> {
                     },
                     child: const Text('本地通知自检'),
                   ),
-                  if (Platform.isAndroid) ...[
+                  if (Platform.isAndroid || !widget.isDesktop) ...[
                     OutlinedButton(
                       onPressed: store.retryingFcm
                           ? null
@@ -1468,7 +1570,7 @@ class _SettingsViewState extends State<SettingsView> {
                   ],
                 ],
               ),
-              if (Platform.isAndroid) ...[
+              if (Platform.isAndroid || !widget.isDesktop) ...[
                 const SizedBox(height: 6),
                 Text('FCM：${FcmService.instance.statusNote}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
               ],
@@ -1543,45 +1645,104 @@ class _SettingsViewState extends State<SettingsView> {
             title: 'AI 三槽位模型路由',
             icon: Icons.memory_rounded,
             children: [
-              DropdownButtonFormField<String>(
-                initialValue: store.fastModel.isNotEmpty ? store.fastModel : null,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '初筛模型 (Fast)'),
-                items: buildItems(store.fastModel),
-                onChanged: (v) {
-                  if (v == null) return;
-                  store.fastModel = v;
-                  store.notifyLocalChange();
-                },
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: store.fallbackModel.isNotEmpty ? store.fallbackModel : null,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '兜底模型 (Fallback)'),
-                items: buildItems(store.fallbackModel),
-                onChanged: (v) {
-                  if (v == null) return;
-                  store.fallbackModel = v;
-                  store.notifyLocalChange();
-                },
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: store.strongModel.isNotEmpty ? store.strongModel : null,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '深度模型 (Strong)'),
-                items: buildItems(store.strongModel),
-                onChanged: (v) {
-                  if (v == null) return;
-                  store.strongModel = v;
+              if (providers.isNotEmpty) ...[
+                _mobileModelSlotTile(
+                  t: t,
+                  icon: Icons.cloud_outlined,
+                  iconColor: t.textSecondary,
+                  title: '模型服务商',
+                  subtitle: '统一路由网关与 API 接入点',
+                  value: activeProv!.name,
+                  onTap: () async {
+                    final picked = await showM3OptionPickerSheet<String>(
+                      context: context,
+                      title: '选择模型服务商',
+                      subtitle: '切换后将同步刷新下方可用模型清单',
+                      currentValue: activeProv.name,
+                      options: [
+                        for (final p in providers)
+                          (value: p.name, label: p.name, badge: '${p.models.length} 个模型'),
+                      ],
+                    );
+                    if (picked == null || picked == store.selectedProvider) return;
+                    store.selectedProvider = picked;
+                    final nextProv = providers.where((p) => p.name == picked).firstOrNull;
+                    if (nextProv != null && nextProv.models.isNotEmpty) {
+                      store.fastModel = nextProv.models.first;
+                      store.fallbackModel = nextProv.models.first;
+                      store.strongModel = nextProv.models.last;
+                    }
+                    store.notifyLocalChange();
+                  },
+                ),
+                const SizedBox(height: 10),
+              ],
+              _mobileModelSlotTile(
+                t: t,
+                icon: Icons.bolt_rounded,
+                iconColor: t.amberBar,
+                title: '初筛极速模型',
+                subtitle: 'Fast · 秒级事件初筛、分类与打分',
+                value: store.fastModel,
+                onTap: () async {
+                  final picked = await showM3OptionPickerSheet<String>(
+                    context: context,
+                    title: '选择初筛极速模型 (Fast)',
+                    subtitle: '用于实时突发流秒级初筛、分类与打分',
+                    currentValue: store.fastModel,
+                    options: buildModelOptions(store.fastModel),
+                  );
+                  if (picked == null) return;
+                  store.fastModel = picked;
                   store.notifyLocalChange();
                 },
               ),
               const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.tonal(
+              _mobileModelSlotTile(
+                t: t,
+                icon: Icons.shield_outlined,
+                iconColor: t.green,
+                title: '容错兜底模型',
+                subtitle: 'Fallback · 限流或超时自动接管',
+                value: store.fallbackModel,
+                onTap: () async {
+                  final picked = await showM3OptionPickerSheet<String>(
+                    context: context,
+                    title: '选择容错兜底模型 (Fallback)',
+                    subtitle: '主模型限流或超时时自动平滑切换',
+                    currentValue: store.fallbackModel,
+                    options: buildModelOptions(store.fallbackModel),
+                  );
+                  if (picked == null) return;
+                  store.fallbackModel = picked;
+                  store.notifyLocalChange();
+                },
+              ),
+              const SizedBox(height: 10),
+              _mobileModelSlotTile(
+                t: t,
+                icon: Icons.auto_awesome_rounded,
+                iconColor: t.accent,
+                title: '深度研判模型',
+                subtitle: 'Strong · 追问、历史复盘与精译',
+                value: store.strongModel,
+                onTap: () async {
+                  final picked = await showM3OptionPickerSheet<String>(
+                    context: context,
+                    title: '选择深度研判模型 (Strong)',
+                    subtitle: '用于事件追问、每日内参与英文全文精译',
+                    currentValue: store.strongModel,
+                    options: buildModelOptions(store.strongModel),
+                  );
+                  if (picked == null) return;
+                  store.strongModel = picked;
+                  store.notifyLocalChange();
+                },
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
                   onPressed: store.savingModels
                       ? null
                       : () async {
@@ -1592,7 +1753,8 @@ class _SettingsViewState extends State<SettingsView> {
                             widget.onShowToast('保存失败：$e');
                           }
                         },
-                  child: Text(store.savingModels ? '同步中…' : '热同步模型'),
+                  icon: const Icon(Icons.sync_rounded, size: 17),
+                  label: Text(store.savingModels ? '正在同步…' : '热同步模型配置'),
                 ),
               ),
             ],

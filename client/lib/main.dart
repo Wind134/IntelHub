@@ -1,6 +1,8 @@
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/app_theme.dart';
@@ -10,28 +12,58 @@ import 'desktop/winui_shell.dart';
 import 'mobile/m3_shell.dart';
 import 'state/workspace_store.dart';
 
+/// Compile-time preview switch: `flutter run -d windows --dart-define=PREVIEW_MOBILE=true`
+/// launches a phone-sized Android Material 3 shell on Windows with sub-second hot reload.
+const bool kPreviewMobile = bool.fromEnvironment('PREVIEW_MOBILE', defaultValue: false);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  if (Platform.isAndroid) {
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  }
+
   if (Platform.isWindows) {
     await windowManager.ensureInitialized();
-    const opts = WindowOptions(
-      size: Size(1240, 800),
-      minimumSize: Size(920, 620),
-      center: true,
-      backgroundColor: Color(0xFFF3F3F3),
-      skipTaskbar: false,
-      titleBarStyle: TitleBarStyle.hidden,
-      title: 'informationHub',
-    );
+    const opts = kPreviewMobile
+        ? WindowOptions(
+            size: Size(412, 915),
+            minimumSize: Size(360, 680),
+            maximumSize: Size(500, 1040),
+            center: true,
+            backgroundColor: Color(0xFFF5F7FA),
+            skipTaskbar: false,
+            titleBarStyle: TitleBarStyle.normal,
+            title: 'informationHub · Android M3 预览',
+          )
+        : WindowOptions(
+            size: Size(1240, 800),
+            minimumSize: Size(920, 620),
+            center: true,
+            backgroundColor: Color(0xFFF3F3F3),
+            skipTaskbar: false,
+            titleBarStyle: TitleBarStyle.hidden,
+            title: 'informationHub',
+          );
     await windowManager.waitUntilReadyToShow(opts, () async {
-      await windowManager.setPreventClose(true);
+      await windowManager.setPreventClose(!kPreviewMobile);
       await windowManager.show();
       await windowManager.focus();
     });
   }
 
   runApp(const IntelHubApp());
+}
+
+class _MobilePreviewScrollBehavior extends MaterialScrollBehavior {
+  const _MobilePreviewScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+      };
 }
 
 class IntelHubApp extends StatefulWidget {
@@ -63,7 +95,8 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
     _store.handleLifecycleChanged(state);
   }
 
-  bool get _useDesktopShell => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
+  bool get _useDesktopShell =>
+      !kPreviewMobile && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +109,7 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
             title: 'informationHub',
             locale: const Locale('zh', 'CN'),
             debugShowCheckedModeBanner: false,
+            scrollBehavior: kPreviewMobile ? const _MobilePreviewScrollBehavior() : null,
             theme: AppTheme.light(
               desktopOverride: _useDesktopShell,
               customFontFamily: _store.uiFontFamily,
@@ -89,12 +123,38 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
             themeMode: _store.themeMode,
             builder: (context, child) {
               if (child == null) return const SizedBox.shrink();
-              if ((_store.uiFontScale - 1.0).abs() < 0.001) return child;
-              final mq = MediaQuery.of(context);
-              return MediaQuery(
-                data: mq.copyWith(textScaler: TextScaler.linear(_store.uiFontScale)),
-                child: child,
-              );
+              Widget wrapped = child;
+              final hasScale = (_store.uiFontScale - 1.0).abs() >= 0.001;
+              if (hasScale || kPreviewMobile) {
+                final mq = MediaQuery.of(context);
+                wrapped = MediaQuery(
+                  data: mq.copyWith(
+                    textScaler: hasScale ? TextScaler.linear(_store.uiFontScale) : mq.textScaler,
+                    padding: kPreviewMobile && mq.padding.top == 0
+                        ? const EdgeInsets.only(top: 12)
+                        : mq.padding,
+                  ),
+                  child: wrapped,
+                );
+              }
+              if (Platform.isAndroid) {
+                final isDark = Theme.of(context).brightness == Brightness.dark;
+                final iconBrightness = isDark ? Brightness.light : Brightness.dark;
+                wrapped = AnnotatedRegion<SystemUiOverlayStyle>(
+                  value: SystemUiOverlayStyle(
+                    statusBarColor: Colors.transparent,
+                    statusBarIconBrightness: iconBrightness,
+                    statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+                    systemNavigationBarColor: Colors.transparent,
+                    systemNavigationBarDividerColor: Colors.transparent,
+                    systemNavigationBarIconBrightness: iconBrightness,
+                    systemStatusBarContrastEnforced: false,
+                    systemNavigationBarContrastEnforced: false,
+                  ),
+                  child: wrapped,
+                );
+              }
+              return wrapped;
             },
             home: !_store.bootstrapped
                 ? const _BootstrapSplash()
