@@ -264,7 +264,7 @@ class _ActiveAwareTabPaneState extends State<_ActiveAwareTabPane> {
 }
 
 /// Keeps all 4 bottom-tab subtrees alive (preserving scroll positions and filters) while playing
-/// a GPU-composited directional slide + fade transition with zero widget rebuilds per frame.
+/// a true dual-page GPU-composited horizontal cross-slide + cross-fade transition (no hard cut).
 class _AnimatedTabStack extends StatefulWidget {
   const _AnimatedTabStack({
     required this.index,
@@ -281,22 +281,47 @@ class _AnimatedTabStack extends StatefulWidget {
 }
 
 class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerProviderStateMixin {
+  static const Animation<Offset> _kZeroOffset = AlwaysStoppedAnimation<Offset>(Offset.zero);
+
   late final AnimationController _ctrl;
-  late final CurvedAnimation _curved;
-  late final Animation<double> _fadeAnim;
-  late Animation<Offset> _slideAnim;
+  late final CurvedAnimation _slideCurve;
+  late final CurvedAnimation _inFadeCurve;
+  late final CurvedAnimation _outFadeCurve;
+  late final Animation<double> _inFade;
+  late final Animation<double> _outFade;
+  late Animation<Offset> _inSlide;
+  late Animation<Offset> _outSlide;
+
+  int? _fromIndex;
 
   @override
   void initState() {
     super.initState();
     _ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 260),
       value: 1.0,
+    )..addStatusListener(_onAnimStatus);
+
+    _slideCurve = CurvedAnimation(parent: _ctrl, curve: Curves.fastOutSlowIn);
+    _inFadeCurve = CurvedAnimation(
+      parent: _ctrl,
+      curve: const Interval(0.06, 1.0, curve: Curves.easeOutCubic),
     );
-    _curved = CurvedAnimation(parent: _ctrl, curve: MotionPhysics.m3Emphasized);
-    _fadeAnim = Tween<double>(begin: 0.84, end: 1.0).animate(_curved);
-    _slideAnim = Tween<Offset>(begin: Offset.zero, end: Offset.zero).animate(_curved);
+    _outFadeCurve = CurvedAnimation(
+      parent: _ctrl,
+      curve: const Interval(0.0, 0.72, curve: Curves.easeOutCubic),
+    );
+    _inFade = _inFadeCurve;
+    _outFade = Tween<double>(begin: 1.0, end: 0.0).animate(_outFadeCurve);
+    _inSlide = _kZeroOffset;
+    _outSlide = _kZeroOffset;
+  }
+
+  void _onAnimStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _fromIndex != null && mounted) {
+      setState(() => _fromIndex = null);
+    }
   }
 
   @override
@@ -304,13 +329,19 @@ class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerP
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index) {
       if (widget.reducedMotion) {
+        _fromIndex = null;
         _ctrl.value = 1.0;
       } else {
         final dir = widget.index > oldWidget.index ? 1.0 : -1.0;
-        _slideAnim = Tween<Offset>(
-          begin: Offset(0.032 * dir, 0),
+        _fromIndex = oldWidget.index;
+        _inSlide = Tween<Offset>(
+          begin: Offset(0.075 * dir, 0),
           end: Offset.zero,
-        ).animate(_curved);
+        ).animate(_slideCurve);
+        _outSlide = Tween<Offset>(
+          begin: Offset.zero,
+          end: Offset(-0.075 * dir, 0),
+        ).animate(_slideCurve);
         _ctrl.forward(from: 0.0);
       }
     }
@@ -318,23 +349,58 @@ class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerP
 
   @override
   void dispose() {
-    _curved.dispose();
+    _ctrl.removeStatusListener(_onAnimStatus);
+    _slideCurve.dispose();
+    _inFadeCurve.dispose();
+    _outFadeCurve.dispose();
     _ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final stack = RepaintBoundary(
-      child: IndexedStack(index: widget.index, children: widget.children),
+    final animating = !widget.reducedMotion && _fromIndex != null && _fromIndex != widget.index;
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          for (var i = 0; i < widget.children.length; i++) _buildSlot(i, animating),
+        ],
+      ),
     );
-    if (widget.reducedMotion) return stack;
+  }
 
-    return SlideTransition(
-      position: _slideAnim,
-      child: FadeTransition(
-        opacity: _fadeAnim,
-        child: stack,
+  Widget _buildSlot(int i, bool animating) {
+    final isTarget = i == widget.index;
+    final isOutgoing = animating && i == _fromIndex;
+    final isVisible = isTarget || isOutgoing;
+
+    final Animation<Offset> slideAnim;
+    final Animation<double> fadeAnim;
+    if (isTarget && animating) {
+      slideAnim = _inSlide;
+      fadeAnim = _inFade;
+    } else if (isOutgoing) {
+      slideAnim = _outSlide;
+      fadeAnim = _outFade;
+    } else {
+      slideAnim = _kZeroOffset;
+      fadeAnim = kAlwaysCompleteAnimation;
+    }
+
+    return Positioned.fill(
+      child: Offstage(
+        offstage: !isVisible,
+        child: IgnorePointer(
+          ignoring: !isTarget,
+          child: SlideTransition(
+            position: slideAnim,
+            child: FadeTransition(
+              opacity: fadeAnim,
+              child: widget.children[i],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -392,7 +458,7 @@ class _M3CapsuleBottomBar extends StatelessWidget {
                     // Gliding full-enclosure capsule indicator
                     AnimatedAlign(
                       duration: dur,
-                      curve: MotionPhysics.m3Emphasized,
+                      curve: Curves.fastOutSlowIn,
                       alignment: Alignment(alignX, 0),
                       child: SizedBox(
                         width: slotWidth,
@@ -470,16 +536,10 @@ class _CapsuleTabItem extends StatelessWidget {
           Stack(
             clipBehavior: Clip.none,
             children: [
-              AnimatedSwitcher(
-                duration: duration,
-                switchInCurve: MotionPhysics.m3Emphasized,
-                switchOutCurve: Curves.easeOut,
-                child: Icon(
-                  selected ? activeIcon : icon,
-                  key: ValueKey<bool>(selected),
-                  size: 21,
-                  color: fg,
-                ),
+              Icon(
+                selected ? activeIcon : icon,
+                size: 21,
+                color: fg,
               ),
               if (showDot)
                 Positioned(
@@ -496,10 +556,10 @@ class _CapsuleTabItem extends StatelessWidget {
           const SizedBox(height: 2),
           AnimatedDefaultTextStyle(
             duration: duration,
-            curve: MotionPhysics.m3Emphasized,
+            curve: Curves.fastOutSlowIn,
             style: TextStyle(
               fontSize: 11.5,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              fontWeight: FontWeight.w600,
               color: fg,
               height: 1.15,
             ),
