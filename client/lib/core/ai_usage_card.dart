@@ -185,31 +185,73 @@ class AiUsageCard extends StatelessWidget {
             Text(u.month.key, style: tt.bodySmall?.copyWith(fontSize: 11)),
           ],
         ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            _TokenKpiBox(
-              label: '今日消耗',
-              primary: formatTokenCount(u.today.totalTokens),
-              detail: '入 ${formatTokenCount(u.today.promptTokens)} · 出 ${formatTokenCount(u.today.completionTokens)} · ${u.today.requestCount} 次',
-              accent: cs.primary,
+        const SizedBox(height: 10),
+        if (wide)
+          Row(
+            children: [
+              Expanded(
+                child: _TokenKpiBox(
+                  label: '今日消耗',
+                  primary: formatTokenCount(u.today.totalTokens),
+                  detail: '入 ${formatTokenCount(u.today.promptTokens)} · 出 ${formatTokenCount(u.today.completionTokens)} · ${u.today.requestCount} 次',
+                  accent: cs.primary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _TokenKpiBox(
+                  label: '本月累计',
+                  primary: formatTokenCount(u.month.totalTokens),
+                  detail: '入 ${formatTokenCount(u.month.promptTokens)} · 出 ${formatTokenCount(u.month.completionTokens)} · ${u.month.requestCount} 次',
+                  accent: const Color(0xFF10B981),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _TokenKpiBox(
+                  label: '近 7 日活跃日均',
+                  primary: formatTokenCount(avg7d),
+                  detail: '近 7 日合计 ${formatTokenCount(total7d)}',
+                  accent: const Color(0xFF6366F1),
+                ),
+              ),
+            ],
+          )
+        else ...[
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: _TokenKpiBox(
+                    label: '今日消耗',
+                    primary: formatTokenCount(u.today.totalTokens),
+                    detail: '入 ${formatTokenCount(u.today.promptTokens)} · 出 ${formatTokenCount(u.today.completionTokens)}\n共 ${u.today.requestCount} 次调用',
+                    accent: cs.primary,
+                    compact: true,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _TokenKpiBox(
+                    label: '本月累计',
+                    primary: formatTokenCount(u.month.totalTokens),
+                    detail: '入 ${formatTokenCount(u.month.promptTokens)} · 出 ${formatTokenCount(u.month.completionTokens)}\n共 ${u.month.requestCount} 次调用',
+                    accent: const Color(0xFF10B981),
+                    compact: true,
+                  ),
+                ),
+              ],
             ),
-            _TokenKpiBox(
-              label: '本月累计',
-              primary: formatTokenCount(u.month.totalTokens),
-              detail: '入 ${formatTokenCount(u.month.promptTokens)} · 出 ${formatTokenCount(u.month.completionTokens)} · ${u.month.requestCount} 次',
-              accent: const Color(0xFF10B981),
-            ),
-            _TokenKpiBox(
-              label: '近 7 日活跃日均',
-              primary: formatTokenCount(avg7d),
-              detail: '近 7 日合计 ${formatTokenCount(total7d)}',
-              accent: const Color(0xFF6366F1),
-            ),
-          ],
-        ),
+          ),
+          const SizedBox(height: 10),
+          _TokenKpiWideStrip(
+            label: '近 7 日活跃日均',
+            primary: formatTokenCount(avg7d),
+            badge: '7 日合计 ${formatTokenCount(total7d)}',
+            accent: const Color(0xFF6366F1),
+          ),
+        ],
         if (u.daily7d.isNotEmpty) ...[
           const SizedBox(height: 16),
           Text('近 7 日消耗趋势', style: tt.labelLarge),
@@ -319,20 +361,22 @@ class _TokenKpiBox extends StatelessWidget {
   final String primary;
   final String detail;
   final Color accent;
+  final bool compact;
 
   const _TokenKpiBox({
     required this.label,
     required this.primary,
     required this.detail,
     required this.accent,
+    this.compact = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
     return Container(
-      constraints: const BoxConstraints(minWidth: 165),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: EdgeInsets.symmetric(horizontal: compact ? 11 : 12, vertical: compact ? 10 : 10),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.07),
         borderRadius: BorderRadius.circular(12),
@@ -342,14 +386,107 @@ class _TokenKpiBox extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(label, style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11)),
+          Text(label, style: tt.bodySmall?.copyWith(fontSize: 11)),
           const SizedBox(height: 3),
-          Text(
-            '$primary tokens',
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700, color: cs.onSurface),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Flexible(
+                child: Text(
+                  primary,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: (compact ? tt.titleMedium : tt.titleMedium)?.copyWith(
+                    fontSize: compact ? 16 : 15,
+                    fontWeight: FontWeight.w700,
+                    color: cs.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                'tokens',
+                style: tt.bodySmall?.copyWith(fontSize: 10.5, color: cs.onSurface.withValues(alpha: 0.65)),
+              ),
+            ],
           ),
-          const SizedBox(height: 2),
-          Text(detail, style: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 11)),
+          const SizedBox(height: 4),
+          Text(
+            detail,
+            style: tt.bodySmall?.copyWith(fontSize: 10.5, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TokenKpiWideStrip extends StatelessWidget {
+  final String label;
+  final String primary;
+  final String badge;
+  final Color accent;
+
+  const _TokenKpiWideStrip({
+    required this.label,
+    required this.primary,
+    required this.badge,
+    required this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accent.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: tt.bodySmall?.copyWith(fontSize: 11)),
+                const SizedBox(height: 2),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(
+                      primary,
+                      style: tt.titleMedium?.copyWith(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'tokens',
+                      style: tt.bodySmall?.copyWith(fontSize: 10.5, color: cs.onSurface.withValues(alpha: 0.65)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              badge,
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: accent),
+            ),
+          ),
         ],
       ),
     );
