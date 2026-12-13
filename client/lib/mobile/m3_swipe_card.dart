@@ -115,25 +115,26 @@ class _M3SwipeEventCardState extends State<M3SwipeEventCard> with SingleTickerPr
             border: Border.all(color: t.borderSubtle, width: 1),
           ),
           clipBehavior: Clip.antiAlias,
-          child: IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (isHigh)
-                  Container(
-                    width: 3.5,
-                    margin: const EdgeInsets.fromLTRB(5, 13, 0, 13),
+          child: Stack(
+            children: [
+              if (isHigh)
+                Positioned(
+                  left: 5,
+                  top: 13,
+                  bottom: 13,
+                  width: 3.5,
+                  child: DecoratedBox(
                     decoration: BoxDecoration(
                       color: t.amber,
                       borderRadius: BorderRadius.circular(4),
                     ),
                   ),
-                Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(isHigh ? 10 : 15, 13, 14, 13),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
+                ),
+              Padding(
+                padding: EdgeInsets.fromLTRB(isHigh ? 18.5 : 15, 13, 14, 13),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                         Row(
                           children: [
                             if (!widget.isRead) ...[
@@ -214,9 +215,7 @@ class _M3SwipeEventCardState extends State<M3SwipeEventCard> with SingleTickerPr
                       ],
                     ),
                   ),
-                ),
-              ],
-            ),
+            ],
           ),
         ),
       ),

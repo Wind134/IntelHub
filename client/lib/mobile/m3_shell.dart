@@ -21,10 +21,15 @@ class M3Shell extends StatefulWidget {
   State<M3Shell> createState() => _M3ShellState();
 }
 
-class _M3ShellState extends State<M3Shell> {
+class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   final ScrollController _liveScrollCtrl = ScrollController();
 
+  late final AnimationController _tabAnimCtrl;
+  late final CurvedAnimation _tabCurve;
   late int _navIndex;
+  int? _fromIndex;
+  double _capsuleFrom = 0.0;
+  double _capsuleTo = 0.0;
   late bool _showLiveDot;
   late bool _reducedMotion;
 
@@ -32,6 +37,15 @@ class _M3ShellState extends State<M3Shell> {
   void initState() {
     super.initState();
     _syncShellFields();
+    _capsuleFrom = _navIndex.toDouble();
+    _capsuleTo = _navIndex.toDouble();
+    _tabAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+      value: 1.0,
+    )..addStatusListener(_onTabAnimStatus);
+    _tabCurve = CurvedAnimation(parent: _tabAnimCtrl, curve: Curves.easeOutCubic);
+
     widget.store.addListener(_onStoreChanged);
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
     widget.store.onSystemMessage = _showMessage;
@@ -39,9 +53,22 @@ class _M3ShellState extends State<M3Shell> {
 
   @override
   void dispose() {
+    _tabAnimCtrl.removeStatusListener(_onTabAnimStatus);
+    _tabCurve.dispose();
+    _tabAnimCtrl.dispose();
     widget.store.removeListener(_onStoreChanged);
     _liveScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onTabAnimStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _fromIndex != null && mounted) {
+      setState(() {
+        _fromIndex = null;
+        _capsuleFrom = _navIndex.toDouble();
+        _capsuleTo = _navIndex.toDouble();
+      });
+    }
   }
 
   void _syncShellFields() {
@@ -57,7 +84,22 @@ class _M3ShellState extends State<M3Shell> {
     if (nextIndex == _navIndex && nextDot == _showLiveDot && nextReduced == _reducedMotion) {
       return;
     }
+    final indexChanged = nextIndex != _navIndex;
+    final currentCapsule = _capsuleFrom + (_capsuleTo - _capsuleFrom) * _tabCurve.value;
     setState(() {
+      if (indexChanged) {
+        if (nextReduced) {
+          _fromIndex = null;
+          _capsuleFrom = nextIndex.toDouble();
+          _capsuleTo = nextIndex.toDouble();
+          _tabAnimCtrl.value = 1.0;
+        } else {
+          _fromIndex = _navIndex;
+          _capsuleFrom = currentCapsule;
+          _capsuleTo = nextIndex.toDouble();
+          _tabAnimCtrl.forward(from: 0.0);
+        }
+      }
       _navIndex = nextIndex;
       _showLiveDot = nextDot;
       _reducedMotion = nextReduced;
@@ -125,20 +167,24 @@ class _M3ShellState extends State<M3Shell> {
 
     return Scaffold(
       backgroundColor: t.micaBg,
-      body: _AnimatedTabStack(
+      body: _OpaqueSlideTabStack(
         index: _navIndex,
+        fromIndex: _fromIndex,
+        animation: _tabCurve,
         reducedMotion: _reducedMotion,
         children: [
           _ActiveAwareTabPane(
             store: store,
             tabIndex: 0,
             active: _navIndex == 0,
+            backgroundColor: t.micaBg,
             builder: (_) => M3LivePage(store: store, scrollController: _liveScrollCtrl),
           ),
           _ActiveAwareTabPane(
             store: store,
             tabIndex: 1,
             active: _navIndex == 1,
+            backgroundColor: t.micaBg,
             builder: (_) => ArchiveView(
               store: store,
               isDesktop: false,
@@ -157,6 +203,7 @@ class _M3ShellState extends State<M3Shell> {
             store: store,
             tabIndex: 2,
             active: _navIndex == 2,
+            backgroundColor: t.micaBg,
             builder: (_) => BriefingView(
               store: store,
               isDesktop: false,
@@ -167,6 +214,7 @@ class _M3ShellState extends State<M3Shell> {
             store: store,
             tabIndex: 3,
             active: _navIndex == 3,
+            backgroundColor: t.micaBg,
             builder: (_) => SettingsView(
               store: store,
               isDesktop: false,
@@ -178,6 +226,9 @@ class _M3ShellState extends State<M3Shell> {
       bottomNavigationBar: RepaintBoundary(
         child: _M3CapsuleBottomBar(
           selectedIndex: _navIndex,
+          capsuleFrom: _capsuleFrom,
+          capsuleTo: _capsuleTo,
+          animation: _tabCurve,
           showLiveDot: _showLiveDot,
           reducedMotion: _reducedMotion,
           onSelected: _onTabTapped,
@@ -187,19 +238,21 @@ class _M3ShellState extends State<M3Shell> {
   }
 }
 
-/// Isolates each tab page in its own RepaintBoundary and skips rebuilds while offscreen
+/// Isolates each tab page in an opaque RepaintBoundary and skips rebuilds while offscreen
 /// or during pure nav-index switches.
 class _ActiveAwareTabPane extends StatefulWidget {
   const _ActiveAwareTabPane({
     required this.store,
     required this.tabIndex,
     required this.active,
+    required this.backgroundColor,
     required this.builder,
   });
 
   final IntelWorkspaceStore store;
   final int tabIndex;
   final bool active;
+  final Color backgroundColor;
   final WidgetBuilder builder;
 
   @override
@@ -255,150 +308,82 @@ class _ActiveAwareTabPaneState extends State<_ActiveAwareTabPane> {
       _dirty = false;
     }
     return RepaintBoundary(
-      child: TickerMode(
-        enabled: widget.active,
-        child: _cached!,
+      child: ColoredBox(
+        color: widget.backgroundColor,
+        child: TickerMode(
+          enabled: widget.active,
+          child: _cached!,
+        ),
       ),
     );
   }
 }
 
-/// Keeps all 4 bottom-tab subtrees alive (preserving scroll positions and filters) while playing
-/// a true dual-page GPU-composited horizontal cross-slide + cross-fade transition (no hard cut).
-class _AnimatedTabStack extends StatefulWidget {
-  const _AnimatedTabStack({
+/// Zero-SaveLayer, zero-Offstage opaque horizontal slide switcher.
+/// Inactive tabs stay pre-laid-out outside the ClipRect viewport so tab switches
+/// trigger zero layout passes, zero offscreen Opacity layers, and zero intermediate flashes.
+class _OpaqueSlideTabStack extends StatelessWidget {
+  const _OpaqueSlideTabStack({
     required this.index,
+    required this.fromIndex,
+    required this.animation,
     required this.reducedMotion,
     required this.children,
   });
 
+  static const Animation<Offset> _kZeroOffset = AlwaysStoppedAnimation<Offset>(Offset.zero);
+  static const Animation<Offset> _kParkedOffset = AlwaysStoppedAnimation<Offset>(Offset(2.0, 0));
+
   final int index;
+  final int? fromIndex;
+  final Animation<double> animation;
   final bool reducedMotion;
   final List<Widget> children;
 
   @override
-  State<_AnimatedTabStack> createState() => _AnimatedTabStackState();
-}
-
-class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerProviderStateMixin {
-  static const Animation<Offset> _kZeroOffset = AlwaysStoppedAnimation<Offset>(Offset.zero);
-
-  late final AnimationController _ctrl;
-  late final CurvedAnimation _slideCurve;
-  late final CurvedAnimation _inFadeCurve;
-  late final CurvedAnimation _outFadeCurve;
-  late final Animation<double> _inFade;
-  late final Animation<double> _outFade;
-  late Animation<Offset> _inSlide;
-  late Animation<Offset> _outSlide;
-
-  int? _fromIndex;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 260),
-      value: 1.0,
-    )..addStatusListener(_onAnimStatus);
-
-    _slideCurve = CurvedAnimation(parent: _ctrl, curve: Curves.fastOutSlowIn);
-    _inFadeCurve = CurvedAnimation(
-      parent: _ctrl,
-      curve: const Interval(0.06, 1.0, curve: Curves.easeOutCubic),
-    );
-    _outFadeCurve = CurvedAnimation(
-      parent: _ctrl,
-      curve: const Interval(0.0, 0.72, curve: Curves.easeOutCubic),
-    );
-    _inFade = _inFadeCurve;
-    _outFade = Tween<double>(begin: 1.0, end: 0.0).animate(_outFadeCurve);
-    _inSlide = _kZeroOffset;
-    _outSlide = _kZeroOffset;
-  }
-
-  void _onAnimStatus(AnimationStatus status) {
-    if (status == AnimationStatus.completed && _fromIndex != null && mounted) {
-      setState(() => _fromIndex = null);
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant _AnimatedTabStack oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.index != widget.index) {
-      if (widget.reducedMotion) {
-        _fromIndex = null;
-        _ctrl.value = 1.0;
-      } else {
-        final dir = widget.index > oldWidget.index ? 1.0 : -1.0;
-        _fromIndex = oldWidget.index;
-        _inSlide = Tween<Offset>(
-          begin: Offset(0.075 * dir, 0),
-          end: Offset.zero,
-        ).animate(_slideCurve);
-        _outSlide = Tween<Offset>(
-          begin: Offset.zero,
-          end: Offset(-0.075 * dir, 0),
-        ).animate(_slideCurve);
-        _ctrl.forward(from: 0.0);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctrl.removeStatusListener(_onAnimStatus);
-    _slideCurve.dispose();
-    _inFadeCurve.dispose();
-    _outFadeCurve.dispose();
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final animating = !widget.reducedMotion && _fromIndex != null && _fromIndex != widget.index;
+    final animating = !reducedMotion && fromIndex != null && fromIndex != index;
+    final dir = animating ? (index > fromIndex! ? 1.0 : -1.0) : 1.0;
+
     return ClipRect(
       child: Stack(
         fit: StackFit.expand,
         children: [
-          for (var i = 0; i < widget.children.length; i++) _buildSlot(i, animating),
+          for (var i = 0; i < children.length; i++) _buildSlot(i, animating, dir),
         ],
       ),
     );
   }
 
-  Widget _buildSlot(int i, bool animating) {
-    final isTarget = i == widget.index;
-    final isOutgoing = animating && i == _fromIndex;
-    final isVisible = isTarget || isOutgoing;
+  Widget _buildSlot(int i, bool animating, double dir) {
+    final isTarget = i == index;
+    final isOutgoing = animating && i == fromIndex;
 
     final Animation<Offset> slideAnim;
-    final Animation<double> fadeAnim;
     if (isTarget && animating) {
-      slideAnim = _inSlide;
-      fadeAnim = _inFade;
+      slideAnim = Tween<Offset>(
+        begin: Offset(dir, 0),
+        end: Offset.zero,
+      ).animate(animation);
     } else if (isOutgoing) {
-      slideAnim = _outSlide;
-      fadeAnim = _outFade;
-    } else {
+      slideAnim = Tween<Offset>(
+        begin: Offset.zero,
+        end: Offset(-dir, 0),
+      ).animate(animation);
+    } else if (isTarget) {
       slideAnim = _kZeroOffset;
-      fadeAnim = kAlwaysCompleteAnimation;
+    } else {
+      slideAnim = _kParkedOffset;
     }
 
     return Positioned.fill(
-      child: Offstage(
-        offstage: !isVisible,
+      child: ExcludeSemantics(
+        excluding: !isTarget,
         child: IgnorePointer(
           ignoring: !isTarget,
           child: SlideTransition(
             position: slideAnim,
-            child: FadeTransition(
-              opacity: fadeAnim,
-              child: widget.children[i],
-            ),
+            child: children[i],
           ),
         ),
       ),
@@ -406,17 +391,23 @@ class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerP
   }
 }
 
-/// Custom Material 3 Expressive bottom bar with a gliding full-enclosure capsule indicator
-/// that wraps BOTH icon and text label and extends edge-to-edge beneath Android's gesture bar.
+/// Custom Material 3 Expressive bottom bar with a GPU-translated full-enclosure capsule indicator
+/// frame-locked to the page slide controller.
 class _M3CapsuleBottomBar extends StatelessWidget {
   const _M3CapsuleBottomBar({
     required this.selectedIndex,
+    required this.capsuleFrom,
+    required this.capsuleTo,
+    required this.animation,
     required this.showLiveDot,
     required this.reducedMotion,
     required this.onSelected,
   });
 
   final int selectedIndex;
+  final double capsuleFrom;
+  final double capsuleTo;
+  final Animation<double> animation;
   final bool showLiveDot;
   final bool reducedMotion;
   final ValueChanged<int> onSelected;
@@ -432,10 +423,9 @@ class _M3CapsuleBottomBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final dur = MotionPhysics.resolve(
-      const Duration(milliseconds: 260),
+      const Duration(milliseconds: 220),
       reducedMotion: reducedMotion,
     );
-    final alignX = _tabs.length <= 1 ? 0.0 : -1.0 + (selectedIndex * 2.0 / (_tabs.length - 1));
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -450,18 +440,23 @@ class _M3CapsuleBottomBar extends StatelessWidget {
             builder: (context, constraints) {
               final slotWidth = constraints.maxWidth / _tabs.length;
               final pillWidth = (slotWidth - 10).clamp(62.0, 88.0);
+              final pillSlide = reducedMotion
+                  ? AlwaysStoppedAnimation<Offset>(Offset(selectedIndex.toDouble(), 0))
+                  : Tween<Offset>(
+                      begin: Offset(capsuleFrom, 0),
+                      end: Offset(capsuleTo, 0),
+                    ).animate(animation);
               return SizedBox(
                 height: 52,
                 child: Stack(
-                  alignment: Alignment.center,
+                  alignment: Alignment.centerLeft,
                   children: [
-                    // Gliding full-enclosure capsule indicator
-                    AnimatedAlign(
-                      duration: dur,
-                      curve: Curves.fastOutSlowIn,
-                      alignment: Alignment(alignX, 0),
+                    // GPU-translated full-enclosure capsule indicator (zero layout per frame)
+                    SlideTransition(
+                      position: pillSlide,
                       child: SizedBox(
                         width: slotWidth,
+                        height: 52,
                         child: Center(
                           child: Container(
                             width: pillWidth,
