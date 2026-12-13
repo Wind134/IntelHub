@@ -57,6 +57,7 @@ class AppUpdater {
     'api.github.com',
     'objects.githubusercontent.com',
     'release-assets.githubusercontent.com',
+    'github-releases.githubusercontent.com',
     'codeload.github.com',
   };
 
