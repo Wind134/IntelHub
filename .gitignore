@@ -8,6 +8,11 @@ google-services.json
 *.keystore
 client/android/key.properties
 configs/config.yaml
+*.pem
+*.key
+*.p12
+*.bak
+ha_state.json
 
 # SQLite databases & backups
 *.db

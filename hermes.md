@@ -24,7 +24,7 @@
 ### 2. 为什么强烈建议接入「自定义域名 + Cloudflare」？
 你提到可以申请域名并托管到 Cloudflare，这对双端 App 是**决定性的体验与安全升级**：
 1. **彻底解决移动端 TLS 与明文限制**：Android 9+ 默认拦截明文 `http://` / `ws://`，裸 IP 自签证书会导致移动端网络库、图片加载与通知跳转频繁报错；绑定域名后天然获得合法的 **`https://` 与 `wss://` (TLS 1.3)**。
-2. **`primary-server` 公网零端口暴露（Cloudflare Tunnel）**：在 `primary-server` 以普通用户运行极轻量的 `cloudflared`（仅占 ~25 MB 内存），`intel-hub` 仅监听本机回环 `127.0.0.1:8787`。无需 `sudo` 开防火墙端口、完全隐藏 ` ` 真实源站 IP，免费获得 Cloudflare 全球边缘加速、HTTP/2、WebSocket 代理与防爆破 WAF。
+2. **`primary-server` 公网零端口暴露（Cloudflare Tunnel）**：在 `primary-server` 以普通用户运行极轻量的 `cloudflared`（仅占 ~25 MB 内存），`intel-hub` 仅监听本机回环 `127.0.0.1:8787`。无需 `sudo` 开防火墙端口、完全隐藏真实源站 IP，免费获得 Cloudflare 全球边缘加速、HTTP/2、WebSocket 代理与防爆破 WAF。
 3. **跨网抗抖动**：国内移动网络/宽带访问 Cloudflare 边缘域名通常比裸连海外机房单点 IP 更稳，重连速度更快。
 
 ---
@@ -40,7 +40,7 @@ flowchart LR
         S4["既有17个中英文科技财经 RSS"]
     end
 
-    subgraph Chic["主生产机 primary-server (Ubuntu 24.04 | 2.4G RAM)"]
+    subgraph Primary["主生产机 primary-server (Ubuntu 24.04 | 2.4G RAM)"]
         GoHub["intel-hub (Go 单体中枢 <45MB)<br/>采集 + 5层漏斗 + API/WSS 服务"]
         DB[("intel_hub.db<br/>SQLite WAL + FTS5")]
         Hermes["Hermes Gateway (既有服务)<br/>晚间深度内参 + 飞书问答"]
@@ -78,8 +78,8 @@ flowchart LR
 
 | 节点别名 | 实测配置与现状 | 部署组件 | 新增内存开销 | 总内存水位评估 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`primary-server`**<br>(` `) | Ubuntu 24.04.5 / 2.4 GiB RAM / 20G 空闲磁盘<br>`hermes-gateway.service` 常驻约 588 MB | `intel-hub.service`（采集+API+WSS）<br>`cloudflared.service`（零暴露隧道）<br>`intel_hub.db`（SQLite WAL） | `intel-hub`: ~35 MB<br>`cloudflared`: ~25 MB<br>**合计仅 ~60 MB** | 整机常驻约 1.02 GiB / 2.4 GiB，剩余 **>1.3 GiB 安全余量**，彻底告别 OOM |
-| **`backup-server`**<br>(` `) | Debian 13 / 1.9 GiB RAM / 15G 空闲磁盘 | 接收每日 SQLite 快照 + `cron` 每 5 分钟探测 `https://intel.<domain>/api/v1/health` | **~0 MB 常驻** | 从公网真实用户视角端到端监控域名、隧道与 `intel-hub` 存活 |
+| **`primary-server`** | Ubuntu 24.04.5 / 2.4 GiB RAM / 20G 空闲磁盘<br>`hermes-gateway.service` 常驻约 588 MB | `intel-hub.service`（采集+API+WSS）<br>`cloudflared.service`（零暴露隧道）<br>`intel_hub.db`（SQLite WAL） | `intel-hub`: ~35 MB<br>`cloudflared`: ~25 MB<br>**合计仅 ~60 MB** | 整机常驻约 1.02 GiB / 2.4 GiB，剩余 **>1.3 GiB 安全余量**，彻底告别 OOM |
+| **`backup-server`** | Debian 13 / 1.9 GiB RAM / 15G 空闲磁盘 | 接收每日 SQLite 快照 + `cron` 每 5 分钟探测 `https://intel.<domain>/api/v1/health` | **~0 MB 常驻** | 从公网真实用户视角端到端监控域名、隧道与 `intel-hub` 存活 |
 
 ---
 

@@ -15,13 +15,16 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/big"
+	"net/mail"
 	"strings"
 	"time"
 )
 
 const (
-	pbkdf2Iterations = 210000
-	sessionTTL       = 30 * 24 * time.Hour
+	pbkdf2Iterations     = 210000
+	sessionTTL           = 30 * 24 * time.Hour
+	emailCodeMaxAttempts = 5
 
 	// DummyPasswordHash matches the real PBKDF2 cost so unknown usernames take
 	// the same verification time as existing accounts.
@@ -32,6 +35,8 @@ type UserAccount struct {
 	ID             int64  `json:"id"`
 	Username       string `json:"username"`
 	DisplayName    string `json:"display_name"`
+	Email          string `json:"email"`
+	EmailVerified  bool   `json:"email_verified"`
 	PasswordHash   string `json:"-"`
 	EncSalt        string `json:"-"`
 	PreferencesEnc string `json:"-"`
@@ -75,9 +80,92 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON user_sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS email_verification_codes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email      TEXT NOT NULL,
+    purpose    TEXT NOT NULL,
+    code_hash  TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    used_at    INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_codes_lookup ON email_verification_codes(user_id, purpose, created_at);
 `
-	_, err := s.writeDB.Exec(authSchema)
+	if _, err := s.writeDB.Exec(authSchema); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("users", "email", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("users", "email_verified", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	_, err := s.writeDB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_unique ON users(email) WHERE email != ''`)
 	return err
+}
+
+func (s *Store) ensureColumn(table, column, definition string) error {
+	rows, err := s.writeDB.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return err
+	}
+	exists := false
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && strings.EqualFold(name, column) {
+			exists = true
+		}
+	}
+	_ = rows.Close()
+	if exists {
+		return nil
+	}
+	_, err = s.writeDB.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, definition))
+	return err
+}
+
+// NormalizeEmail validates and lowercases an email address.
+func NormalizeEmail(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("请输入邮箱地址")
+	}
+	if len(trimmed) > 120 || strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", fmt.Errorf("邮箱格式不正确")
+	}
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || !strings.EqualFold(addr.Address, trimmed) {
+		return "", fmt.Errorf("邮箱格式不正确")
+	}
+	local, domain, ok := strings.Cut(strings.ToLower(addr.Address), "@")
+	if !ok || local == "" || !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") {
+		return "", fmt.Errorf("邮箱格式不正确")
+	}
+	return local + "@" + domain, nil
+}
+
+// MaskEmail obscures the middle of the local part for safe UI hints.
+func MaskEmail(email string) string {
+	local, domain, ok := strings.Cut(strings.TrimSpace(email), "@")
+	if !ok || local == "" || domain == "" {
+		return ""
+	}
+	runes := []rune(local)
+	switch {
+	case len(runes) <= 1:
+		return "*@" + domain
+	case len(runes) == 2:
+		return string(runes[0]) + "*@" + domain
+	default:
+		return string(runes[:2]) + "***@" + domain
+	}
 }
 
 // HashPassword hashes a plaintext password with PBKDF2-HMAC-SHA256 (210,000 iterations + 16-byte random salt).
@@ -242,9 +330,24 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 }
 
 func (s *Store) CreateUser(ctx context.Context, username, displayName, password string) (*UserAccount, error) {
+	return s.CreateUserWithEmail(ctx, username, displayName, "", password)
+}
+
+func (s *Store) CreateUserWithEmail(ctx context.Context, username, displayName, email, password string) (*UserAccount, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if len(username) < 2 || len(username) > 40 {
 		return nil, fmt.Errorf("用户名长度需在 2~40 个字符之间")
+	}
+	if strings.Contains(username, "@") {
+		return nil, fmt.Errorf("用户名不能包含 @ 符号")
+	}
+	normEmail := ""
+	if strings.TrimSpace(email) != "" {
+		var err error
+		normEmail, err = NormalizeEmail(email)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(password) < 8 {
 		return nil, fmt.Errorf("密码长度不能少于 8 位")
@@ -267,12 +370,16 @@ func (s *Store) CreateUser(ctx context.Context, username, displayName, password 
 
 	s.writeMu.Lock()
 	res, err := s.writeDB.ExecContext(ctx, `
-		INSERT INTO users (username, display_name, password_hash, enc_salt, preferences_enc, created_at, updated_at)
-		VALUES (?, ?, ?, ?, '', ?, ?)
-	`, username, strings.TrimSpace(displayName), pwHash, encSalt, now, now)
+		INSERT INTO users (username, display_name, email, email_verified, password_hash, enc_salt, preferences_enc, created_at, updated_at)
+		VALUES (?, ?, ?, 0, ?, ?, '', ?, ?)
+	`, username, strings.TrimSpace(displayName), normEmail, pwHash, encSalt, now, now)
 	s.writeMu.Unlock()
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "unique") {
+			if strings.Contains(lower, "email") {
+				return nil, fmt.Errorf("该邮箱已被其他账号绑定")
+			}
 			return nil, fmt.Errorf("用户名已存在")
 		}
 		return nil, err
@@ -282,35 +389,80 @@ func (s *Store) CreateUser(ctx context.Context, username, displayName, password 
 		ID:          id,
 		Username:    username,
 		DisplayName: strings.TrimSpace(displayName),
+		Email:       normEmail,
 		EncSalt:     encSalt,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}, nil
 }
 
-func (s *Store) GetUserByUsername(ctx context.Context, username string) (*UserAccount, error) {
-	username = strings.ToLower(strings.TrimSpace(username))
+func scanUserAccount(row *sql.Row) (*UserAccount, error) {
 	var u UserAccount
-	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, username, display_name, password_hash, enc_salt, preferences_enc, created_at, updated_at
-		FROM users WHERE username = ?
-	`, username).Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.EncSalt, &u.PreferencesEnc, &u.CreatedAt, &u.UpdatedAt)
+	var verified int
+	err := row.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &verified, &u.PasswordHash, &u.EncSalt, &u.PreferencesEnc, &u.CreatedAt, &u.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
+	u.EmailVerified = verified != 0
 	return &u, nil
 }
 
-func (s *Store) GetUserByID(ctx context.Context, id int64) (*UserAccount, error) {
-	var u UserAccount
-	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id, username, display_name, password_hash, enc_salt, preferences_enc, created_at, updated_at
-		FROM users WHERE id = ?
-	`, id).Scan(&u.ID, &u.Username, &u.DisplayName, &u.PasswordHash, &u.EncSalt, &u.PreferencesEnc, &u.CreatedAt, &u.UpdatedAt)
+func (s *Store) GetUserByUsername(ctx context.Context, username string) (*UserAccount, error) {
+	username = strings.ToLower(strings.TrimSpace(username))
+	return scanUserAccount(s.readDB.QueryRowContext(ctx, `
+		SELECT id, username, display_name, email, email_verified, password_hash, enc_salt, preferences_enc, created_at, updated_at
+		FROM users WHERE username = ?
+	`, username))
+}
+
+func (s *Store) GetUserByEmail(ctx context.Context, email string) (*UserAccount, error) {
+	norm, err := NormalizeEmail(email)
 	if err != nil {
-		return nil, err
+		return nil, sql.ErrNoRows
 	}
-	return &u, nil
+	return scanUserAccount(s.readDB.QueryRowContext(ctx, `
+		SELECT id, username, display_name, email, email_verified, password_hash, enc_salt, preferences_enc, created_at, updated_at
+		FROM users WHERE email = ?
+	`, norm))
+}
+
+// GetUserByLogin resolves an account by either username or bound email address.
+func (s *Store) GetUserByLogin(ctx context.Context, identifier string) (*UserAccount, error) {
+	trimmed := strings.TrimSpace(identifier)
+	if strings.Contains(trimmed, "@") {
+		return s.GetUserByEmail(ctx, trimmed)
+	}
+	return s.GetUserByUsername(ctx, trimmed)
+}
+
+func (s *Store) GetUserByID(ctx context.Context, id int64) (*UserAccount, error) {
+	return scanUserAccount(s.readDB.QueryRowContext(ctx, `
+		SELECT id, username, display_name, email, email_verified, password_hash, enc_salt, preferences_enc, created_at, updated_at
+		FROM users WHERE id = ?
+	`, id))
+}
+
+func (s *Store) UpdateUserEmail(ctx context.Context, userID int64, email string, verified bool) (string, error) {
+	norm, err := NormalizeEmail(email)
+	if err != nil {
+		return "", err
+	}
+	vInt := 0
+	if verified {
+		vInt = 1
+	}
+	s.writeMu.Lock()
+	_, err = s.writeDB.ExecContext(ctx, `
+		UPDATE users SET email = ?, email_verified = ?, updated_at = ? WHERE id = ?
+	`, norm, vInt, time.Now().Unix(), userID)
+	s.writeMu.Unlock()
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return "", fmt.Errorf("该邮箱已被其他账号绑定")
+		}
+		return "", err
+	}
+	return norm, nil
 }
 
 func (s *Store) UpdateUserPreferencesEnc(ctx context.Context, userID int64, prefsEnc string) error {
@@ -423,3 +575,128 @@ func (s *Store) RevokeOtherSessions(ctx context.Context, userID int64, keepRawTo
 
 // ErrAuthUnauthorized marks failed credential checks.
 var ErrAuthUnauthorized = errors.New("unauthorized")
+
+// ErrCodeCooldown indicates a verification code was sent too recently.
+var ErrCodeCooldown = errors.New("verification code cooldown")
+
+// ErrCodeInvalid indicates a missing, expired, exhausted, or mismatched verification code.
+var ErrCodeInvalid = errors.New("verification code invalid")
+
+func hashVerificationCode(purpose, email, code string) string {
+	sum := sha256.Sum256([]byte(purpose + ":" + strings.ToLower(strings.TrimSpace(email)) + ":" + strings.TrimSpace(code)))
+	return hex.EncodeToString(sum[:])
+}
+
+func generateSixDigitCode() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", n.Int64()), nil
+}
+
+// CreateVerificationCode generates a 6-digit single-use verification code, stores only its hash,
+// enforces per-purpose cooldown, and invalidates previous unused codes for the same user & purpose.
+func (s *Store) CreateVerificationCode(ctx context.Context, userID int64, email, purpose string, ttl, cooldown time.Duration) (string, time.Duration, error) {
+	normEmail, err := NormalizeEmail(email)
+	if err != nil {
+		return "", 0, err
+	}
+	now := time.Now().Unix()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if cooldown > 0 {
+		var lastCreated int64
+		err := s.writeDB.QueryRowContext(ctx, `
+			SELECT created_at FROM email_verification_codes
+			WHERE user_id = ? AND purpose = ?
+			ORDER BY id DESC LIMIT 1
+		`, userID, purpose).Scan(&lastCreated)
+		if err == nil && lastCreated > 0 {
+			elapsed := time.Duration(now-lastCreated) * time.Second
+			if elapsed < cooldown {
+				return "", cooldown - elapsed, ErrCodeCooldown
+			}
+		}
+	}
+
+	code, err := generateSixDigitCode()
+	if err != nil {
+		return "", 0, err
+	}
+	codeHash := hashVerificationCode(purpose, normEmail, code)
+	exp := time.Now().Add(ttl).Unix()
+
+	_, _ = s.writeDB.ExecContext(ctx, `DELETE FROM email_verification_codes WHERE expires_at < ? OR used_at > 0`, now-86400)
+	_, _ = s.writeDB.ExecContext(ctx, `
+		UPDATE email_verification_codes SET used_at = ?
+		WHERE user_id = ? AND purpose = ? AND used_at = 0
+	`, now, userID, purpose)
+
+	if _, err := s.writeDB.ExecContext(ctx, `
+		INSERT INTO email_verification_codes (user_id, email, purpose, code_hash, attempts, expires_at, used_at, created_at)
+		VALUES (?, ?, ?, ?, 0, ?, 0, ?)
+	`, userID, normEmail, purpose, codeHash, exp, now); err != nil {
+		return "", 0, err
+	}
+	return code, 0, nil
+}
+
+// InvalidateVerificationCodes marks active codes for (userID, purpose) as used (e.g. if email send failed).
+func (s *Store) InvalidateVerificationCodes(ctx context.Context, userID int64, purpose string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, _ = s.writeDB.ExecContext(ctx, `
+		DELETE FROM email_verification_codes
+		WHERE user_id = ? AND purpose = ? AND used_at = 0
+	`, userID, purpose)
+}
+
+// VerifyAndConsumeCode checks the latest unused code for (userID, purpose, email) and consumes it on match.
+func (s *Store) VerifyAndConsumeCode(ctx context.Context, userID int64, email, purpose, code string) error {
+	normEmail, err := NormalizeEmail(email)
+	if err != nil {
+		return ErrCodeInvalid
+	}
+	cleanCode := strings.TrimSpace(code)
+	if len(cleanCode) != 6 {
+		return ErrCodeInvalid
+	}
+	now := time.Now().Unix()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	var id int64
+	var storedEmail, storedHash string
+	var attempts int
+	var expiresAt int64
+	err = s.writeDB.QueryRowContext(ctx, `
+		SELECT id, email, code_hash, attempts, expires_at
+		FROM email_verification_codes
+		WHERE user_id = ? AND purpose = ? AND used_at = 0
+		ORDER BY id DESC LIMIT 1
+	`, userID, purpose).Scan(&id, &storedEmail, &storedHash, &attempts, &expiresAt)
+	if err != nil {
+		return ErrCodeInvalid
+	}
+	if expiresAt <= now || attempts >= emailCodeMaxAttempts || !strings.EqualFold(storedEmail, normEmail) {
+		return ErrCodeInvalid
+	}
+
+	gotHash := hashVerificationCode(purpose, normEmail, cleanCode)
+	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(storedHash)) != 1 {
+		nextAttempts := attempts + 1
+		if nextAttempts >= emailCodeMaxAttempts {
+			_, _ = s.writeDB.ExecContext(ctx, `UPDATE email_verification_codes SET attempts = ?, used_at = ? WHERE id = ?`, nextAttempts, now, id)
+		} else {
+			_, _ = s.writeDB.ExecContext(ctx, `UPDATE email_verification_codes SET attempts = ? WHERE id = ?`, nextAttempts, id)
+		}
+		return ErrCodeInvalid
+	}
+
+	_, err = s.writeDB.ExecContext(ctx, `UPDATE email_verification_codes SET used_at = ? WHERE id = ?`, now, id)
+	return err
+}

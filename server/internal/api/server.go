@@ -38,6 +38,7 @@ type Server struct {
 	enricher *pipeline.Enricher
 	feishu   *notifier.FeishuNotifier
 	fcm      *notifier.FCMNotifier
+	mailer   notifier.Mailer
 
 	policyMu         sync.RWMutex
 	policy           model.NotificationPolicy
@@ -64,6 +65,7 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 		enricher:         en,
 		feishu:           feishu,
 		fcm:              fcm,
+		mailer:           notifier.NewResendMailer(cfg.Mail),
 		authLimiter:      newAuthRateLimiter(),
 		streamTickets:    newStreamTicketStore(),
 		startedAt:        time.Now(),
@@ -370,6 +372,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/auth/me", s.auth(s.handleAuthMe))
 	mux.HandleFunc("PUT /api/v1/auth/preferences", s.auth(s.handleUpdatePreferences))
 	mux.HandleFunc("POST /api/v1/auth/change-password", s.auth(s.handleChangePassword))
+	mux.HandleFunc("POST /api/v1/auth/email/send-code", s.auth(s.handleSendBindEmailCode))
+	mux.HandleFunc("POST /api/v1/auth/email/confirm", s.auth(s.handleConfirmBindEmail))
+	mux.HandleFunc("POST /api/v1/auth/password-reset/request", s.handlePasswordResetRequest)
+	mux.HandleFunc("POST /api/v1/auth/password-reset/confirm", s.handlePasswordResetConfirm)
 	mux.HandleFunc("GET /api/v1/events", s.auth(s.handleListEvents))
 	mux.HandleFunc("GET /api/v1/events/search", s.auth(s.handleSearchEvents))
 	mux.HandleFunc("GET /api/v1/events/{code}", s.auth(s.handleGetEvent))
