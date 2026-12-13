@@ -279,11 +279,14 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
 
   @override
   Widget build(BuildContext context) {
-    final t = context.intelTokens;
-    final store = widget.store;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) {
+        final t = context.intelTokens;
+        final store = widget.store;
+        final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    return Scaffold(
+        return Scaffold(
       backgroundColor: t.micaBg,
       body: Container(
         decoration: BoxDecoration(
@@ -384,6 +387,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
           ],
         ),
       ),
+    );
+      },
     );
   }
 

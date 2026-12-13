@@ -292,7 +292,10 @@ class IntelWorkspaceStore extends ChangeNotifier {
 
   bool get _androidFcmPrimary => Platform.isAndroid && FcmService.instance.isAvailable;
 
-  void _safeNotify() {
+  int dataRevision = 0;
+
+  void _safeNotify({bool navOnly = false}) {
+    if (!navOnly) dataRevision++;
     if (!_disposed) notifyListeners();
   }
 
@@ -680,21 +683,41 @@ class IntelWorkspaceStore extends ChangeNotifier {
     await prefs.setBool('article_no_image_mode', enabled);
   }
 
+  DateTime? _lastSettingsTabSyncAt;
+
   void setNavIndex(int idx) {
     if (navIndex == idx) return;
     navIndex = idx;
     if (idx == 0) {
       unreadLiveNavDot = false;
     } else if (idx == 1 && !loadedArchiveOnce) {
-      unawaited(refreshArchiveEvents());
+      Future<void>.delayed(const Duration(milliseconds: 260), () {
+        if (!_disposed && navIndex == 1 && !loadedArchiveOnce) {
+          unawaited(refreshArchiveEvents());
+        }
+      });
     } else if (idx == 2 && !loadedDigestsOnce) {
-      unawaited(loadDigests());
+      Future<void>.delayed(const Duration(milliseconds: 260), () {
+        if (!_disposed && navIndex == 2 && !loadedDigestsOnce) {
+          unawaited(loadDigests());
+        }
+      });
     } else if (idx == 3) {
-      unawaited(loadOverview());
-      unawaited(loadModelSettings());
-      unawaited(loadNotificationPolicy());
+      final now = DateTime.now();
+      final stale = _lastSettingsTabSyncAt == null ||
+          now.difference(_lastSettingsTabSyncAt!) > const Duration(seconds: 30) ||
+          overview == null;
+      if (stale) {
+        _lastSettingsTabSyncAt = now;
+        Future<void>.delayed(const Duration(milliseconds: 280), () {
+          if (_disposed || navIndex != 3) return;
+          unawaited(loadOverview());
+          if (modelSettings == null) unawaited(loadModelSettings());
+          unawaited(loadNotificationPolicy());
+        });
+      }
     }
-    _safeNotify();
+    _safeNotify(navOnly: true);
   }
 
   void setLiveScrolledDown(bool scrolledDown) {

@@ -24,17 +24,44 @@ class M3Shell extends StatefulWidget {
 class _M3ShellState extends State<M3Shell> {
   final ScrollController _liveScrollCtrl = ScrollController();
 
+  late int _navIndex;
+  late bool _showLiveDot;
+  late bool _reducedMotion;
+
   @override
   void initState() {
     super.initState();
+    _syncShellFields();
+    widget.store.addListener(_onStoreChanged);
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
     widget.store.onSystemMessage = _showMessage;
   }
 
   @override
   void dispose() {
+    widget.store.removeListener(_onStoreChanged);
     _liveScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncShellFields() {
+    _navIndex = widget.store.navIndex;
+    _showLiveDot = widget.store.unreadLiveNavDot && widget.store.navIndex != 0;
+    _reducedMotion = widget.store.reducedMotion;
+  }
+
+  void _onStoreChanged() {
+    final nextIndex = widget.store.navIndex;
+    final nextDot = widget.store.unreadLiveNavDot && nextIndex != 0;
+    final nextReduced = widget.store.reducedMotion;
+    if (nextIndex == _navIndex && nextDot == _showLiveDot && nextReduced == _reducedMotion) {
+      return;
+    }
+    setState(() {
+      _navIndex = nextIndex;
+      _showLiveDot = nextDot;
+      _reducedMotion = nextReduced;
+    });
   }
 
   void _handleNotificationOpened(IntelEvent ev) {
@@ -99,47 +126,145 @@ class _M3ShellState extends State<M3Shell> {
     return Scaffold(
       backgroundColor: t.micaBg,
       body: _AnimatedTabStack(
-        index: store.navIndex,
-        reducedMotion: store.reducedMotion,
+        index: _navIndex,
+        reducedMotion: _reducedMotion,
         children: [
-          M3LivePage(store: store, scrollController: _liveScrollCtrl),
-          ArchiveView(
+          _ActiveAwareTabPane(
             store: store,
-            isDesktop: false,
-            onToggleBookmark: _handleBookmark,
-            onOpenSource: (ev) => showOriginalSourceDialog(context, ev),
-            onOpenMobileDetail: (ev, list) => openM3DetailPage(
-              context: context,
+            tabIndex: 0,
+            active: _navIndex == 0,
+            builder: (_) => M3LivePage(store: store, scrollController: _liveScrollCtrl),
+          ),
+          _ActiveAwareTabPane(
+            store: store,
+            tabIndex: 1,
+            active: _navIndex == 1,
+            builder: (_) => ArchiveView(
               store: store,
-              initialEvent: ev,
-              sequence: list,
+              isDesktop: false,
+              onToggleBookmark: _handleBookmark,
+              onOpenSource: (ev) => showOriginalSourceDialog(context, ev),
+              onOpenMobileDetail: (ev, list) => openM3DetailPage(
+                context: context,
+                store: store,
+                initialEvent: ev,
+                sequence: list,
+              ),
+              onShowToast: _showMessage,
             ),
-            onShowToast: _showMessage,
           ),
-          BriefingView(
+          _ActiveAwareTabPane(
             store: store,
-            isDesktop: false,
-            onShowToast: _showMessage,
+            tabIndex: 2,
+            active: _navIndex == 2,
+            builder: (_) => BriefingView(
+              store: store,
+              isDesktop: false,
+              onShowToast: _showMessage,
+            ),
           ),
-          SettingsView(
+          _ActiveAwareTabPane(
             store: store,
-            isDesktop: false,
-            onShowToast: _showMessage,
+            tabIndex: 3,
+            active: _navIndex == 3,
+            builder: (_) => SettingsView(
+              store: store,
+              isDesktop: false,
+              onShowToast: _showMessage,
+            ),
           ),
         ],
       ),
-      bottomNavigationBar: _M3CapsuleBottomBar(
-        selectedIndex: store.navIndex,
-        showLiveDot: store.unreadLiveNavDot && store.navIndex != 0,
-        reducedMotion: store.reducedMotion,
-        onSelected: _onTabTapped,
+      bottomNavigationBar: RepaintBoundary(
+        child: _M3CapsuleBottomBar(
+          selectedIndex: _navIndex,
+          showLiveDot: _showLiveDot,
+          reducedMotion: _reducedMotion,
+          onSelected: _onTabTapped,
+        ),
+      ),
+    );
+  }
+}
+
+/// Isolates each tab page in its own RepaintBoundary and skips rebuilds while offscreen
+/// or during pure nav-index switches.
+class _ActiveAwareTabPane extends StatefulWidget {
+  const _ActiveAwareTabPane({
+    required this.store,
+    required this.tabIndex,
+    required this.active,
+    required this.builder,
+  });
+
+  final IntelWorkspaceStore store;
+  final int tabIndex;
+  final bool active;
+  final WidgetBuilder builder;
+
+  @override
+  State<_ActiveAwareTabPane> createState() => _ActiveAwareTabPaneState();
+}
+
+class _ActiveAwareTabPaneState extends State<_ActiveAwareTabPane> {
+  Widget? _cached;
+  int _builtRevision = -1;
+  bool _dirty = true;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_onStoreChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _dirty = true;
+  }
+
+  @override
+  void didUpdateWidget(covariant _ActiveAwareTabPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.store != widget.store) {
+      oldWidget.store.removeListener(_onStoreChanged);
+      widget.store.addListener(_onStoreChanged);
+      _dirty = true;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStoreChanged);
+    super.dispose();
+  }
+
+  void _onStoreChanged() {
+    if (widget.store.dataRevision == _builtRevision) return;
+    _dirty = true;
+    if (widget.active && widget.store.navIndex == widget.tabIndex) {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_cached == null || (widget.active && (_dirty || _builtRevision != widget.store.dataRevision))) {
+      _cached = widget.builder(context);
+      _builtRevision = widget.store.dataRevision;
+      _dirty = false;
+    }
+    return RepaintBoundary(
+      child: TickerMode(
+        enabled: widget.active,
+        child: _cached!,
       ),
     );
   }
 }
 
 /// Keeps all 4 bottom-tab subtrees alive (preserving scroll positions and filters) while playing
-/// a crisp directional slide + fade transition whenever the active tab changes.
+/// a GPU-composited directional slide + fade transition with zero widget rebuilds per frame.
 class _AnimatedTabStack extends StatefulWidget {
   const _AnimatedTabStack({
     required this.index,
@@ -157,7 +282,9 @@ class _AnimatedTabStack extends StatefulWidget {
 
 class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
-  int _direction = 1; // +1 moving right, -1 moving left
+  late final CurvedAnimation _curved;
+  late final Animation<double> _fadeAnim;
+  late Animation<Offset> _slideAnim;
 
   @override
   void initState() {
@@ -167,16 +294,23 @@ class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerP
       duration: const Duration(milliseconds: 220),
       value: 1.0,
     );
+    _curved = CurvedAnimation(parent: _ctrl, curve: MotionPhysics.m3Emphasized);
+    _fadeAnim = Tween<double>(begin: 0.84, end: 1.0).animate(_curved);
+    _slideAnim = Tween<Offset>(begin: Offset.zero, end: Offset.zero).animate(_curved);
   }
 
   @override
   void didUpdateWidget(covariant _AnimatedTabStack oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.index != widget.index) {
-      _direction = widget.index > oldWidget.index ? 1 : -1;
       if (widget.reducedMotion) {
         _ctrl.value = 1.0;
       } else {
+        final dir = widget.index > oldWidget.index ? 1.0 : -1.0;
+        _slideAnim = Tween<Offset>(
+          begin: Offset(0.032 * dir, 0),
+          end: Offset.zero,
+        ).animate(_curved);
         _ctrl.forward(from: 0.0);
       }
     }
@@ -184,31 +318,24 @@ class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerP
 
   @override
   void dispose() {
+    _curved.dispose();
     _ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final stack = IndexedStack(index: widget.index, children: widget.children);
+    final stack = RepaintBoundary(
+      child: IndexedStack(index: widget.index, children: widget.children),
+    );
     if (widget.reducedMotion) return stack;
 
-    return AnimatedBuilder(
-      animation: _ctrl,
-      child: stack,
-      builder: (context, child) {
-        if (_ctrl.value >= 1.0) return child!;
-        final v = MotionPhysics.m3Emphasized.transform(_ctrl.value);
-        final dx = (1.0 - v) * 14.0 * _direction;
-        final opacity = 0.72 + 0.28 * v;
-        return Opacity(
-          opacity: opacity.clamp(0.0, 1.0),
-          child: Transform.translate(
-            offset: Offset(dx, 0),
-            child: child,
-          ),
-        );
-      },
+    return SlideTransition(
+      position: _slideAnim,
+      child: FadeTransition(
+        opacity: _fadeAnim,
+        child: stack,
+      ),
     );
   }
 }

@@ -76,18 +76,32 @@ class IntelHubApp extends StatefulWidget {
 class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
   final IntelWorkspaceStore _store = IntelWorkspaceStore();
 
+  late _AppShellSnapshot _snapshot;
+  ThemeData? _cachedLightTheme;
+  ThemeData? _cachedDarkTheme;
+  String _cachedThemeKey = '';
+
   @override
   void initState() {
     super.initState();
+    _snapshot = _AppShellSnapshot.from(_store);
+    _store.addListener(_onStoreChanged);
     WidgetsBinding.instance.addObserver(this);
     _store.bootstrap();
   }
 
   @override
   void dispose() {
+    _store.removeListener(_onStoreChanged);
     WidgetsBinding.instance.removeObserver(this);
     _store.dispose();
     super.dispose();
+  }
+
+  void _onStoreChanged() {
+    final next = _AppShellSnapshot.from(_store);
+    if (next == _snapshot) return;
+    setState(() => _snapshot = next);
   }
 
   @override
@@ -98,80 +112,143 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
   bool get _useDesktopShell =>
       !kPreviewMobile && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
 
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _store,
-      builder: (context, _) {
-        return FluidMotionScope(
-          enabled: _store.highFpsMotion && !_store.reducedMotion,
-          child: MaterialApp(
-            title: 'informationHub',
-            locale: const Locale('zh', 'CN'),
-            debugShowCheckedModeBanner: false,
-            scrollBehavior: kPreviewMobile ? const _MobilePreviewScrollBehavior() : null,
-            theme: AppTheme.light(
-              desktopOverride: _useDesktopShell,
-              customFontFamily: _store.uiFontFamily,
-              fontWeightBoost: _store.uiFontWeightBoost,
-            ),
-            darkTheme: AppTheme.dark(
-              desktopOverride: _useDesktopShell,
-              customFontFamily: _store.uiFontFamily,
-              fontWeightBoost: _store.uiFontWeightBoost,
-            ),
-            themeMode: _store.themeMode,
-            builder: (context, child) {
-              if (child == null) return const SizedBox.shrink();
-              Widget wrapped = child;
-              final hasScale = (_store.uiFontScale - 1.0).abs() >= 0.001;
-              if (hasScale || kPreviewMobile) {
-                final mq = MediaQuery.of(context);
-                wrapped = MediaQuery(
-                  data: mq.copyWith(
-                    textScaler: hasScale ? TextScaler.linear(_store.uiFontScale) : mq.textScaler,
-                    padding: kPreviewMobile && mq.padding.top == 0
-                        ? const EdgeInsets.only(top: 12)
-                        : mq.padding,
-                  ),
-                  child: wrapped,
-                );
-              }
-              if (Platform.isAndroid) {
-                final isDark = Theme.of(context).brightness == Brightness.dark;
-                final iconBrightness = isDark ? Brightness.light : Brightness.dark;
-                wrapped = AnnotatedRegion<SystemUiOverlayStyle>(
-                  value: SystemUiOverlayStyle(
-                    statusBarColor: Colors.transparent,
-                    statusBarIconBrightness: iconBrightness,
-                    statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-                    systemNavigationBarColor: Colors.transparent,
-                    systemNavigationBarDividerColor: Colors.transparent,
-                    systemNavigationBarIconBrightness: iconBrightness,
-                    systemStatusBarContrastEnforced: false,
-                    systemNavigationBarContrastEnforced: false,
-                  ),
-                  child: wrapped,
-                );
-              }
-              return wrapped;
-            },
-            home: !_store.bootstrapped
-                ? const _BootstrapSplash()
-                : !_store.authenticated
-                    ? InformationHubAuthScreen(
-                        api: _store.api,
-                        initialServerUrl: _store.api.baseUrl,
-                        onAuthenticated: _store.onAuthCompleted,
-                      )
-                    : _useDesktopShell
-                        ? WinUIShell(store: _store)
-                        : M3Shell(store: _store),
-          ),
-        );
-      },
+  void _ensureThemes() {
+    final key = '$_useDesktopShell|${_store.uiFontFamily}|${_store.uiFontWeightBoost}';
+    if (key == _cachedThemeKey && _cachedLightTheme != null && _cachedDarkTheme != null) {
+      return;
+    }
+    _cachedThemeKey = key;
+    _cachedLightTheme = AppTheme.light(
+      desktopOverride: _useDesktopShell,
+      customFontFamily: _store.uiFontFamily,
+      fontWeightBoost: _store.uiFontWeightBoost,
+    );
+    _cachedDarkTheme = AppTheme.dark(
+      desktopOverride: _useDesktopShell,
+      customFontFamily: _store.uiFontFamily,
+      fontWeightBoost: _store.uiFontWeightBoost,
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    _ensureThemes();
+    return FluidMotionScope(
+      enabled: _store.highFpsMotion && !_store.reducedMotion,
+      child: MaterialApp(
+        title: 'informationHub',
+        locale: const Locale('zh', 'CN'),
+        debugShowCheckedModeBanner: false,
+        scrollBehavior: kPreviewMobile ? const _MobilePreviewScrollBehavior() : null,
+        theme: _cachedLightTheme,
+        darkTheme: _cachedDarkTheme,
+        themeMode: _store.themeMode,
+        builder: (context, child) {
+          if (child == null) return const SizedBox.shrink();
+          Widget wrapped = child;
+          final hasScale = (_store.uiFontScale - 1.0).abs() >= 0.001;
+          if (hasScale || kPreviewMobile) {
+            final mq = MediaQuery.of(context);
+            wrapped = MediaQuery(
+              data: mq.copyWith(
+                textScaler: hasScale ? TextScaler.linear(_store.uiFontScale) : mq.textScaler,
+                padding: kPreviewMobile && mq.padding.top == 0
+                    ? const EdgeInsets.only(top: 12)
+                    : mq.padding,
+              ),
+              child: wrapped,
+            );
+          }
+          if (Platform.isAndroid) {
+            final isDark = Theme.of(context).brightness == Brightness.dark;
+            final iconBrightness = isDark ? Brightness.light : Brightness.dark;
+            wrapped = AnnotatedRegion<SystemUiOverlayStyle>(
+              value: SystemUiOverlayStyle(
+                statusBarColor: Colors.transparent,
+                statusBarIconBrightness: iconBrightness,
+                statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+                systemNavigationBarColor: Colors.transparent,
+                systemNavigationBarDividerColor: Colors.transparent,
+                systemNavigationBarIconBrightness: iconBrightness,
+                systemStatusBarContrastEnforced: false,
+                systemNavigationBarContrastEnforced: false,
+              ),
+              child: wrapped,
+            );
+          }
+          return wrapped;
+        },
+        home: !_store.bootstrapped
+            ? const _BootstrapSplash()
+            : !_store.authenticated
+                ? InformationHubAuthScreen(
+                    api: _store.api,
+                    initialServerUrl: _store.api.baseUrl,
+                    onAuthenticated: _store.onAuthCompleted,
+                  )
+                : _useDesktopShell
+                    ? WinUIShell(store: _store)
+                    : M3Shell(store: _store),
+      ),
+    );
+  }
+}
+
+class _AppShellSnapshot {
+  const _AppShellSnapshot({
+    required this.bootstrapped,
+    required this.authenticated,
+    required this.themeMode,
+    required this.highFpsMotion,
+    required this.reducedMotion,
+    required this.uiFontFamily,
+    required this.uiFontScale,
+    required this.uiFontWeightBoost,
+  });
+
+  factory _AppShellSnapshot.from(IntelWorkspaceStore s) => _AppShellSnapshot(
+        bootstrapped: s.bootstrapped,
+        authenticated: s.authenticated,
+        themeMode: s.themeMode,
+        highFpsMotion: s.highFpsMotion,
+        reducedMotion: s.reducedMotion,
+        uiFontFamily: s.uiFontFamily,
+        uiFontScale: s.uiFontScale,
+        uiFontWeightBoost: s.uiFontWeightBoost,
+      );
+
+  final bool bootstrapped;
+  final bool authenticated;
+  final ThemeMode themeMode;
+  final bool highFpsMotion;
+  final bool reducedMotion;
+  final String uiFontFamily;
+  final double uiFontScale;
+  final int uiFontWeightBoost;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _AppShellSnapshot &&
+      other.bootstrapped == bootstrapped &&
+      other.authenticated == authenticated &&
+      other.themeMode == themeMode &&
+      other.highFpsMotion == highFpsMotion &&
+      other.reducedMotion == reducedMotion &&
+      other.uiFontFamily == uiFontFamily &&
+      other.uiFontScale == uiFontScale &&
+      other.uiFontWeightBoost == uiFontWeightBoost;
+
+  @override
+  int get hashCode => Object.hash(
+        bootstrapped,
+        authenticated,
+        themeMode,
+        highFpsMotion,
+        reducedMotion,
+        uiFontFamily,
+        uiFontScale,
+        uiFontWeightBoost,
+      );
 }
 
 class _BootstrapSplash extends StatelessWidget {
