@@ -15,6 +15,7 @@ import (
 
 	"intel-hub/internal/config"
 	"intel-hub/internal/model"
+	"intel-hub/internal/pipeline"
 	"intel-hub/internal/store"
 )
 
@@ -37,7 +38,7 @@ func NewFeedPoller(feeds []config.FeedConfig, st *store.Store, handler Handler) 
 		feeds:      feeds,
 		store:      st,
 		handler:    handler,
-		httpClient: &http.Client{Timeout: 18 * time.Second},
+		httpClient: pipeline.NewSafeHTTPClient(18 * time.Second),
 		parser:     gofeed.NewParser(),
 	}
 }

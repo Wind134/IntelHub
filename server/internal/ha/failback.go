@@ -97,16 +97,28 @@ func (f *FailbackCoordinator) Execute(ctx context.Context, dryRun bool) error {
 	}
 
 	swapCmd := fmt.Sprintf(
-		"set -e; rm -f %q %q; mv %q %q",
-		primaryDB+"-wal", primaryDB+"-shm", remoteStaging, primaryDB,
+		"set -e; rm -f %s %s; mv %s %s",
+		shellSingleQuote(primaryDB+"-wal"),
+		shellSingleQuote(primaryDB+"-shm"),
+		shellSingleQuote(remoteStaging),
+		shellSingleQuote(primaryDB),
 	)
 	if out, err := f.fencer.RunCommand(ctx, swapCmd); err != nil {
 		return fmt.Errorf("swap primary db: %w (%s)", err, out)
 	}
 
-	startUnits := []string{f.cfg.HA.PrimaryServiceName}
+	var startUnits []string
+	if u, err := validateSystemdUnit(f.cfg.HA.PrimaryServiceName); err == nil {
+		startUnits = append(startUnits, shellSingleQuote(u))
+	} else {
+		return err
+	}
 	if strings.TrimSpace(f.cfg.HA.PrimaryLitestreamSvc) != "" {
-		startUnits = append(startUnits, f.cfg.HA.PrimaryLitestreamSvc)
+		u, err := validateSystemdUnit(f.cfg.HA.PrimaryLitestreamSvc)
+		if err != nil {
+			return err
+		}
+		startUnits = append(startUnits, shellSingleQuote(u))
 	}
 	startCmd := "systemctl --user start " + strings.Join(startUnits, " ")
 	if out, err := f.fencer.RunCommand(ctx, startCmd); err != nil {

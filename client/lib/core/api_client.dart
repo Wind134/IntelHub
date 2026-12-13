@@ -7,6 +7,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'models.dart';
+import 'url_safety.dart';
 
 class IntelApiClient {
   String baseUrl;
@@ -18,6 +19,14 @@ class IntelApiClient {
   void close() => _http.close();
 
   String get _cleanBase => baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+
+  String _encodeEventCode(String code) {
+    final trimmed = code.trim();
+    if (!isValidEventCode(trimmed)) {
+      throw FormatException('非法的事件编号：$code');
+    }
+    return Uri.encodeComponent(trimmed);
+  }
 
   Map<String, String> get _headers => {
         'Content-Type': 'application/json',
@@ -301,8 +310,9 @@ class IntelApiClient {
 
   Future<({IntelEvent event, List<EventThreadMsg> threads, List<IntelEvent> related})> fetchEventDetail(
       String code) async {
+    final encodedCode = _encodeEventCode(code);
     final resp = await _http
-        .get(Uri.parse('$_cleanBase/api/v1/events/$code'), headers: _headers)
+        .get(Uri.parse('$_cleanBase/api/v1/events/$encodedCode'), headers: _headers)
         .timeout(const Duration(seconds: 12));
     if (resp.statusCode != 200) {
       throw HttpException(_extractErrorMessage(resp));
@@ -333,9 +343,10 @@ class IntelApiClient {
   }
 
   Future<EventArticle> fetchEventArticle(String code, {bool refresh = false}) async {
+    final encodedCode = _encodeEventCode(code);
     final query = refresh ? '?refresh=1' : '';
     final resp = await _http
-        .get(Uri.parse('$_cleanBase/api/v1/events/$code/article$query'), headers: _headers)
+        .get(Uri.parse('$_cleanBase/api/v1/events/$encodedCode/article$query'), headers: _headers)
         .timeout(const Duration(seconds: 22));
     if (resp.statusCode != 200) {
       throw HttpException(_extractErrorMessage(resp));
@@ -344,9 +355,10 @@ class IntelApiClient {
   }
 
   Future<EventArticle> translateEventArticle(String code, {bool force = false}) async {
+    final encodedCode = _encodeEventCode(code);
     final resp = await _http
         .post(
-          Uri.parse('$_cleanBase/api/v1/events/$code/article/translate'),
+          Uri.parse('$_cleanBase/api/v1/events/$encodedCode/article/translate'),
           headers: _headers,
           body: jsonEncode({'force': force}),
         )
@@ -372,10 +384,11 @@ class IntelApiClient {
   }
 
   Future<IntelEvent> setBookmark(String code, {required bool bookmarked, String? userNote}) async {
+    final encodedCode = _encodeEventCode(code);
     final body = <String, dynamic>{'is_bookmarked': bookmarked};
     if (userNote != null) body['user_note'] = userNote;
     final resp = await _http
-        .patch(Uri.parse('$_cleanBase/api/v1/events/$code/bookmark'), headers: _headers, body: jsonEncode(body))
+        .patch(Uri.parse('$_cleanBase/api/v1/events/$encodedCode/bookmark'), headers: _headers, body: jsonEncode(body))
         .timeout(const Duration(seconds: 10));
     if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
     return IntelEvent.fromJson(_decodeJsonObject(resp));

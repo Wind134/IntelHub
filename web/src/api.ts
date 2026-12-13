@@ -199,13 +199,18 @@ export function setUnauthorizedHandler(handler?: () => void) {
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const headers = new Headers(init?.headers);
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'fetch');
+  }
+  if ((method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
   const resp = await fetch(path, {
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
     ...init,
+    credentials: 'include',
+    headers,
   });
   const data = await resp.json().catch(() => ({}));
   if (resp.status === 401 && !path.includes('/api/auth/login') && !path.includes('/api/auth/status') && !path.includes('/api/auth/register')) {

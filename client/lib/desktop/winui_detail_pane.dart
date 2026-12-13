@@ -2,10 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../core/fluid_motion.dart';
 import '../core/models.dart';
+import '../core/url_safety.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 import '../state/workspace_store.dart';
@@ -798,10 +798,7 @@ Future<void> showOriginalSourceDialog(BuildContext context, IntelEvent ev) async
             icon: Icons.open_in_new_rounded,
             variant: WinButtonVariant.accent,
             onPressed: () async {
-              final uri = Uri.tryParse(url);
-              if (uri != null) {
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              }
+              await safeLaunchExternalUrl(url);
               if (context.mounted) Navigator.of(context).pop();
             },
           ),
@@ -899,8 +896,7 @@ Future<void> showOriginalSourceDialog(BuildContext context, IntelEvent ev) async
                     onPressed: url.isEmpty
                         ? () => Navigator.of(ctx).pop()
                         : () async {
-                            final uri = Uri.tryParse(url);
-                            if (uri != null) await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            await safeLaunchExternalUrl(url);
                             if (ctx.mounted) Navigator.of(ctx).pop();
                           },
                     icon: Icon(url.isEmpty ? Icons.check_rounded : Icons.open_in_new_rounded, size: 16),

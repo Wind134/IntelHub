@@ -10,6 +10,7 @@ dependencies:
   flutter:
     sdk: flutter
   http: ^1.2.2
+  crypto: ^3.0.6
   web_socket_channel: ^3.0.1
   shared_preferences: ^2.3.3
   intl: ^0.20.1

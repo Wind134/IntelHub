@@ -24,9 +24,9 @@ func TestClientIPIgnoresSpoofedForwardedHeaders(t *testing.T) {
 func TestClientIPTrustsForwardedHeadersFromLoopback(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "127.0.0.1:1234"
-	r.Header.Set("X-Forwarded-For", "1.2.3.4, 10.0.0.1")
-	if got := clientIP(r); got != "1.2.3.4" {
-		t.Fatalf("loopback proxy should use first XFF hop, got %q", got)
+	r.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.8")
+	if got := clientIP(r); got != "198.51.100.8" {
+		t.Fatalf("loopback proxy should use rightmost XFF hop to prevent spoofing, got %q", got)
 	}
 
 	r2 := httptest.NewRequest("GET", "/", nil)

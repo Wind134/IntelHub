@@ -5,8 +5,10 @@ set -euo pipefail
 HEALTH_URL="${INTEL_HEALTH_URL:-https://intel.example.com/api/v1/health}"
 FEISHU_WEBHOOK="${FEISHU_OPS_WEBHOOK:-}"
 MAILER_BIN="${INTEL_MAILER_BIN:-$HOME/bin/sentinel-mailer.py}"
-STATE_FILE="/tmp/intel_hub_sentinel_fails"
-ALERTED_FILE="/tmp/intel_hub_sentinel_alerted"
+STATE_DIR="$HOME/.cache/intel-sentinel"
+mkdir -p "$STATE_DIR" && chmod 700 "$STATE_DIR"
+STATE_FILE="$STATE_DIR/fails"
+ALERTED_FILE="$STATE_DIR/alerted"
 LOG_FILE="$HOME/bin/sentinel.log"
 
 TS=$(TZ=Asia/Shanghai date "+%Y-%m-%d %H:%M:%S")
@@ -36,8 +38,9 @@ if [ "$FAILS" -eq 2 ]; then
     --body "告警时间：${TS} (UTC+8)\n探测地址：${HEALTH_URL}\n故障现象：备机哨兵连续 2 次（10分钟）探测失败。\n请 SSH 登录主节点检查 intel-hub.service 与 cloudflared 状态。" >/dev/null 2>&1 || true
 
   if [ -n "$FEISHU_WEBHOOK" ]; then
+    PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({"msg_type":"text","content":{"text":f"[运维告警] 情报中枢健康探针连续失败 ({sys.argv[1]})，请检查 intel-hub 或 cloudflared 状态。"}}, ensure_ascii=False))' "$HEALTH_URL")
     curl -fsS -X POST "$FEISHU_WEBHOOK" \
       -H "Content-Type: application/json" \
-      -d "{\"msg_type\":\"text\",\"content\":{\"text\":\"[运维告警] 情报中枢健康探针连续失败 (${HEALTH_URL})，请检查 intel-hub 或 cloudflared 状态。\"}}" >/dev/null || true
+      -d "$PAYLOAD" >/dev/null || true
   fi
 fi

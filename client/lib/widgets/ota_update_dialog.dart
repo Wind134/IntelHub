@@ -1,10 +1,10 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../core/markdown_view.dart';
 import '../core/updater.dart';
+import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../platform/native_notifier.dart';
@@ -125,10 +125,7 @@ class _OtaUpdateDialogState extends State<_OtaUpdateDialog> {
 
   Future<void> _openInBrowser() async {
     final target = widget.info.assetDownloadUrl ?? widget.info.htmlUrl;
-    final uri = Uri.tryParse(target);
-    if (uri != null) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
+    await safeLaunchExternalUrl(target, httpsOnly: true);
   }
 
   @override

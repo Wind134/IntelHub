@@ -70,7 +70,7 @@ class _SettingsViewState extends State<SettingsView> {
   void initState() {
     super.initState();
     _urlCtrl = TextEditingController(text: widget.store.api.baseUrl);
-    _tokenCtrl = TextEditingController(text: widget.store.api.apiToken);
+    _tokenCtrl = TextEditingController(text: widget.store.isLegacyAuth ? widget.store.api.apiToken : '');
     _quietCtrl = TextEditingController(text: widget.store.quietHoursRange);
   }
 
@@ -102,7 +102,7 @@ class _SettingsViewState extends State<SettingsView> {
     try {
       final msg = await widget.store.saveLocalAndNodeSettings(
         serverUrl: _urlCtrl.text,
-        apiToken: _tokenCtrl.text,
+        apiToken: widget.store.isLegacyAuth ? _tokenCtrl.text : '',
         quietHours: _quietCtrl.text,
       );
       widget.onShowToast(msg);

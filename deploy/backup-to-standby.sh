@@ -36,13 +36,18 @@ SNAP="$BACKUP_DIR/intel_hub_${STAMP}.db"
 "$HOME/.local/bin/intel-hub" backup --config "$CONFIG_PATH" --out "$SNAP" >/dev/null
 chmod 600 "$SNAP"
 
-# Sync snapshot to standby node
-ssh "${SSH_OPTS[@]}" "$REMOTE_TARGET" "mkdir -p $REMOTE_DIR"
+# Sync snapshot to standby node (safely quote REMOTE_DIR while preserving leading ~/ expansion)
+REMOTE_DIR_EXPR="${REMOTE_DIR/#\~\//\$HOME/}"
+REMOTE_DIR_Q="'${REMOTE_DIR_EXPR//\'/\'\\\'\'}'"
+if [[ "$REMOTE_DIR" == "~/"* ]]; then
+  REMOTE_DIR_Q="\$HOME/'${REMOTE_DIR#~/}'"
+fi
+ssh "${SSH_OPTS[@]}" "$REMOTE_TARGET" "mkdir -p ${REMOTE_DIR_Q} && chmod 700 ${REMOTE_DIR_Q}"
 scp "${SCP_OPTS[@]}" "$SNAP" "${REMOTE_TARGET}:${REMOTE_DIR}/"
 
 # Keep last 3 days locally, last 14 days on standby node
 find "$BACKUP_DIR" -name 'intel_hub_*.db' -mtime +3 -delete
-ssh "${SSH_OPTS[@]}" "$REMOTE_TARGET" "find $REMOTE_DIR -name 'intel_hub_*.db' -mtime +14 -delete"
+ssh "${SSH_OPTS[@]}" "$REMOTE_TARGET" "find ${REMOTE_DIR_Q} -name 'intel_hub_*.db' -mtime +14 -delete"
 
 TS=$(TZ=Asia/Shanghai date "+%Y-%m-%d %H:%M:%S")
 echo "[$TS] BACKUP_OK $(basename "$SNAP") $(du -h "$SNAP" | cut -f1)" >> "$LOG_FILE"

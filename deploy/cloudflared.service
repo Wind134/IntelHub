@@ -5,11 +5,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Set TUNNEL_TOKEN=<your-token> inside ~/.hermes/intel/.env (0600) so the token never appears in /proc/cmdline.
 EnvironmentFile=%h/.hermes/intel/.env
-ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+ExecStart=%h/.local/bin/cloudflared tunnel --no-autoupdate run
 Restart=always
 RestartSec=5
 MemoryMax=64M
+UMask=0077
+NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal
 

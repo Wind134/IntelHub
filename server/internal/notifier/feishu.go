@@ -294,6 +294,23 @@ func buildFeishuMarkdownElements(md string, maxRunes int, skipTopH1 bool) []any 
 	return elements
 }
 
+func sanitizeFeishuMarkdown(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	// Neutralize Feishu <at ...> mention injection from untrusted feed content.
+	s = strings.ReplaceAll(s, "<at", "&lt;at")
+	s = strings.ReplaceAll(s, "<AT", "&lt;AT")
+	return s
+}
+
+func isSafeHTTPURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+}
+
 func buildFeishuCard(ev *model.IntelEvent) map[string]any {
 	template := "orange"
 	level := "P1 突发"
@@ -305,22 +322,22 @@ func buildFeishuCard(ev *model.IntelEvent) map[string]any {
 	catLabel := categoryLabel(ev.Category)
 
 	var sections []string
-	if strings.TrimSpace(ev.ImpactAnalysis) != "" {
-		sections = append(sections, fmt.Sprintf("**核心影响**\n%s", strings.TrimSpace(ev.ImpactAnalysis)))
+	if imp := sanitizeFeishuMarkdown(ev.ImpactAnalysis); imp != "" {
+		sections = append(sections, fmt.Sprintf("**核心影响**\n%s", imp))
 	}
-	if strings.TrimSpace(ev.Summary) != "" {
-		sections = append(sections, fmt.Sprintf("**事件摘要**\n%s", truncateRunes(strings.TrimSpace(ev.Summary), 260)))
+	if sum := sanitizeFeishuMarkdown(ev.Summary); sum != "" {
+		sections = append(sections, fmt.Sprintf("**事件摘要**\n%s", truncateRunes(sum, 260)))
 	}
-	if strings.TrimSpace(ev.VerificationNote) != "" {
+	if vnote := sanitizeFeishuMarkdown(ev.VerificationNote); vnote != "" {
 		vTitle := "**🔍 多源核验补充**"
 		if ev.VerificationStatus == "confirmed" {
 			vTitle = "**✅ 权威信源已交叉印证**"
 		}
-		sections = append(sections, fmt.Sprintf("%s\n%s", vTitle, strings.TrimSpace(ev.VerificationNote)))
+		sections = append(sections, fmt.Sprintf("%s\n%s", vTitle, vnote))
 	}
 	metaLines := []string{
 		"**情报元信息**",
-		fmt.Sprintf("　• 来源：%s", ev.SourceName),
+		fmt.Sprintf("　• 来源：%s", sanitizeFeishuMarkdown(ev.SourceName)),
 		fmt.Sprintf("　• 时间：%s", pubStr),
 		fmt.Sprintf("　• 编号：`#%s`", ev.EventCode),
 	}
@@ -329,7 +346,7 @@ func buildFeishuCard(ev *model.IntelEvent) map[string]any {
 	elements := []any{
 		map[string]any{"tag": "markdown", "content": strings.Join(sections, "\n\n")},
 	}
-	if ev.CanonicalURL != "" {
+	if isSafeHTTPURL(ev.CanonicalURL) {
 		elements = append(elements, map[string]any{
 			"tag": "action",
 			"actions": []any{
@@ -337,7 +354,7 @@ func buildFeishuCard(ev *model.IntelEvent) map[string]any {
 					"tag":  "button",
 					"type": "primary",
 					"text": map[string]any{"tag": "plain_text", "content": "查看原文"},
-					"url":  ev.CanonicalURL,
+					"url":  strings.TrimSpace(ev.CanonicalURL),
 				},
 			},
 		})

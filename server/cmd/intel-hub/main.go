@@ -240,6 +240,7 @@ func runServe(args []string) {
 			Addr:              cfg.Server.CapitalWebAddr,
 			Handler:           capWeb.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
 		}
 		go func() {
 			log.Printf("[capital-web] listening on http://%s (strict login gate enabled)", cfg.Server.CapitalWebAddr)
@@ -256,6 +257,7 @@ func runServe(args []string) {
 			Addr:              cfg.HA.ProbeListenAddr,
 			Handler:           probeSrv.Handler(),
 			ReadHeaderTimeout: 5 * time.Second,
+			IdleTimeout:       30 * time.Second,
 		}
 		go func() {
 			log.Printf("[ha-probe] listening on http://%s/internal/ha/health", cfg.HA.ProbeListenAddr)
@@ -269,6 +271,7 @@ func runServe(args []string) {
 		Addr:              cfg.Server.ListenAddr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	go func() {

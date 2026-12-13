@@ -162,7 +162,7 @@ export const WatchlistView: React.FC<Props> = ({ onSynced }) => {
 
   const handleDelete = async (item: WatchItem) => {
     try {
-      await apiFetch(`/api/capital/watchlist/${item.market}/${encodeURIComponent(item.code)}`, {
+      await apiFetch(`/api/capital/watchlist/${encodeURIComponent(item.market)}/${encodeURIComponent(item.code)}`, {
         method: 'DELETE',
       });
       await loadWatchlist();

@@ -8,6 +8,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,8 +19,11 @@ import (
 )
 
 const (
-	emailCodeTTL      = 10 * time.Minute
-	emailCodeCooldown = 60 * time.Second
+	emailCodeTTL         = 10 * time.Minute
+	emailCodeCooldown    = 60 * time.Second
+	emailHourlyLimit     = 5
+	emailHourlyWindow    = time.Hour
+	rateLimitMaxBuckets  = 1024
 )
 
 // SetMailer overrides the transactional email sender (used in tests or custom mailers).
@@ -54,12 +59,39 @@ func newAuthRateLimiter() *authRateLimiter {
 	return &authRateLimiter{buckets: make(map[string]*ipRateBucket)}
 }
 
-func (l *authRateLimiter) allow(ip string) (bool, time.Duration) {
+func normalizeRateLimitKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "acct:") {
+		return s
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		addr = addr.Unmap()
+		if addr.Is6() {
+			return netip.PrefixFrom(addr, 64).Masked().String()
+		}
+		return addr.String()
+	}
+	return s
+}
+
+func accountRateKey(ident string) string {
+	s := strings.ToLower(strings.TrimSpace(ident))
+	if s == "" {
+		return ""
+	}
+	return "acct:" + s
+}
+
+func (l *authRateLimiter) allow(rawKey string) (bool, time.Duration) {
+	key := normalizeRateLimitKey(rawKey)
+	if key == "" {
+		return true, 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	l.sweepLocked(now)
-	b, ok := l.buckets[ip]
+	b, ok := l.buckets[key]
 	if !ok {
 		return true, 0
 	}
@@ -67,45 +99,69 @@ func (l *authRateLimiter) allow(ip string) (bool, time.Duration) {
 		return false, time.Until(b.lockedUntil)
 	}
 	if now.Sub(b.windowStart) > 15*time.Minute {
-		delete(l.buckets, ip)
+		delete(l.buckets, key)
+	}
+	return true, 0
+}
+
+func (l *authRateLimiter) allowKeys(keys ...string) (bool, time.Duration) {
+	var maxWait time.Duration
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if ok, wait := l.allow(k); !ok && wait > maxWait {
+			maxWait = wait
+		}
+	}
+	if maxWait > 0 {
+		return false, maxWait
 	}
 	return true, 0
 }
 
 func (l *authRateLimiter) sweepLocked(now time.Time) {
-	if len(l.buckets) <= 1024 {
+	if len(l.buckets) <= rateLimitMaxBuckets {
 		return
 	}
-	for ip, b := range l.buckets {
-		if now.After(b.lockedUntil) && (b.windowStart.IsZero() || now.Sub(b.windowStart) > 15*time.Minute) {
-			delete(l.buckets, ip)
+	for k, b := range l.buckets {
+		if !now.Before(b.lockedUntil) && (b.windowStart.IsZero() || now.Sub(b.windowStart) > 15*time.Minute) {
+			delete(l.buckets, k)
 		}
 	}
-	for len(l.buckets) > 1024 {
-		var oldestIP string
+	for len(l.buckets) > rateLimitMaxBuckets {
+		var oldestKey string
 		var oldest time.Time
-		for ip, b := range l.buckets {
-			if oldestIP == "" || b.windowStart.Before(oldest) {
-				oldestIP = ip
+		for k, b := range l.buckets {
+			// Never evict an active lockout bucket (prevents memory-flood lockout bypass).
+			if now.Before(b.lockedUntil) {
+				continue
+			}
+			if oldestKey == "" || b.windowStart.Before(oldest) {
+				oldestKey = k
 				oldest = b.windowStart
 			}
 		}
-		if oldestIP == "" {
+		if oldestKey == "" {
 			break
 		}
-		delete(l.buckets, oldestIP)
+		delete(l.buckets, oldestKey)
 	}
 }
 
-func (l *authRateLimiter) recordFail(ip string) {
+func (l *authRateLimiter) recordFail(rawKey string) {
+	key := normalizeRateLimitKey(rawKey)
+	if key == "" {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	l.sweepLocked(now)
-	b, ok := l.buckets[ip]
+	b, ok := l.buckets[key]
 	if !ok || now.Sub(b.windowStart) > 15*time.Minute {
 		b = &ipRateBucket{windowStart: now}
-		l.buckets[ip] = b
+		l.buckets[key] = b
 	}
 	b.fails++
 	if b.fails >= 5 {
@@ -113,10 +169,147 @@ func (l *authRateLimiter) recordFail(ip string) {
 	}
 }
 
-func (l *authRateLimiter) reset(ip string) {
+func (l *authRateLimiter) recordFailKeys(keys ...string) {
+	seen := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		nk := normalizeRateLimitKey(k)
+		if nk == "" {
+			continue
+		}
+		if _, dup := seen[nk]; dup {
+			continue
+		}
+		seen[nk] = struct{}{}
+		l.recordFail(nk)
+	}
+}
+
+func (l *authRateLimiter) reset(rawKey string) {
+	key := normalizeRateLimitKey(rawKey)
+	if key == "" {
+		return
+	}
 	l.mu.Lock()
-	delete(l.buckets, ip)
+	delete(l.buckets, key)
 	l.mu.Unlock()
+}
+
+func (l *authRateLimiter) resetKeys(keys ...string) {
+	for _, k := range keys {
+		if k != "" {
+			l.reset(k)
+		}
+	}
+}
+
+type emailQuotaBucket struct {
+	timestamps []time.Time
+}
+
+type emailRateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*emailQuotaBucket
+	limit   int
+	window  time.Duration
+}
+
+func newEmailRateLimiter(limit int, window time.Duration) *emailRateLimiter {
+	return &emailRateLimiter{
+		buckets: make(map[string]*emailQuotaBucket),
+		limit:   limit,
+		window:  window,
+	}
+}
+
+func (e *emailRateLimiter) pruneLocked(b *emailQuotaBucket, cutoff time.Time) {
+	n := 0
+	for _, ts := range b.timestamps {
+		if ts.After(cutoff) {
+			b.timestamps[n] = ts
+			n++
+		}
+	}
+	b.timestamps = b.timestamps[:n]
+}
+
+func (e *emailRateLimiter) sweepLocked(now time.Time) {
+	if len(e.buckets) <= rateLimitMaxBuckets {
+		return
+	}
+	cutoff := now.Add(-e.window)
+	for k, b := range e.buckets {
+		e.pruneLocked(b, cutoff)
+		if len(b.timestamps) == 0 {
+			delete(e.buckets, k)
+		}
+	}
+}
+
+func (e *emailRateLimiter) allow(key string) bool {
+	if key == "" {
+		return true
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	b, ok := e.buckets[key]
+	if !ok {
+		return true
+	}
+	e.pruneLocked(b, now.Add(-e.window))
+	if len(b.timestamps) == 0 {
+		delete(e.buckets, key)
+		return true
+	}
+	return len(b.timestamps) < e.limit
+}
+
+func (e *emailRateLimiter) record(key string) {
+	if key == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	e.sweepLocked(now)
+	b, ok := e.buckets[key]
+	if !ok {
+		b = &emailQuotaBucket{}
+		e.buckets[key] = b
+	}
+	e.pruneLocked(b, now.Add(-e.window))
+	b.timestamps = append(b.timestamps, now)
+}
+
+func (e *emailRateLimiter) allowAndRecord(keys ...string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	cutoff := now.Add(-e.window)
+	e.sweepLocked(now)
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if b, ok := e.buckets[k]; ok {
+			e.pruneLocked(b, cutoff)
+			if len(b.timestamps) >= e.limit {
+				return false
+			}
+		}
+	}
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		b, ok := e.buckets[k]
+		if !ok {
+			b = &emailQuotaBucket{}
+			e.buckets[k] = b
+		}
+		b.timestamps = append(b.timestamps, now)
+	}
+	return true
 }
 
 func remoteHost(r *http.Request) string {
@@ -138,10 +331,13 @@ func clientIP(r *http.Request) string {
 			return cf
 		}
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			if first, _, ok := strings.Cut(xff, ","); ok {
-				return strings.TrimSpace(first)
+			// Take rightmost non-empty hop appended by the trusted proxy, not client-spoofed leftmost hops.
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if hop := strings.TrimSpace(parts[i]); hop != "" {
+					return hop
+				}
 			}
-			return xff
 		}
 	}
 	if host := remoteHost(r); host != "" {
@@ -193,28 +389,27 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Require server setup key (INTEL_API_TOKEN). If the key is unset but accounts already exist, refuse open registration.
+	// Require server setup key (INTEL_API_TOKEN). If the key is unset, atomically allow only the first account.
 	expectedKey := strings.TrimSpace(s.cfg.Server.APIToken)
+	var (
+		user *store.UserAccount
+		err  error
+	)
 	if expectedKey != "" {
 		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.SetupKey)), []byte(expectedKey)) != 1 {
 			s.authLimiter.recordFail(ip)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "服务器授权密钥（Setup Key / API Token）校验失败"})
 			return
 		}
+		user, err = s.store.CreateUserWithEmail(r.Context(), req.Username, req.DisplayName, req.Email, req.Password)
 	} else {
-		n, err := s.store.CountUsers(r.Context())
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法校验注册状态"})
-			return
-		}
-		if n > 0 {
+		user, err = s.store.CreateInitialUserWithEmail(r.Context(), req.Username, req.DisplayName, req.Email, req.Password)
+		if errors.Is(err, store.ErrInitialSetupComplete) {
 			s.authLimiter.recordFail(ip)
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "未配置 INTEL_API_TOKEN，已有账号时禁止无密钥注册"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return
 		}
 	}
-
-	user, err := s.store.CreateUserWithEmail(r.Context(), req.Username, req.DisplayName, req.Email, req.Password)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -255,14 +450,32 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	acctKey := accountRateKey(req.Username)
+	if ok, wait := s.authLimiter.allowKeys(ip, acctKey); !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "登录失败次数过多，请 " + wait.Round(time.Second).String() + " 后再试",
+		})
+		return
+	}
+
 	user, err := s.store.GetUserByLogin(r.Context(), req.Username)
 	hashToVerify := store.DummyPasswordHash
+	userAcctKey := ""
 	if err == nil && user != nil {
 		hashToVerify = user.PasswordHash
+		userAcctKey = accountRateKey(user.Username)
+		if userAcctKey != "" && userAcctKey != acctKey {
+			if ok, wait := s.authLimiter.allow(userAcctKey); !ok {
+				writeJSON(w, http.StatusTooManyRequests, map[string]string{
+					"error": "登录失败次数过多，请 " + wait.Round(time.Second).String() + " 后再试",
+				})
+				return
+			}
+		}
 	}
-	passwordOK := store.VerifyPassword(req.Password, hashToVerify)
+	passwordOK := store.VerifyPasswordContext(r.Context(), req.Password, hashToVerify)
 	if err != nil || user == nil || !passwordOK {
-		s.authLimiter.recordFail(ip)
+		s.authLimiter.recordFailKeys(ip, acctKey, userAcctKey)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "用户名或密码错误"})
 		return
 	}
@@ -272,7 +485,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "创建登录会话失败"})
 		return
 	}
-	s.authLimiter.reset(ip)
+	s.authLimiter.resetKeys(ip, acctKey, userAcctKey)
 
 	prefs := s.decryptUserPrefsMap(r.Context(), user)
 	log.Printf("[auth] login success username=%s platform=%s", user.Username, req.Platform)
@@ -288,6 +501,12 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	p, ok := principalFromContext(r.Context())
 	if ok && !p.IsLegacy && p.RawToken != "" {
 		_ = s.store.RevokeSessionToken(r.Context(), p.RawToken)
+		if p.UserID > 0 {
+			s.streamTickets.RevokeSession(p.UserID, p.RawToken)
+			if s.hub != nil {
+				s.hub.DisconnectSession(p.UserID, p.RawToken)
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -355,6 +574,14 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请先登录个人账号"})
 		return
 	}
+	ip := clientIP(r)
+	acctKey := accountRateKey(p.Username)
+	if ok, wait := s.authLimiter.allowKeys(ip, acctKey); !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
+		})
+		return
+	}
 	var req struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
@@ -364,7 +591,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, err := s.store.GetUserByID(r.Context(), p.UserID)
-	if err != nil || !store.VerifyPassword(req.OldPassword, user.PasswordHash) {
+	hashToVerify := store.DummyPasswordHash
+	if err == nil && user != nil {
+		hashToVerify = user.PasswordHash
+	}
+	if err != nil || user == nil || !store.VerifyPasswordContext(r.Context(), req.OldPassword, hashToVerify) {
+		s.authLimiter.recordFailKeys(ip, acctKey)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "原密码不正确"})
 		return
 	}
@@ -372,7 +604,12 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.authLimiter.resetKeys(ip, acctKey)
 	_ = s.store.RevokeOtherSessions(r.Context(), user.ID, p.RawToken)
+	s.streamTickets.RevokeOtherSessions(user.ID, p.RawToken)
+	if s.hub != nil {
+		s.hub.DisconnectOtherSessions(user.ID, p.RawToken)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -403,7 +640,13 @@ func (s *Server) handleSendBindEmailCode(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	code, wait, err := s.store.CreateVerificationCode(r.Context(), p.UserID, normEmail, "bind_email", emailCodeTTL, emailCodeCooldown)
+	master, err := s.authMasterSecret(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "密钥初始化失败"})
+		return
+	}
+
+	code, wait, err := s.store.CreateVerificationCode(r.Context(), p.UserID, normEmail, "bind_email", master, emailCodeTTL, emailCodeCooldown)
 	if errors.Is(err, store.ErrCodeCooldown) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"error": "发送过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
@@ -412,6 +655,11 @@ func (s *Server) handleSendBindEmailCode(w http.ResponseWriter, r *http.Request)
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "生成验证码失败"})
+		return
+	}
+	if !s.emailLimiter.allowAndRecord("bind_ip:"+normalizeRateLimitKey(clientIP(r)), "bind_uid:"+strconv.FormatInt(p.UserID, 10)) {
+		s.store.InvalidateVerificationCodes(r.Context(), p.UserID, "bind_email")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "每小时邮件发送已达上限，请稍后再试"})
 		return
 	}
 
@@ -449,7 +697,12 @@ func (s *Server) handleConfirmBindEmail(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	if err := s.store.VerifyAndConsumeCode(r.Context(), p.UserID, normEmail, "bind_email", req.Code); err != nil {
+	master, err := s.authMasterSecret(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "密钥初始化失败"})
+		return
+	}
+	if err := s.store.VerifyAndConsumeCode(r.Context(), p.UserID, normEmail, "bind_email", req.Code, master); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "验证码无效、已过期或尝试次数过多"})
 		return
 	}
@@ -492,6 +745,14 @@ func (s *Server) handlePasswordResetRequest(w http.ResponseWriter, r *http.Reque
 	}
 
 	const neutralMsg = "如果该账号已绑定安全邮箱，6 位重置验证码已发送，请查收邮件（10 分钟内有效）"
+	// Hourly quota check before user lookup prevents Resend exhaustion without leaking account existence.
+	if !s.emailLimiter.allowAndRecord("reset_ip:"+normalizeRateLimitKey(ip), "reset_id:"+strings.ToLower(ident)) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "重置邮件请求过于频繁，请 1 小时后再试",
+		})
+		return
+	}
+
 	user, err := s.store.GetUserByLogin(r.Context(), ident)
 	if err != nil || user == nil || strings.TrimSpace(user.Email) == "" {
 		// Anti-enumeration: do not reveal whether the username/email exists.
@@ -499,17 +760,29 @@ func (s *Server) handlePasswordResetRequest(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	code, wait, err := s.store.CreateVerificationCode(r.Context(), user.ID, user.Email, "reset_password", emailCodeTTL, emailCodeCooldown)
+	uidQuotaKey := "reset_uid:" + strconv.FormatInt(user.ID, 10)
+	if !s.emailLimiter.allow(uidQuotaKey) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": neutralMsg})
+		return
+	}
+
+	master, err := s.authMasterSecret(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "密钥初始化失败"})
+		return
+	}
+
+	code, _, err := s.store.CreateVerificationCode(r.Context(), user.ID, user.Email, "reset_password", master, emailCodeTTL, emailCodeCooldown)
 	if errors.Is(err, store.ErrCodeCooldown) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error": "验证码发送过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
-		})
+		// Anti-enumeration: return identical 200 OK neutral response on cooldown instead of 429.
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": neutralMsg})
 		return
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "生成重置验证码失败"})
 		return
 	}
+	s.emailLimiter.record(uidQuotaKey)
 
 	sendCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -545,6 +818,13 @@ func (s *Server) handlePasswordResetConfirm(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请填写账号/邮箱与 6 位验证码"})
 		return
 	}
+	acctKey := accountRateKey(ident)
+	if ok, wait := s.authLimiter.allowKeys(ip, acctKey); !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
+		})
+		return
+	}
 	if len(req.NewPassword) < 8 || len(req.NewPassword) > 128 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "新密码长度需在 8~128 位之间"})
 		return
@@ -552,12 +832,26 @@ func (s *Server) handlePasswordResetConfirm(w http.ResponseWriter, r *http.Reque
 
 	user, err := s.store.GetUserByLogin(r.Context(), ident)
 	if err != nil || user == nil || strings.TrimSpace(user.Email) == "" {
-		s.authLimiter.recordFail(ip)
+		s.authLimiter.recordFailKeys(ip, acctKey)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "验证码无效、已过期或账号信息不匹配"})
 		return
 	}
-	if err := s.store.VerifyAndConsumeCode(r.Context(), user.ID, user.Email, "reset_password", req.Code); err != nil {
-		s.authLimiter.recordFail(ip)
+	userAcctKey := accountRateKey(user.Username)
+	if userAcctKey != "" && userAcctKey != acctKey {
+		if ok, wait := s.authLimiter.allow(userAcctKey); !ok {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+				"error": "尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
+			})
+			return
+		}
+	}
+	master, err := s.authMasterSecret(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "密钥初始化失败"})
+		return
+	}
+	if err := s.store.VerifyAndConsumeCode(r.Context(), user.ID, user.Email, "reset_password", req.Code, master); err != nil {
+		s.authLimiter.recordFailKeys(ip, acctKey, userAcctKey)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "验证码无效、已过期或尝试次数过多"})
 		return
 	}
@@ -568,9 +862,13 @@ func (s *Server) handlePasswordResetConfirm(w http.ResponseWriter, r *http.Reque
 	if !user.EmailVerified {
 		_, _ = s.store.UpdateUserEmail(r.Context(), user.ID, user.Email, true)
 	}
-	// Revoke all existing sessions across devices after password reset.
+	// Revoke all existing sessions, stream tickets, and active WebSockets across devices after password reset.
 	_ = s.store.RevokeOtherSessions(r.Context(), user.ID, "")
-	s.authLimiter.reset(ip)
+	s.streamTickets.RevokeUser(user.ID)
+	if s.hub != nil {
+		s.hub.DisconnectUser(user.ID)
+	}
+	s.authLimiter.resetKeys(ip, acctKey, userAcctKey)
 	log.Printf("[auth] password reset completed user=%s", user.Username)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,

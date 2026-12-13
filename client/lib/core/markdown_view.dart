@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../design/design_tokens.dart';
+import 'url_safety.dart';
 
 /// Normalizes CJK Markdown bold spans (`**...**`) so CommonMark flanking-delimiter
 /// rules never leave raw `**` unrendered when Chinese punctuation touches `**`
@@ -103,6 +103,16 @@ class IntelMarkdownView extends StatelessWidget {
     return '$cleanBase/$raw';
   }
 
+  bool _isTrustedFirstPartyImage(Uri resolvedUri) {
+    final cleanBase = (baseUrl ?? '').trim().replaceAll(RegExp(r'/+$'), '');
+    if (cleanBase.isEmpty) return false;
+    final baseUri = Uri.tryParse(cleanBase);
+    if (baseUri == null || baseUri.host.isEmpty) return false;
+    return resolvedUri.scheme.toLowerCase() == baseUri.scheme.toLowerCase() &&
+        resolvedUri.host.toLowerCase() == baseUri.host.toLowerCase() &&
+        resolvedUri.port == baseUri.port;
+  }
+
   void _openLightbox(BuildContext context, String imageUrl, String? alt) {
     showDialog<void>(
       context: context,
@@ -188,22 +198,22 @@ class IntelMarkdownView extends StatelessWidget {
       softLineBreak: true,
       imageBuilder: (uri, title, alt) {
         final resolved = _resolveUrl(uri);
-        if (resolved.isEmpty || (!resolved.startsWith('http://') && !resolved.startsWith('https://'))) {
+        final parsed = parseSafeExternalUri(resolved);
+        if (parsed == null) {
           return const SizedBox.shrink();
         }
+        final isFirstParty = _isTrustedFirstPartyImage(parsed);
         return _ArticleEmbeddedImage(
-          imageUrl: resolved,
+          imageUrl: parsed.toString(),
           alt: alt ?? title,
-          showByDefault: showImages,
-          onTapZoom: () => _openLightbox(context, resolved, alt ?? title),
+          showByDefault: showImages && isFirstParty,
+          blockedAsThirdParty: showImages && !isFirstParty,
+          onTapZoom: () => _openLightbox(context, parsed.toString(), alt ?? title),
         );
       },
       onTapLink: (_, href, __) {
         if (href != null && href.isNotEmpty) {
-          final uri = Uri.tryParse(href);
-          if (uri != null) {
-            launchUrl(uri, mode: LaunchMode.externalApplication);
-          }
+          safeLaunchExternalUrl(href);
         }
       },
       styleSheet: MarkdownStyleSheet(
@@ -269,11 +279,13 @@ class _ArticleEmbeddedImage extends StatefulWidget {
     required this.imageUrl,
     required this.showByDefault,
     required this.onTapZoom,
+    this.blockedAsThirdParty = false,
     this.alt,
   });
 
   final String imageUrl;
   final bool showByDefault;
+  final bool blockedAsThirdParty;
   final VoidCallback onTapZoom;
   final String? alt;
 
@@ -324,7 +336,9 @@ class _ArticleEmbeddedImageState extends State<_ArticleEmbeddedImage> {
                   const SizedBox(width: 7),
                   Flexible(
                     child: Text(
-                      caption.isNotEmpty ? '已省流隐藏配图：$caption（点击加载）' : '已省流隐藏配图（点击加载）',
+                      widget.blockedAsThirdParty
+                          ? (caption.isNotEmpty ? '第三方外链图片：$caption（点击加载）' : '第三方外链图片（点击加载）')
+                          : (caption.isNotEmpty ? '已省流隐藏配图：$caption（点击加载）' : '已省流隐藏配图（点击加载）'),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 12, color: t.textSecondary),

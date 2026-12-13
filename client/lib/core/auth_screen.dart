@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import 'api_client.dart';
+import 'url_safety.dart';
 
 enum AuthMode { login, register, legacyToken }
 
@@ -83,8 +84,8 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
   }
 
   Future<void> _probeServerStatus() async {
-    final url = _serverCtrl.text.trim();
-    if (url.isEmpty) return;
+    final url = validateServerBaseUrl(_serverCtrl.text, allowDebugLoopback: true);
+    if (url == null) return;
     try {
       final st = await widget.api.fetchAuthStatus(url);
       if (!mounted) return;
@@ -102,9 +103,9 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
   }
 
   Future<void> _submit() async {
-    final serverUrl = _serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
-    if (serverUrl.isEmpty || (!serverUrl.startsWith('http://') && !serverUrl.startsWith('https://'))) {
-      setState(() => _errorMsg = '请先填写正确的服务端地址（以 https:// 开头）');
+    final serverUrl = validateServerBaseUrl(_serverCtrl.text, allowDebugLoopback: true);
+    if (serverUrl == null) {
+      setState(() => _errorMsg = '请先填写正确的服务端地址（必须使用 https:// 并含有效主机名）');
       return;
     }
 
@@ -193,9 +194,9 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
   }
 
   Future<void> _openPasswordResetModal() async {
-    final serverUrl = _serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
-    if (serverUrl.isEmpty || (!serverUrl.startsWith('http://') && !serverUrl.startsWith('https://'))) {
-      setState(() => _errorMsg = '请先填写正确的服务端地址（以 https:// 开头）');
+    final serverUrl = validateServerBaseUrl(_serverCtrl.text, allowDebugLoopback: true);
+    if (serverUrl == null) {
+      setState(() => _errorMsg = '请先填写正确的服务端地址（必须使用 https:// 并含有效主机名）');
       return;
     }
 

@@ -31,7 +31,7 @@ const METHODOLOGY: Record<
         name: '巨潮资讯网 / 证监会法定 ETF 季报(单一持有人≥20%) & 半年报/年报前十持有人',
         freq: '季度 / 半年 / 临时公告',
         badge: '法定精确值',
-        url: 'http://www.cninfo.com.cn/',
+        url: 'https://www.cninfo.com.cn/',
       },
     ],
     formulas: [
@@ -154,7 +154,7 @@ export function ProvenanceDrawer({ open, market, onClose }: ProvenanceDrawerProp
                   key={s.name}
                   href={s.url}
                   target="_blank"
-                  rel="noreferrer"
+                  rel="noopener noreferrer"
                   className="flex items-start justify-between gap-3 p-3 rounded-xl bg-[var(--bg-subtle)]/70 hover:bg-[var(--bg-subtle)] transition-colors"
                 >
                   <div>
