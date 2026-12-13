@@ -65,15 +65,26 @@ func BuildCJKSearchTokens(parts ...string) string {
 	return strings.Join(tokens, " ")
 }
 
+const (
+	maxFTSQueryRunes = 256
+	maxFTSClauses    = 32
+)
+
 // BuildFTSQuery converts a user query string (mixed Chinese/English/tickers) into a safe FTS5 MATCH query.
 func BuildFTSQuery(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return ""
 	}
+	if r := []rune(raw); len(r) > maxFTSQueryRunes {
+		raw = string(r[:maxFTSQueryRunes])
+	}
 	fields := strings.Fields(raw)
 	var clauses []string
 	for _, field := range fields {
+		if len(clauses) >= maxFTSClauses {
+			break
+		}
 		upper := strings.ToUpper(field)
 		if upper == "OR" || upper == "AND" || upper == "NOT" {
 			clauses = append(clauses, upper)

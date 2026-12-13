@@ -373,7 +373,7 @@ func SyncSnapshotOverSSH(ctx context.Context, cfg config.HAConfig, srcDB string)
 		return DeltaStats{}, fmt.Errorf("create online snapshot: %w", err)
 	}
 
-	remoteCmd := fmt.Sprintf("%s ha-sync-recv --out %q", remoteBin, remoteOut)
+	remoteCmd := fmt.Sprintf("%s ha-sync-recv --out %s", shellSingleQuote(remoteBin), shellSingleQuote(remoteOut))
 	args := []string{
 		"-o", "BatchMode=yes",
 		"-o", "ConnectTimeout=5",

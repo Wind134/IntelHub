@@ -51,32 +51,41 @@ func (s *Server) initArticleImageSignKey() []byte {
 			}
 		}
 	}
-	seed := "intel-hub-img-proxy-fallback"
-	if s.cfg != nil && strings.TrimSpace(s.cfg.Server.APIToken) != "" {
-		seed = s.cfg.Server.APIToken + "|img-proxy"
+	// Ephemeral CSPRNG key when DB is read-only/unavailable and no persisted key exists.
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		panic("failed to generate ephemeral article image sign key: " + err.Error())
 	}
-	sum := sha256.Sum256([]byte(seed))
-	return sum[:]
+	return key
 }
 
 func (s *Server) signArticleImage(imgURL, referer string, exp int64) string {
+	if strings.ContainsRune(imgURL, 0) || strings.ContainsRune(referer, 0) {
+		return ""
+	}
 	mac := hmac.New(sha256.New, s.imageSignKey)
 	mac.Write([]byte(imgURL))
-	mac.Write([]byte("|"))
+	mac.Write([]byte{0})
 	mac.Write([]byte(referer))
-	mac.Write([]byte("|"))
+	mac.Write([]byte{0})
 	mac.Write([]byte(strconv.FormatInt(exp, 10)))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 func (s *Server) buildSignedImageProxyPath(imgURL, articleURL string) string {
 	imgURL = strings.TrimSpace(imgURL)
-	if imgURL == "" || strings.HasPrefix(imgURL, "/api/v1/article-image") {
+	if imgURL == "" || strings.HasPrefix(imgURL, "/api/v1/article-image") || strings.ContainsRune(imgURL, 0) {
 		return imgURL
 	}
 	ref := extractRefererOrigin(articleURL)
+	if strings.ContainsRune(ref, 0) {
+		ref = ""
+	}
 	exp := time.Now().Add(articleImageProxyTTL).Unix()
 	sig := s.signArticleImage(imgURL, ref, exp)
+	if sig == "" {
+		return imgURL
+	}
 	q := url.Values{}
 	q.Set("url", imgURL)
 	if ref != "" {
@@ -249,8 +258,38 @@ func (s *Server) handleTranslateEventArticle(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, s.rewriteArticleForClient(art))
 }
 
+// sniffAllowedImageMIME verifies actual payload bytes against an explicit safe raster image allowlist.
+func sniffAllowedImageMIME(data []byte) (string, bool) {
+	detected := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(data), ";")[0]))
+	switch detected {
+	case "image/jpeg", "image/png", "image/gif", "image/webp":
+		return detected, true
+	}
+	// ISO BMFF AVIF detection (http.DetectContentType returns application/octet-stream for AVIF).
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		major := string(data[8:12])
+		if major == "avif" || major == "avis" {
+			return "image/avif", true
+		}
+		boxLen := int(data[0])<<24 | int(data[1])<<16 | int(data[2])<<8 | int(data[3])
+		if boxLen > len(data) {
+			boxLen = len(data)
+		}
+		if boxLen > 64 {
+			boxLen = 64
+		}
+		for off := 16; off+4 <= boxLen; off += 4 {
+			brand := string(data[off : off+4])
+			if brand == "avif" || brand == "avis" {
+				return "image/avif", true
+			}
+		}
+	}
+	return "", false
+}
+
 // handleArticleImageProxy proxies HMAC-signed article images with SSRF checks, Referer injection,
-// MIME whitelist (rejecting SVG/HTML), and 5MB cap so clients never hit 403 hotlink blocks.
+// magic-byte MIME allowlist, concurrency cap, and 5MB cap so clients never hit 403 hotlink blocks.
 func (s *Server) handleArticleImageProxy(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	rawImgURL := strings.TrimSpace(q.Get("url"))
@@ -259,12 +298,13 @@ func (s *Server) handleArticleImageProxy(w http.ResponseWriter, r *http.Request)
 	sig := strings.TrimSpace(q.Get("sig"))
 
 	exp, err := strconv.ParseInt(expStr, 10, 64)
-	if rawImgURL == "" || err != nil || sig == "" || time.Now().Unix() > exp {
+	if rawImgURL == "" || err != nil || sig == "" || time.Now().Unix() > exp ||
+		strings.ContainsRune(rawImgURL, 0) || strings.ContainsRune(ref, 0) {
 		http.Error(w, "invalid or expired image signature", http.StatusForbidden)
 		return
 	}
 	expected := s.signArticleImage(rawImgURL, ref, exp)
-	if !hmac.Equal([]byte(sig), []byte(expected)) {
+	if expected == "" || !hmac.Equal([]byte(sig), []byte(expected)) {
 		http.Error(w, "invalid image signature", http.StatusForbidden)
 		return
 	}
@@ -273,6 +313,22 @@ func (s *Server) handleArticleImageProxy(w http.ResponseWriter, r *http.Request)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		http.Error(w, "invalid image url", http.StatusBadRequest)
 		return
+	}
+
+	if s.imageProxySem != nil {
+		waitTimer := time.NewTimer(3 * time.Second)
+		select {
+		case s.imageProxySem <- struct{}{}:
+			waitTimer.Stop()
+			defer func() { <-s.imageProxySem }()
+		case <-r.Context().Done():
+			waitTimer.Stop()
+			http.Error(w, "request canceled", http.StatusRequestTimeout)
+			return
+		case <-waitTimer.C:
+			http.Error(w, "image proxy busy", http.StatusServiceUnavailable)
+			return
+		}
 	}
 
 	reqCtx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
@@ -310,17 +366,15 @@ func (s *Server) handleArticleImageProxy(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
-	if ct == "" || ct == "application/octet-stream" {
-		ct = strings.ToLower(http.DetectContentType(data))
-	}
-	if !strings.HasPrefix(ct, "image/") || strings.Contains(ct, "svg") {
+	ct, ok := sniffAllowedImageMIME(data)
+	if !ok {
 		http.Error(w, "unsupported image type", http.StatusUnsupportedMediaType)
 		return
 	}
 
 	w.Header().Set("Content-Type", ct)
 	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)

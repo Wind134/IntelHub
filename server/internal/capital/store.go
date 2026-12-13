@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -394,24 +395,45 @@ func (r *Repo) ListWatchlist(ctx context.Context, market string) ([]WatchItem, e
 	return list, rows.Err()
 }
 
+var reWatchItemCode = regexp.MustCompile(`^[A-Za-z0-9._-]{1,20}$`)
+
 func (r *Repo) UpsertWatchItem(ctx context.Context, w WatchItem) error {
 	w.Market = strings.TrimSpace(w.Market)
 	w.Code = strings.TrimSpace(w.Code)
 	w.Name = strings.TrimSpace(w.Name)
+	w.Category = strings.TrimSpace(w.Category)
 	if w.Market == "" || w.Code == "" {
 		return fmt.Errorf("market and code are required")
 	}
-	if w.Market == "us_inst" {
+	if !reWatchItemCode.MatchString(w.Code) {
+		return fmt.Errorf("invalid watchlist code format")
+	}
+	if strings.ContainsAny(w.Name, "<>") || strings.ContainsAny(w.Category, "<>") {
+		return fmt.Errorf("name and category must not contain '<' or '>'")
+	}
+	switch w.Market {
+	case "us_inst":
 		w.Code = padCIK(w.Code)
 		w.Exchange = "US"
-	} else if w.Market == "hk_stock" {
+	case "hk_stock":
 		w.Code = padHKCode(w.Code)
 		w.Exchange = "HK"
-	} else if w.Market == "cn_etf" {
+	case "cn_etf":
 		w.Exchange = inferCNETFExchange(w.Code)
+	default:
+		return fmt.Errorf("unsupported market: %s", w.Market)
+	}
+	if !reWatchItemCode.MatchString(w.Code) {
+		return fmt.Errorf("invalid normalized watchlist code")
 	}
 	if w.Name == "" {
 		w.Name = w.Code
+	}
+	if runes := []rune(w.Name); len(runes) > 80 {
+		w.Name = string(runes[:80])
+	}
+	if runes := []rune(w.Category); len(runes) > 40 {
+		w.Category = string(runes[:40])
 	}
 	r.st.LockWrite()
 	defer r.st.UnlockWrite()

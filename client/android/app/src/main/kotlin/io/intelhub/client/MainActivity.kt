@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.Display
@@ -23,8 +24,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
-import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -149,7 +150,12 @@ class MainActivity : FlutterActivity() {
         return try {
             val existing = ks.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry
             existing?.secretKey ?: generateKeystoreKey()
-        } catch (_: Exception) {
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            if (ks.containsAlias(keyAlias)) {
+                ks.deleteEntry(keyAlias)
+            }
+            generateKeystoreKey()
+        } catch (_: UnrecoverableKeyException) {
             if (ks.containsAlias(keyAlias)) {
                 ks.deleteEntry(keyAlias)
             }
@@ -161,7 +167,9 @@ class MainActivity : FlutterActivity() {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         try {
             cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey())
-        } catch (_: Exception) {
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            cipher.init(Cipher.ENCRYPT_MODE, resetKeystoreKey())
+        } catch (_: UnrecoverableKeyException) {
             cipher.init(Cipher.ENCRYPT_MODE, resetKeystoreKey())
         }
         val iv = cipher.iv
@@ -310,8 +318,13 @@ class MainActivity : FlutterActivity() {
                         }
                         "installApk" -> {
                             val path = call.argument<String>("path") ?: ""
-                            val apkFile = File(path)
-                            if (!apkFile.exists()) {
+                            val otaDir = File(cacheDir, "ota").canonicalFile
+                            val apkFile = File(path).canonicalFile
+                            val isAllowedApk = apkFile.parentFile == otaDir &&
+                                apkFile.name.lowercase().endsWith(".apk")
+                            if (!isAllowedApk) {
+                                result.error("INVALID_APK_PATH", "仅允许安装应用私有更新目录中的 APK 文件", null)
+                            } else if (!apkFile.exists() || !apkFile.isFile) {
                                 result.error("APK_NOT_FOUND", "安装包文件不存在", null)
                             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
                                 val permIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {

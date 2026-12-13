@@ -19,6 +19,7 @@ import {
 } from '../api';
 import { EChartBox } from '../components/EChartBox';
 import { MobileSortBar, SortDir, SortOption, SortTh, toggleSort } from '../components/SortControl';
+import { escapeHtml, isSafeHttpsUrl } from '../utils/html';
 
 type USSortKey = 'holder_count' | 'total_filing_usd' | 'aggregate_flow_usd';
 
@@ -121,7 +122,7 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
     const qs = new URLSearchParams({ asset_class: assetFilter });
     if (selectedDate) qs.set('report_date', selectedDate);
     apiFetch<{ report_dates: string[]; holdings: US13FHolding[] }>(
-      `/api/capital/us/institutions/${activeCik}?${qs.toString()}`
+      `/api/capital/us/institutions/${encodeURIComponent(activeCik)}?${qs.toString()}`
     )
       .then((res) => {
         if (!active) return;
@@ -179,9 +180,10 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
         formatter: (params: any) => {
-          const p = params[0];
-          const item = rows[p.dataIndex];
-          return `<div style="font-size:12px"><strong>${item.issuer_name}</strong> (${item.ticker})<br/>机构合力估算净流向：<b>${fmtUSD(item.aggregate_flow_usd, true)}</b><br/>增持 ${item.add_count} 家 · 减持 ${item.reduce_count} 家</div>`;
+          const p = params?.[0];
+          const item = p ? rows[p.dataIndex] : undefined;
+          if (!p || !item) return '';
+          return `<div style="font-size:12px"><strong>${escapeHtml(item.issuer_name)}</strong> (${escapeHtml(item.ticker)})<br/>机构合力估算净流向：<b>${escapeHtml(fmtUSD(item.aggregate_flow_usd, true))}</b><br/>增持 ${escapeHtml(String(item.add_count))} 家 · 减持 ${escapeHtml(String(item.reduce_count))} 家</div>`;
         },
       },
       grid: { left: 8, right: 16, top: 14, bottom: 8, containLabel: true },
@@ -445,11 +447,11 @@ export const USMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
                   <span>正股总规模：{fmtUSD(activeInst.total_value_usd)}</span>
                   <span>正股 {activeInst.position_count} 只 · 隔离期权 {activeInst.option_count} 条</span>
                   <span>申报日：{activeInst.filing_date}</span>
-                  {activeInst.source_url && (
+                  {isSafeHttpsUrl(activeInst.source_url) && (
                     <a
                       href={activeInst.source_url}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
                     >
                       SEC 原始 XML <ExternalLink className="w-3 h-3" />

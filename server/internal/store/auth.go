@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -24,12 +25,16 @@ import (
 const (
 	pbkdf2Iterations     = 210000
 	sessionTTL           = 30 * 24 * time.Hour
+	sessionMaxLifetime   = 90 * 24 * time.Hour
 	emailCodeMaxAttempts = 5
 
 	// DummyPasswordHash matches the real PBKDF2 cost so unknown usernames take
 	// the same verification time as existing accounts.
 	DummyPasswordHash = "pbkdf2_sha256$210000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
+
+// pbkdf2Sem bounds concurrent PBKDF2 verifications to prevent CPU starvation DoS.
+var pbkdf2Sem = make(chan struct{}, 8)
 
 type UserAccount struct {
 	ID             int64  `json:"id"`
@@ -185,8 +190,25 @@ func HashPassword(password string) (string, error) {
 	), nil
 }
 
-// VerifyPassword performs a constant-time PBKDF2-HMAC-SHA256 verification.
+// VerifyPassword performs a constant-time PBKDF2-HMAC-SHA256 verification under the concurrency cap.
 func VerifyPassword(password, encoded string) bool {
+	pbkdf2Sem <- struct{}{}
+	defer func() { <-pbkdf2Sem }()
+	return verifyPasswordRaw(password, encoded)
+}
+
+// VerifyPasswordContext performs bounded PBKDF2 verification while respecting request cancellation.
+func VerifyPasswordContext(ctx context.Context, password, encoded string) bool {
+	select {
+	case pbkdf2Sem <- struct{}{}:
+		defer func() { <-pbkdf2Sem }()
+	case <-ctx.Done():
+		return false
+	}
+	return verifyPasswordRaw(password, encoded)
+}
+
+func verifyPasswordRaw(password, encoded string) bool {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 4 || parts[0] != "pbkdf2_sha256" {
 		return false
@@ -329,11 +351,23 @@ func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// ErrInitialSetupComplete indicates keyless registration was attempted after an account already exists.
+var ErrInitialSetupComplete = errors.New("未配置 INTEL_API_TOKEN，已有账号时禁止无密钥注册")
+
 func (s *Store) CreateUser(ctx context.Context, username, displayName, password string) (*UserAccount, error) {
-	return s.CreateUserWithEmail(ctx, username, displayName, "", password)
+	return s.createUserWithEmail(ctx, username, displayName, "", password, false)
 }
 
 func (s *Store) CreateUserWithEmail(ctx context.Context, username, displayName, email, password string) (*UserAccount, error) {
+	return s.createUserWithEmail(ctx, username, displayName, email, password, false)
+}
+
+// CreateInitialUserWithEmail atomically creates the first user only when the users table is empty.
+func (s *Store) CreateInitialUserWithEmail(ctx context.Context, username, displayName, email, password string) (*UserAccount, error) {
+	return s.createUserWithEmail(ctx, username, displayName, email, password, true)
+}
+
+func (s *Store) createUserWithEmail(ctx context.Context, username, displayName, email, password string, requireEmpty bool) (*UserAccount, error) {
 	username = strings.ToLower(strings.TrimSpace(username))
 	if len(username) < 2 || len(username) > 40 {
 		return nil, fmt.Errorf("用户名长度需在 2~40 个字符之间")
@@ -369,12 +403,41 @@ func (s *Store) CreateUserWithEmail(ctx context.Context, username, displayName, 
 	now := time.Now().Unix()
 
 	s.writeMu.Lock()
-	res, err := s.writeDB.ExecContext(ctx, `
-		INSERT INTO users (username, display_name, email, email_verified, password_hash, enc_salt, preferences_enc, created_at, updated_at)
-		VALUES (?, ?, ?, 0, ?, ?, '', ?, ?)
-	`, username, strings.TrimSpace(displayName), normEmail, pwHash, encSalt, now, now)
+	var res sql.Result
+	if requireEmpty {
+		var tx *sql.Tx
+		tx, err = s.writeDB.BeginTx(ctx, nil)
+		if err == nil {
+			var n int
+			if qerr := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n); qerr != nil {
+				_ = tx.Rollback()
+				err = qerr
+			} else if n > 0 {
+				_ = tx.Rollback()
+				err = ErrInitialSetupComplete
+			} else {
+				res, err = tx.ExecContext(ctx, `
+					INSERT INTO users (username, display_name, email, email_verified, password_hash, enc_salt, preferences_enc, created_at, updated_at)
+					VALUES (?, ?, ?, 0, ?, ?, '', ?, ?)
+				`, username, strings.TrimSpace(displayName), normEmail, pwHash, encSalt, now, now)
+				if err != nil {
+					_ = tx.Rollback()
+				} else {
+					err = tx.Commit()
+				}
+			}
+		}
+	} else {
+		res, err = s.writeDB.ExecContext(ctx, `
+			INSERT INTO users (username, display_name, email, email_verified, password_hash, enc_salt, preferences_enc, created_at, updated_at)
+			VALUES (?, ?, ?, 0, ?, ?, '', ?, ?)
+		`, username, strings.TrimSpace(displayName), normEmail, pwHash, encSalt, now, now)
+	}
 	s.writeMu.Unlock()
 	if err != nil {
+		if errors.Is(err, ErrInitialSetupComplete) {
+			return nil, err
+		}
 		lower := strings.ToLower(err.Error())
 		if strings.Contains(lower, "unique") {
 			if strings.Contains(lower, "email") {
@@ -506,7 +569,7 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, deviceName, pla
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, _ = s.writeDB.ExecContext(ctx, `DELETE FROM user_sessions WHERE expires_at < ?`, now)
+	_, _ = s.writeDB.ExecContext(ctx, `DELETE FROM user_sessions WHERE expires_at < ? OR created_at < ?`, now, now-int64(sessionMaxLifetime.Seconds()))
 	_, err := s.writeDB.ExecContext(ctx, `
 		INSERT INTO user_sessions (user_id, token_hash, device_name, platform, expires_at, last_used_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -534,9 +597,24 @@ func (s *Store) ValidateSessionToken(ctx context.Context, rawToken string) (*Use
 	if err != nil {
 		return nil, err
 	}
-	// Rolling session renewal if more than 24h since last refresh.
+	// Enforce absolute max lifetime (90d from creation) alongside 30d rolling expiry.
+	absExp := sess.CreatedAt + int64(sessionMaxLifetime.Seconds())
+	if sess.CreatedAt > 0 && now >= absExp {
+		if !s.IsReadOnly() {
+			rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			s.writeMu.Lock()
+			_, _ = s.writeDB.ExecContext(rctx, `DELETE FROM user_sessions WHERE id = ?`, sess.ID)
+			s.writeMu.Unlock()
+			cancel()
+		}
+		return nil, sql.ErrNoRows
+	}
+	// Rolling session renewal if more than 24h since last refresh, capped at absolute lifetime.
 	if !s.IsReadOnly() && now-sess.LastUsedAt > 86400 {
 		newExp := time.Now().Add(sessionTTL).Unix()
+		if sess.CreatedAt > 0 && newExp > absExp {
+			newExp = absExp
+		}
 		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		s.writeMu.Lock()
 		_, uerr := s.writeDB.ExecContext(rctx, `UPDATE user_sessions SET last_used_at = ?, expires_at = ? WHERE id = ?`, now, newExp, sess.ID)
@@ -582,9 +660,15 @@ var ErrCodeCooldown = errors.New("verification code cooldown")
 // ErrCodeInvalid indicates a missing, expired, exhausted, or mismatched verification code.
 var ErrCodeInvalid = errors.New("verification code invalid")
 
-func hashVerificationCode(purpose, email, code string) string {
-	sum := sha256.Sum256([]byte(purpose + ":" + strings.ToLower(strings.TrimSpace(email)) + ":" + strings.TrimSpace(code)))
-	return hex.EncodeToString(sum[:])
+func hashVerificationCode(secret, purpose, email, code string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("email-code-v2\x00"))
+	mac.Write([]byte(purpose))
+	mac.Write([]byte("\x00"))
+	mac.Write([]byte(strings.ToLower(strings.TrimSpace(email))))
+	mac.Write([]byte("\x00"))
+	mac.Write([]byte(strings.TrimSpace(code)))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func generateSixDigitCode() (string, error) {
@@ -595,12 +679,19 @@ func generateSixDigitCode() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
-// CreateVerificationCode generates a 6-digit single-use verification code, stores only its hash,
+// CreateVerificationCode generates a 6-digit single-use verification code, stores only its HMAC-SHA256 digest,
 // enforces per-purpose cooldown, and invalidates previous unused codes for the same user & purpose.
-func (s *Store) CreateVerificationCode(ctx context.Context, userID int64, email, purpose string, ttl, cooldown time.Duration) (string, time.Duration, error) {
+func (s *Store) CreateVerificationCode(ctx context.Context, userID int64, email, purpose, hmacSecret string, ttl, cooldown time.Duration) (string, time.Duration, error) {
 	normEmail, err := NormalizeEmail(email)
 	if err != nil {
 		return "", 0, err
+	}
+	secret := strings.TrimSpace(hmacSecret)
+	if secret == "" {
+		secret, err = s.EnsureAuthMasterSecret(ctx, "")
+		if err != nil {
+			return "", 0, err
+		}
 	}
 	now := time.Now().Unix()
 
@@ -626,7 +717,7 @@ func (s *Store) CreateVerificationCode(ctx context.Context, userID int64, email,
 	if err != nil {
 		return "", 0, err
 	}
-	codeHash := hashVerificationCode(purpose, normEmail, code)
+	codeHash := hashVerificationCode(secret, purpose, normEmail, code)
 	exp := time.Now().Add(ttl).Unix()
 
 	_, _ = s.writeDB.ExecContext(ctx, `DELETE FROM email_verification_codes WHERE expires_at < ? OR used_at > 0`, now-86400)
@@ -655,7 +746,7 @@ func (s *Store) InvalidateVerificationCodes(ctx context.Context, userID int64, p
 }
 
 // VerifyAndConsumeCode checks the latest unused code for (userID, purpose, email) and consumes it on match.
-func (s *Store) VerifyAndConsumeCode(ctx context.Context, userID int64, email, purpose, code string) error {
+func (s *Store) VerifyAndConsumeCode(ctx context.Context, userID int64, email, purpose, code, hmacSecret string) error {
 	normEmail, err := NormalizeEmail(email)
 	if err != nil {
 		return ErrCodeInvalid
@@ -663,6 +754,13 @@ func (s *Store) VerifyAndConsumeCode(ctx context.Context, userID int64, email, p
 	cleanCode := strings.TrimSpace(code)
 	if len(cleanCode) != 6 {
 		return ErrCodeInvalid
+	}
+	secret := strings.TrimSpace(hmacSecret)
+	if secret == "" {
+		secret, err = s.EnsureAuthMasterSecret(ctx, "")
+		if err != nil {
+			return ErrCodeInvalid
+		}
 	}
 	now := time.Now().Unix()
 
@@ -686,7 +784,7 @@ func (s *Store) VerifyAndConsumeCode(ctx context.Context, userID int64, email, p
 		return ErrCodeInvalid
 	}
 
-	gotHash := hashVerificationCode(purpose, normEmail, cleanCode)
+	gotHash := hashVerificationCode(secret, purpose, normEmail, cleanCode)
 	if subtle.ConstantTimeCompare([]byte(gotHash), []byte(storedHash)) != 1 {
 		nextAttempts := attempts + 1
 		if nextAttempts >= emailCodeMaxAttempts {

@@ -5,9 +5,12 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -30,38 +33,78 @@ type WebServer struct {
 	limiter *loginLimiter
 }
 
+type loginRateBucket struct {
+	fails       int
+	windowStart time.Time
+	lockedUntil time.Time
+}
+
 type loginLimiter struct {
 	mu      sync.Mutex
-	buckets map[string]*struct {
-		fails       int
-		windowStart time.Time
-		lockedUntil time.Time
-	}
+	buckets map[string]*loginRateBucket
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{buckets: make(map[string]*struct {
-		fails       int
-		windowStart time.Time
-		lockedUntil time.Time
-	})}
+	return &loginLimiter{buckets: make(map[string]*loginRateBucket)}
 }
 
-func (l *loginLimiter) allow(ip string) (bool, time.Duration) {
+func normalizeCapitalRateKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "acct:") {
+		return s
+	}
+	if addr, err := netip.ParseAddr(s); err == nil {
+		addr = addr.Unmap()
+		if addr.Is6() {
+			return netip.PrefixFrom(addr, 64).Masked().String()
+		}
+		return addr.String()
+	}
+	return s
+}
+
+func capitalAccountKey(ident string) string {
+	s := strings.ToLower(strings.TrimSpace(ident))
+	if s == "" {
+		return ""
+	}
+	return "acct:" + s
+}
+
+func (l *loginLimiter) allow(rawKey string) (bool, time.Duration) {
+	key := normalizeCapitalRateKey(rawKey)
+	if key == "" {
+		return true, 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	l.sweepLocked(now)
-	b, ok := l.buckets[ip]
+	b, ok := l.buckets[key]
 	if !ok {
 		return true, 0
 	}
 	if now.Before(b.lockedUntil) {
 		return false, time.Until(b.lockedUntil)
 	}
-	l.sweepLocked(now)
 	if now.Sub(b.windowStart) > 15*time.Minute {
-		delete(l.buckets, ip)
+		delete(l.buckets, key)
+	}
+	return true, 0
+}
+
+func (l *loginLimiter) allowKeys(keys ...string) (bool, time.Duration) {
+	var maxWait time.Duration
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if ok, wait := l.allow(k); !ok && wait > maxWait {
+			maxWait = wait
+		}
+	}
+	if maxWait > 0 {
+		return false, maxWait
 	}
 	return true, 0
 }
@@ -70,40 +113,44 @@ func (l *loginLimiter) sweepLocked(now time.Time) {
 	if len(l.buckets) <= 1024 {
 		return
 	}
-	for ip, b := range l.buckets {
-		if now.After(b.lockedUntil) && (b.windowStart.IsZero() || now.Sub(b.windowStart) > 15*time.Minute) {
-			delete(l.buckets, ip)
+	for k, b := range l.buckets {
+		if !now.Before(b.lockedUntil) && (b.windowStart.IsZero() || now.Sub(b.windowStart) > 15*time.Minute) {
+			delete(l.buckets, k)
 		}
 	}
 	for len(l.buckets) > 1024 {
-		var oldestIP string
+		var oldestKey string
 		var oldest time.Time
-		for ip, b := range l.buckets {
-			if oldestIP == "" || b.windowStart.Before(oldest) {
-				oldestIP = ip
+		for k, b := range l.buckets {
+			// Never evict an active lockout bucket.
+			if now.Before(b.lockedUntil) {
+				continue
+			}
+			if oldestKey == "" || b.windowStart.Before(oldest) {
+				oldestKey = k
 				oldest = b.windowStart
 			}
 		}
-		if oldestIP == "" {
+		if oldestKey == "" {
 			break
 		}
-		delete(l.buckets, oldestIP)
+		delete(l.buckets, oldestKey)
 	}
 }
 
-func (l *loginLimiter) fail(ip string) {
+func (l *loginLimiter) fail(rawKey string) {
+	key := normalizeCapitalRateKey(rawKey)
+	if key == "" {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
 	l.sweepLocked(now)
-	b, ok := l.buckets[ip]
+	b, ok := l.buckets[key]
 	if !ok || now.Sub(b.windowStart) > 15*time.Minute {
-		b = &struct {
-			fails       int
-			windowStart time.Time
-			lockedUntil time.Time
-		}{windowStart: now}
-		l.buckets[ip] = b
+		b = &loginRateBucket{windowStart: now}
+		l.buckets[key] = b
 	}
 	b.fails++
 	if b.fails >= 5 {
@@ -111,10 +158,37 @@ func (l *loginLimiter) fail(ip string) {
 	}
 }
 
-func (l *loginLimiter) reset(ip string) {
+func (l *loginLimiter) failKeys(keys ...string) {
+	seen := make(map[string]struct{}, len(keys))
+	for _, k := range keys {
+		nk := normalizeCapitalRateKey(k)
+		if nk == "" {
+			continue
+		}
+		if _, dup := seen[nk]; dup {
+			continue
+		}
+		seen[nk] = struct{}{}
+		l.fail(nk)
+	}
+}
+
+func (l *loginLimiter) reset(rawKey string) {
+	key := normalizeCapitalRateKey(rawKey)
+	if key == "" {
+		return
+	}
 	l.mu.Lock()
-	delete(l.buckets, ip)
+	delete(l.buckets, key)
 	l.mu.Unlock()
+}
+
+func (l *loginLimiter) resetKeys(keys ...string) {
+	for _, k := range keys {
+		if k != "" {
+			l.reset(k)
+		}
+	}
 }
 
 func NewWebServer(cfg *config.Config, st *store.Store, engine *Engine) *WebServer {
@@ -148,7 +222,7 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/register", s.handleRegister)
-	mux.HandleFunc("POST /api/auth/logout", s.handleLogout)
+	mux.HandleFunc("POST /api/auth/logout", s.requireCSRF(false, s.handleLogout))
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
 
 	// 严格受登录态保护的三地资金流向 API（未登录一律 401 拒绝）
@@ -161,9 +235,9 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("GET /api/capital/hk/southbound", s.requireAuth(s.handleHKSouthbound))
 	mux.HandleFunc("GET /api/capital/hk/stocks/{code}", s.requireAuth(s.handleHKStockDetail))
 	mux.HandleFunc("GET /api/capital/watchlist", s.requireAuth(s.handleListWatchlist))
-	mux.HandleFunc("POST /api/capital/watchlist", s.requireAuth(s.handleAddWatchlist))
-	mux.HandleFunc("DELETE /api/capital/watchlist/{market}/{code}", s.requireAuth(s.handleDeleteWatchlist))
-	mux.HandleFunc("POST /api/capital/sync", s.requireAuth(s.handleTriggerSync))
+	mux.HandleFunc("POST /api/capital/watchlist", s.requireCSRF(true, s.requireAuth(s.handleAddWatchlist)))
+	mux.HandleFunc("DELETE /api/capital/watchlist/{market}/{code}", s.requireCSRF(false, s.requireAuth(s.handleDeleteWatchlist)))
+	mux.HandleFunc("POST /api/capital/sync", s.requireCSRF(true, s.requireAuth(s.handleTriggerSync)))
 
 	// 静态前端资源（SPA fallback，前端路由内强制未登录仅展示登录页，且所有数据接口严格 401）
 	sub, err := fs.Sub(embeddedWebFS, "webdist")
@@ -179,9 +253,12 @@ func (s *WebServer) Handler() http.Handler {
 				clean = "index.html"
 			}
 			if f, err := sub.Open(clean); err == nil {
+				stat, serr := f.Stat()
 				f.Close()
-				fileSrv.ServeHTTP(w, r)
-				return
+				if serr == nil && !stat.IsDir() {
+					fileSrv.ServeHTTP(w, r)
+					return
+				}
 			}
 			// SPA History fallback
 			idx, err := fs.ReadFile(sub, "index.html")
@@ -194,7 +271,50 @@ func (s *WebServer) Handler() http.Handler {
 			_, _ = w.Write(idx)
 		})
 	}
-	return withMaxBody(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux), 1<<20)
+	return withCapitalSecurityHeaders(withMaxBody(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux), 1<<20))
+}
+
+func withCapitalSecurityHeaders(next http.Handler) http.Handler {
+	const csp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", csp)
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		if isHTTPSRequest(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *WebServer) requireCSRF(requireJSONBody bool, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+			u, err := url.Parse(origin)
+			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "CSRF origin mismatch"})
+				return
+			}
+		}
+		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "CSRF cross-site request blocked"})
+			return
+		}
+		ct := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]))
+		hasFetchHeader := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Requested-With")), "fetch")
+		if requireJSONBody {
+			if ct != "application/json" && !hasFetchHeader {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "CSRF content-type check failed"})
+				return
+			}
+		} else if (ct == "application/x-www-form-urlencoded" || ct == "multipart/form-data" || ct == "text/plain") && !hasFetchHeader {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "CSRF form submission blocked"})
+			return
+		}
+		next(w, r)
+	}
 }
 
 type sessCtxKey struct{}
@@ -246,9 +366,27 @@ func (s *WebServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效请求"})
 		return
 	}
-	user, err := s.store.GetUserByUsername(r.Context(), req.Username)
-	if err != nil || !store.VerifyPassword(req.Password, user.PasswordHash) {
-		s.limiter.fail(ip)
+	acctKey := capitalAccountKey(req.Username)
+	if ok, wait := s.limiter.allowKeys(ip, acctKey); !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试"})
+		return
+	}
+	user, err := s.store.GetUserByLogin(r.Context(), req.Username)
+	hashToVerify := store.DummyPasswordHash
+	userAcctKey := ""
+	if err == nil && user != nil {
+		hashToVerify = user.PasswordHash
+		userAcctKey = capitalAccountKey(user.Username)
+		if userAcctKey != "" && userAcctKey != acctKey {
+			if ok, wait := s.limiter.allow(userAcctKey); !ok {
+				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试"})
+				return
+			}
+		}
+	}
+	passwordOK := store.VerifyPasswordContext(r.Context(), req.Password, hashToVerify)
+	if err != nil || user == nil || !passwordOK {
+		s.limiter.failKeys(ip, acctKey, userAcctKey)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "用户名或密码错误"})
 		return
 	}
@@ -257,7 +395,7 @@ func (s *WebServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "创建会话失败"})
 		return
 	}
-	s.limiter.reset(ip)
+	s.limiter.resetKeys(ip, acctKey, userAcctKey)
 	setSessionCookie(w, r, tok, exp)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": user})
 }
@@ -278,25 +416,25 @@ func (s *WebServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expected := strings.TrimSpace(s.cfg.Server.APIToken)
+	var (
+		user *store.UserAccount
+		err  error
+	)
 	if expected != "" {
 		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.SetupKey)), []byte(expected)) != 1 {
 			s.limiter.fail(ip)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "注册邀请密钥（服务器 INTEL_API_TOKEN）校验失败"})
 			return
 		}
+		user, err = s.store.CreateUser(r.Context(), req.Username, req.Username, req.Password)
 	} else {
-		n, err := s.store.CountUsers(r.Context())
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法校验注册状态"})
-			return
-		}
-		if n > 0 {
+		user, err = s.store.CreateInitialUserWithEmail(r.Context(), req.Username, req.Username, "", req.Password)
+		if errors.Is(err, store.ErrInitialSetupComplete) {
 			s.limiter.fail(ip)
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "未配置 INTEL_API_TOKEN，已有账号时禁止无密钥注册"})
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return
 		}
 	}
-	user, err := s.store.CreateUser(r.Context(), req.Username, req.Username, req.Password)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -321,7 +459,8 @@ func (s *WebServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPSRequest(r),
+		SameSite: http.SameSiteStrictMode,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -537,16 +676,22 @@ func (s *WebServer) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isHTTPSRequest(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	return isLoopbackRemote(r) && strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+}
+
 func setSessionCookie(w http.ResponseWriter, r *http.Request, tok string, expUnix int64) {
-	isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    tok,
 		Path:     "/",
 		Expires:  time.Unix(expUnix, 0),
 		HttpOnly: true,
-		Secure:   isHTTPS,
-		SameSite: http.SameSiteLaxMode,
+		Secure:   isHTTPSRequest(r),
+		SameSite: http.SameSiteStrictMode,
 	})
 }
 
@@ -569,10 +714,12 @@ func reqIP(r *http.Request) string {
 			return cf
 		}
 		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			if first, _, ok := strings.Cut(xff, ","); ok {
-				return strings.TrimSpace(first)
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if hop := strings.TrimSpace(parts[i]); hop != "" {
+					return hop
+				}
 			}
-			return xff
 		}
 	}
 	if host := remoteHost(r); host != "" {

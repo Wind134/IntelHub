@@ -5,9 +5,33 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var validSystemdUnitRe = regexp.MustCompile(`^[A-Za-z0-9@._-]{1,128}$`)
+
+// shellSingleQuote safely wraps a remote POSIX shell argument in single quotes.
+// Preserves a leading "~/" home prefix while strictly quoting the remainder.
+func shellSingleQuote(s string) string {
+	if s == "~" {
+		return "$HOME"
+	}
+	if strings.HasPrefix(s, "~/") {
+		rest := s[2:]
+		return "$HOME/'" + strings.ReplaceAll(rest, "'", `'\''`) + "'"
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func validateSystemdUnit(unit string) (string, error) {
+	u := strings.TrimSpace(unit)
+	if !validSystemdUnitRe.MatchString(u) {
+		return "", fmt.Errorf("invalid systemd unit name: %q", unit)
+	}
+	return u, nil
+}
 
 // SSHFencer runs non-interactive SSH commands over wg0 to stop active primary writes.
 type SSHFencer struct {
@@ -98,18 +122,27 @@ func (f *SSHFencer) FencePrimary(ctx context.Context) (FenceResult, error) {
 	}
 
 	var units []string
-	if f.PrimaryUnit != "" {
-		units = append(units, f.PrimaryUnit)
+	if strings.TrimSpace(f.PrimaryUnit) != "" {
+		u, err := validateSystemdUnit(f.PrimaryUnit)
+		if err != nil {
+			return FenceResult{}, err
+		}
+		units = append(units, shellSingleQuote(u))
 	}
-	if f.LitestreamSvc != "" {
-		units = append(units, f.LitestreamSvc)
+	if strings.TrimSpace(f.LitestreamSvc) != "" {
+		u, err := validateSystemdUnit(f.LitestreamSvc)
+		if err != nil {
+			return FenceResult{}, err
+		}
+		units = append(units, shellSingleQuote(u))
 	}
 	if len(units) == 0 {
 		return FenceResult{Detail: "no primary units configured"}, nil
 	}
 
 	joined := strings.Join(units, " ")
-	remoteCmd := fmt.Sprintf("systemctl --user stop %s 2>&1; echo __STATE__:$(systemctl --user is-active %s 2>&1 || true)", joined, f.PrimaryUnit)
+	primaryQuoted := units[0]
+	remoteCmd := fmt.Sprintf("systemctl --user stop %s 2>&1; echo __STATE__:$(systemctl --user is-active %s 2>&1 || true)", joined, primaryQuoted)
 	out, err := f.RunCommand(ctx, remoteCmd)
 	if err != nil {
 		// Unreachable SSH (exit 255 or timeout) is expected when the primary node lost power or network.

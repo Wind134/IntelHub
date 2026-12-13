@@ -11,6 +11,7 @@ import '../core/api_client.dart';
 import '../core/auth_screen.dart';
 import '../core/models.dart';
 import '../core/updater.dart';
+import '../core/url_safety.dart';
 import '../platform/fcm_service.dart';
 import '../platform/native_notifier.dart';
 import '../platform/secure_vault.dart';
@@ -458,8 +459,10 @@ class IntelWorkspaceStore extends ChangeNotifier {
     final legacyTok = prefs.getString('api_token') ?? '';
     if (savedTok.isEmpty && legacyTok.isNotEmpty) {
       savedTok = legacyTok;
-      await SecureVault.instance.write('auth_token', savedTok);
-      await prefs.remove('api_token');
+      final written = await SecureVault.instance.write('auth_token', savedTok);
+      if (written) {
+        await prefs.remove('api_token');
+      }
     }
     loggedInUser = prefs.getString('auth_username') ?? '';
     loggedInEmail = prefs.getString('auth_email') ?? '';
@@ -943,7 +946,10 @@ class IntelWorkspaceStore extends ChangeNotifier {
     await prefs.setString('auth_username', res.username);
     await prefs.setString('auth_email', res.email);
     await prefs.setBool('auth_email_verified', res.emailVerified);
-    await SecureVault.instance.write('auth_token', res.sessionToken);
+    final written = await SecureVault.instance.write('auth_token', res.sessionToken);
+    if (!written) {
+      onSystemMessage?.call('警告：本机安全加密存储不可用，重启应用后需重新登录');
+    }
 
     api.baseUrl = res.serverUrl;
     api.apiToken = res.sessionToken;
@@ -1345,15 +1351,17 @@ class IntelWorkspaceStore extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> openEventByCode(String code) async {
+    final cleanCode = code.trim();
+    if (!isValidEventCode(cleanCode)) return;
     if (Platform.isWindows) {
       await WindowsTrayController.instance.showMainWindow();
     }
     if (!authenticated || !sessionReady) {
-      _pendingEventCode = code;
+      _pendingEventCode = cleanCode;
       return;
     }
     try {
-      final detail = await api.fetchEventDetail(code);
+      final detail = await api.fetchEventDetail(cleanCode);
       if (_disposed || !authenticated || !sessionReady) return;
       drillStack.clear();
       selectedEvent = detail.event;
@@ -1512,7 +1520,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
   /// Per-event isolated SSE follow-up: switching events does NOT cancel in-flight generation!
   Future<void> askEventAI(IntelEvent ev, String question) async {
     final q = question.trim();
-    if (q.isEmpty) return;
+    if (q.isEmpty || !isValidEventCode(ev.eventCode)) return;
     final session = sessionFor(ev.eventCode);
     if (session.asking) return;
 
@@ -1538,7 +1546,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
 
     try {
       await for (final delta in api.streamAsk(
-        endpointPath: '/api/v1/events/${ev.eventCode}/ask',
+        endpointPath: '/api/v1/events/${Uri.encodeComponent(ev.eventCode)}/ask',
         payload: {'question': q, 'web_search': session.webSearch},
         onStatus: (st) {
           if (!_disposed && gen == session._runGen) {
@@ -1843,12 +1851,13 @@ class IntelWorkspaceStore extends ChangeNotifier {
     required String apiToken,
     required String quietHours,
   }) async {
+    final validatedUrl = validateServerBaseUrl(serverUrl, allowDebugLoopback: true);
+    if (validatedUrl == null) {
+      throw const FormatException('服务端地址必须使用 https:// 并包含有效主机名');
+    }
+
     quietHoursRange = quietHours.trim().isEmpty ? '00:30-07:30' : quietHours.trim();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('server_url', serverUrl.trim());
-    if (apiToken.trim().isNotEmpty) {
-      await SecureVault.instance.write('auth_token', apiToken.trim());
-    }
     await prefs.setInt('min_push_score', minPushScore);
     await prefs.setStringList('local_notify_categories', localNotifyCategories.toList());
     await prefs.setBool('android_keep_alive', androidKeepAlive);
@@ -1857,8 +1866,37 @@ class IntelWorkspaceStore extends ChangeNotifier {
     await prefs.setString('quiet_hours_range', quietHoursRange);
     await prefs.setBool('critical_bypass_quiet', criticalBypassQuiet);
 
-    api.baseUrl = serverUrl.trim();
-    api.apiToken = apiToken.trim();
+    final originChanged = _normUrl(validatedUrl) != _normUrl(api.baseUrl);
+    final trimmedToken = apiToken.trim();
+
+    if (originChanged) {
+      await prefs.setString('server_url', validatedUrl);
+      if (isLegacyAuth && trimmedToken.isNotEmpty && trimmedToken != api.apiToken.trim()) {
+        final ok = await SecureVault.instance.write('auth_token', trimmedToken);
+        if (!ok) {
+          throw const FileSystemException('本机安全凭据库写入失败，未切换节点');
+        }
+        await _clearSessionData(prefs);
+        api.baseUrl = validatedUrl;
+        api.apiToken = trimmedToken;
+      } else {
+        // Never send an existing session token to a different server origin.
+        api.baseUrl = validatedUrl;
+        await handleLogout(remote: false, message: '服务端地址已变更，请在新节点重新登录');
+        return '服务端地址已更新，请重新登录新节点';
+      }
+    } else {
+      await prefs.setString('server_url', validatedUrl);
+      api.baseUrl = validatedUrl;
+      if (isLegacyAuth && trimmedToken.isNotEmpty) {
+        final ok = await SecureVault.instance.write('auth_token', trimmedToken);
+        if (!ok) {
+          throw const FileSystemException('本机安全凭据库写入失败，未保存 Token');
+        }
+        api.apiToken = trimmedToken;
+      }
+    }
+
     connectWebSocket();
     _startFallbackPoller();
     if (Platform.isAndroid) {

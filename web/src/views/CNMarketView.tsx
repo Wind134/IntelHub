@@ -20,6 +20,7 @@ import {
 } from '../api';
 import { EChartBox } from '../components/EChartBox';
 import { MobileSortBar, SortDir, SortOption, SortTh, toggleSort } from '../components/SortControl';
+import { escapeHtml } from '../utils/html';
 
 type WindowKey = '1d' | '5d' | '20d' | '60d';
 type CNSortKey = 'total_aum_yi' | 'gov_mtm_value_yi' | 'flow_1d_yi' | 'flow_5d_yi' | 'flow_20d_yi' | 'flow_60d_yi' | 'vol_ratio_20';
@@ -163,7 +164,7 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
     const reqId = ++detailReqRef.current;
     setSelected(etf);
     setDetailLoading(true);
-    apiFetch<{ series: CNETFDaily[]; holders: CNETFHolder[] }>(`/api/capital/cn/etfs/${etf.code}`)
+    apiFetch<{ series: CNETFDaily[]; holders: CNETFHolder[] }>(`/api/capital/cn/etfs/${encodeURIComponent(etf.code)}`)
       .then((res) => {
         if (reqId !== detailReqRef.current) return;
         setDetailSeries(res.series ?? []);
@@ -243,9 +244,10 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
         formatter: (params: any) => {
-          const p = params[0];
-          const item = top[p.dataIndex];
-          return `<div style="font-size:12px"><strong>${item.name}</strong> (${item.code})<br/>净申赎：<b>${fmtRMBYi(p.value, true)}</b><br/>国家队重估：${fmtRMBYi(item.gov_mtm_value_yi)}</div>`;
+          const p = params?.[0];
+          const item = p ? top[p.dataIndex] : undefined;
+          if (!p || !item) return '';
+          return `<div style="font-size:12px"><strong>${escapeHtml(item.name)}</strong> (${escapeHtml(item.code)})<br/>净申赎：<b>${escapeHtml(fmtRMBYi(p.value, true))}</b><br/>国家队重估：${escapeHtml(fmtRMBYi(item.gov_mtm_value_yi))}</div>`;
         },
       },
       grid: { left: 8, right: 16, top: 18, bottom: 8, containLabel: true },
@@ -297,7 +299,7 @@ export const CNMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
           if (!pt) return '';
           const dVal = trendScope === 'core' ? pt.core_daily_flow_yi : pt.daily_flow_yi;
           const cVal = trendScope === 'core' ? pt.core_cumulative_yi : pt.cumulative_yi;
-          return `<div style="font-size:12px"><strong>${pt.trade_date}</strong><br/>当日净申赎：<b>${fmtRMBYi(dVal, true)}</b><br/>累计申购趋势：<b>${fmtRMBYi(cVal, true)}</b></div>`;
+          return `<div style="font-size:12px"><strong>${escapeHtml(pt.trade_date)}</strong><br/>当日净申赎：<b>${escapeHtml(fmtRMBYi(dVal, true))}</b><br/>累计申购趋势：<b>${escapeHtml(fmtRMBYi(cVal, true))}</b></div>`;
         },
       },
       legend: {

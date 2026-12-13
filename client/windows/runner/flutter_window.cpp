@@ -85,6 +85,9 @@ std::optional<std::string> DpapiDecrypt(const std::string& cipher_b64) {
   }
   std::string plain(reinterpret_cast<const char*>(out_blob.pbData),
                     out_blob.cbData);
+  if (out_blob.pbData && out_blob.cbData > 0) {
+    ::SecureZeroMemory(out_blob.pbData, out_blob.cbData);
+  }
   ::LocalFree(out_blob.pbData);
   return plain;
 }
@@ -217,6 +220,9 @@ bool FlutterWindow::OnCreate() {
               auto dec = DpapiDecrypt(*s);
               if (dec) {
                 result->Success(flutter::EncodableValue(*dec));
+                if (!dec->empty()) {
+                  ::SecureZeroMemory(dec->data(), dec->size());
+                }
                 return;
               }
             }

@@ -21,6 +21,7 @@ import {
 } from '../api';
 import { EChartBox } from '../components/EChartBox';
 import { MobileSortBar, SortDir, SortOption, SortTh, toggleSort } from '../components/SortControl';
+import { escapeHtml } from '../utils/html';
 
 type HKSortKey = 'hold_value_hkd_yi' | 'share_delta' | 'net_flow_hkd_yi' | 'flow_5d_hkd_yi';
 
@@ -124,7 +125,7 @@ export const HKMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
       southbound: HKSouthboundDaily[];
       ccass_snapshots: HKCCASSSnapshot[];
       top_brokers: HKBrokerPosition[];
-    }>(`/api/capital/hk/stocks/${code}`)
+    }>(`/api/capital/hk/stocks/${encodeURIComponent(code)}`)
       .then((res) => {
         if (reqId !== detailReqRef.current) return;
         setDetailSB(res.southbound ?? []);
@@ -168,9 +169,10 @@ export const HKMarketView: React.FC<Props> = ({ dark, refreshTick }) => {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
         formatter: (params: any) => {
-          const p = params[0];
-          const it = merged[p.dataIndex];
-          return `<div style="font-size:12px"><strong>${it.name}</strong> (${it.code}.HK)<br/>南向估算净流向：<b>${fmtHKDYi(p.value, true)}</b><br/>持股比例：${it.hold_ratio_pct.toFixed(2)}%</div>`;
+          const p = params?.[0];
+          const it = p ? merged[p.dataIndex] : undefined;
+          if (!p || !it) return '';
+          return `<div style="font-size:12px"><strong>${escapeHtml(it.name)}</strong> (${escapeHtml(it.code)}.HK)<br/>南向估算净流向：<b>${escapeHtml(fmtHKDYi(p.value, true))}</b><br/>持股比例：${escapeHtml(it.hold_ratio_pct.toFixed(2))}%</div>`;
         },
       },
       grid: { left: 8, right: 16, top: 14, bottom: 8, containLabel: true },
