@@ -29,6 +29,7 @@ class BriefingView extends StatefulWidget {
 class _BriefingViewState extends State<BriefingView> {
   final ScrollController _listCtrl = ScrollController();
   final ScrollController _readerCtrl = ScrollController();
+  final Map<int, String> _previewCache = <int, String>{};
 
   @override
   void initState() {
@@ -53,14 +54,16 @@ class _BriefingViewState extends State<BriefingView> {
     });
   }
 
-  String _digestPreview(String md) {
-    final lines = md
-        .split('\n')
-        .map((l) => l.replaceAll(RegExp(r'^[#>\-\*\d\.\s]+'), '').replaceAll('**', '').trim())
-        .where((l) => l.length >= 6 && !l.startsWith('|') && !l.startsWith('---'))
-        .toList();
-    if (lines.isEmpty) return '';
-    return lines.take(2).join(' · ');
+  String _digestPreview(DailyDigest digest) {
+    return _previewCache.putIfAbsent(digest.id, () {
+      final lines = digest.contentMd
+          .split('\n')
+          .map((l) => l.replaceAll(RegExp(r'^[#>\-\*\d\.\s]+'), '').replaceAll('**', '').trim())
+          .where((l) => l.length >= 6 && !l.startsWith('|') && !l.startsWith('---'))
+          .toList();
+      if (lines.isEmpty) return '';
+      return lines.take(2).join(' · ');
+    });
   }
 
   Future<void> _generateToday() async {
@@ -78,34 +81,43 @@ class _BriefingViewState extends State<BriefingView> {
         builder: (ctx) {
           final t = ctx.intelTokens;
           return Scaffold(
-            backgroundColor: t.micaBg,
+            backgroundColor: t.cardBg,
             appBar: AppBar(
-              backgroundColor: t.micaBg,
+              backgroundColor: t.cardBg,
               surfaceTintColor: Colors.transparent,
-              title: Text(digest.digestDate, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              titleSpacing: 0,
+              title: Row(
+                children: [
+                  Text(
+                    digest.digestDate,
+                    style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: t.accentSoft,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '${digest.eventCount} 条重点',
+                      style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: t.accent),
+                    ),
+                  ),
+                ],
+              ),
             ),
             body: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 36),
               children: [
                 Text(
                   digest.title,
-                  style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: t.textPrimary, height: 1.35),
+                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: t.textPrimary, height: 1.32),
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  '提炼 ${digest.eventCount} 条重点情报',
-                  style: TextStyle(fontSize: 12.5, color: t.textSecondary),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: t.cardBg,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: t.borderSubtle),
-                  ),
-                  child: IntelMarkdownView(data: digest.contentMd),
-                ),
+                const SizedBox(height: 10),
+                Divider(height: 1, color: t.borderSubtle),
+                const SizedBox(height: 10),
+                IntelMarkdownView(data: digest.contentMd),
               ],
             ),
           );
@@ -206,13 +218,15 @@ class _BriefingViewState extends State<BriefingView> {
                       )
                     : ListView.separated(
                         controller: _listCtrl,
-                        padding: EdgeInsets.all(widget.isDesktop ? 10 : 14),
+                        padding: widget.isDesktop
+                            ? const EdgeInsets.all(10)
+                            : const EdgeInsets.fromLTRB(12, 6, 12, 16),
                         itemCount: store.digests.length,
-                        separatorBuilder: (_, __) => SizedBox(height: widget.isDesktop ? 6 : 10),
+                        separatorBuilder: (_, __) => SizedBox(height: widget.isDesktop ? 6 : 9),
                         itemBuilder: (_, i) {
                           final d = store.digests[i];
                           final selected = widget.isDesktop && store.selectedDigest?.id == d.id;
-                          final preview = _digestPreview(d.contentMd);
+                          final preview = _digestPreview(d);
                           final cardRadius = BorderRadius.circular(widget.isDesktop ? 8 : 18);
                           return Stack(
                             children: [
@@ -241,10 +255,10 @@ class _BriefingViewState extends State<BriefingView> {
                                     },
                                     child: Padding(
                                       padding: EdgeInsets.fromLTRB(
-                                        widget.isDesktop ? 14 : 16,
-                                        widget.isDesktop ? 12 : 14,
-                                        widget.isDesktop ? 14 : 16,
-                                        widget.isDesktop ? 12 : 14,
+                                        widget.isDesktop ? 14 : 14,
+                                        widget.isDesktop ? 12 : 12,
+                                        widget.isDesktop ? 14 : 14,
+                                        widget.isDesktop ? 12 : 12,
                                       ),
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,

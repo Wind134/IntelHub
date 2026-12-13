@@ -10,6 +10,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.Display
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -30,11 +35,68 @@ class MainActivity : FlutterActivity() {
     private val secureChannelName = "io.intelhub.client/secure"
     private val keyAlias = "informationhub_local_vault_key_v1"
     private var currentRefreshRate: Float = 60.0f
+    private var highRefreshEnabled: Boolean = true
+    private var hookedSurfaceView: SurfaceView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveEdgeToEdge()
         applyHighRefreshRate(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyHighRefreshRate(highRefreshEnabled)
+    }
+
+    override fun onFlutterUiDisplayed() {
+        super.onFlutterUiDisplayed()
+        applyHighRefreshRate(highRefreshEnabled)
+    }
+
+    private fun findSurfaceView(view: View?): SurfaceView? {
+        if (view == null) return null
+        if (view is SurfaceView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val found = findSurfaceView(view.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun applySurfaceFrameRate(surface: Surface?, targetHz: Float) {
+        if (surface == null || !surface.isValid) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            surface.setFrameRate(
+                targetHz,
+                Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                Surface.CHANGE_FRAME_RATE_ALWAYS
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            surface.setFrameRate(targetHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
+        }
+    }
+
+    private fun ensureSurfaceFrameRateVote(targetHz: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val sv = hookedSurfaceView ?: findSurfaceView(window?.decorView) ?: return
+        if (hookedSurfaceView !== sv) {
+            hookedSurfaceView = sv
+            sv.holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    applySurfaceFrameRate(holder.surface, if (highRefreshEnabled) currentRefreshRate else 0f)
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    applySurfaceFrameRate(holder.surface, if (highRefreshEnabled) currentRefreshRate else 0f)
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {}
+            })
+        }
+        applySurfaceFrameRate(sv.holder.surface, targetHz)
     }
 
     private fun enableImmersiveEdgeToEdge() {
@@ -119,6 +181,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun applyHighRefreshRate(enabled: Boolean): Double {
+        highRefreshEnabled = enabled
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             return 60.0
         }
@@ -138,6 +201,7 @@ class MainActivity : FlutterActivity() {
                 lp.preferredRefreshRate = 0f
                 window.attributes = lp
                 currentRefreshRate = 60.0f
+                ensureSurfaceFrameRateVote(0f)
                 return 60.0
             }
 
@@ -154,6 +218,7 @@ class MainActivity : FlutterActivity() {
                 lp.preferredRefreshRate = bestMode.refreshRate
                 window.attributes = lp
                 currentRefreshRate = bestMode.refreshRate
+                ensureSurfaceFrameRateVote(bestMode.refreshRate)
                 return bestMode.refreshRate.toDouble()
             }
         } catch (_: Exception) {

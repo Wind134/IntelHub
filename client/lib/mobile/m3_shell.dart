@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 
 import '../core/models.dart';
 import '../desktop/winui_detail_pane.dart';
@@ -22,10 +23,11 @@ class M3Shell extends StatefulWidget {
 }
 
 class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
+  static const _kTabSpring = SpringDescription(mass: 1.0, stiffness: 360.0, damping: 38.0);
+
   final ScrollController _liveScrollCtrl = ScrollController();
 
   late final AnimationController _tabAnimCtrl;
-  late final CurvedAnimation _tabCurve;
   late int _navIndex;
   int? _fromIndex;
   double _capsuleFrom = 0.0;
@@ -39,12 +41,10 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
     _syncShellFields();
     _capsuleFrom = _navIndex.toDouble();
     _capsuleTo = _navIndex.toDouble();
-    _tabAnimCtrl = AnimationController(
+    _tabAnimCtrl = AnimationController.unbounded(
       vsync: this,
-      duration: const Duration(milliseconds: 280),
       value: 1.0,
     )..addStatusListener(_onTabAnimStatus);
-    _tabCurve = CurvedAnimation(parent: _tabAnimCtrl, curve: Curves.easeOutCubic);
 
     widget.store.addListener(_onStoreChanged);
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
@@ -54,7 +54,6 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     _tabAnimCtrl.removeStatusListener(_onTabAnimStatus);
-    _tabCurve.dispose();
     _tabAnimCtrl.dispose();
     widget.store.removeListener(_onStoreChanged);
     _liveScrollCtrl.dispose();
@@ -85,7 +84,8 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
       return;
     }
     final indexChanged = nextIndex != _navIndex;
-    final currentCapsule = _capsuleFrom + (_capsuleTo - _capsuleFrom) * _tabCurve.value;
+    final progress = _tabAnimCtrl.value.clamp(0.0, 1.0);
+    final currentCapsule = _capsuleFrom + (_capsuleTo - _capsuleFrom) * progress;
     setState(() {
       if (indexChanged) {
         if (nextReduced) {
@@ -97,7 +97,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           _fromIndex = _navIndex;
           _capsuleFrom = currentCapsule;
           _capsuleTo = nextIndex.toDouble();
-          _tabAnimCtrl.forward(from: 0.0);
+          _tabAnimCtrl.animateWith(SpringSimulation(_kTabSpring, 0.0, 1.0, 0.0));
         }
       }
       _navIndex = nextIndex;
@@ -170,7 +170,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
       body: _OpaqueSlideTabStack(
         index: _navIndex,
         fromIndex: _fromIndex,
-        animation: _tabCurve,
+        animation: _tabAnimCtrl,
         reducedMotion: _reducedMotion,
         children: [
           _ActiveAwareTabPane(
@@ -228,7 +228,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           selectedIndex: _navIndex,
           capsuleFrom: _capsuleFrom,
           capsuleTo: _capsuleTo,
-          animation: _tabCurve,
+          animation: _tabAnimCtrl,
           showLiveDot: _showLiveDot,
           reducedMotion: _reducedMotion,
           onSelected: _onTabTapped,

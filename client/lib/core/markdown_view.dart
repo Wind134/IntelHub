@@ -179,6 +179,7 @@ class IntelMarkdownView extends StatelessWidget {
     final boldWeight = t.wSemiBold;
     final regVar = t.varRegular;
     final boldVar = t.varSemiBold;
+    final isMobile = !t.isDesktopWinUI;
     final normalized = normalizeCjkMarkdown(data);
 
     return MarkdownBody(
@@ -206,26 +207,28 @@ class IntelMarkdownView extends StatelessWidget {
         }
       },
       styleSheet: MarkdownStyleSheet(
-        p: tt.bodyMedium?.copyWith(height: 1.68, fontWeight: t.wRegular, fontVariations: regVar),
-        pPadding: const EdgeInsets.only(bottom: 8),
-        h1: tt.headlineSmall?.copyWith(fontSize: 18, fontWeight: boldWeight, fontVariations: boldVar),
-        h1Padding: const EdgeInsets.only(top: 12, bottom: 6),
-        h2: tt.titleLarge?.copyWith(fontSize: 16, fontWeight: boldWeight, fontVariations: boldVar),
-        h2Padding: const EdgeInsets.only(top: 12, bottom: 6),
-        h3: tt.titleMedium?.copyWith(fontSize: 15, fontWeight: boldWeight, fontVariations: boldVar),
-        h3Padding: const EdgeInsets.only(top: 10, bottom: 4),
+        p: tt.bodyMedium?.copyWith(height: isMobile ? 1.62 : 1.68, fontWeight: t.wRegular, fontVariations: regVar),
+        pPadding: EdgeInsets.only(bottom: isMobile ? 6 : 8),
+        h1: tt.headlineSmall?.copyWith(fontSize: isMobile ? 17 : 18, fontWeight: boldWeight, fontVariations: boldVar),
+        h1Padding: EdgeInsets.only(top: isMobile ? 10 : 12, bottom: 5),
+        h2: tt.titleLarge?.copyWith(fontSize: isMobile ? 15.5 : 16, fontWeight: boldWeight, fontVariations: boldVar),
+        h2Padding: EdgeInsets.only(top: isMobile ? 10 : 12, bottom: isMobile ? 4 : 6),
+        h3: tt.titleMedium?.copyWith(fontSize: isMobile ? 14.5 : 15, fontWeight: boldWeight, fontVariations: boldVar),
+        h3Padding: EdgeInsets.only(top: isMobile ? 8 : 10, bottom: 4),
         strong: TextStyle(fontWeight: boldWeight, fontVariations: boldVar, color: cs.onSurface),
         em: TextStyle(fontStyle: FontStyle.italic, color: cs.onSurface),
         listBullet: tt.bodyMedium?.copyWith(color: cs.primary, fontWeight: boldWeight),
-        listIndent: 20,
-        blockSpacing: 8,
+        listIndent: isMobile ? 14 : 20,
+        blockSpacing: isMobile ? 6 : 8,
         a: TextStyle(
           color: cs.primary,
           decoration: TextDecoration.underline,
           decorationColor: cs.primary.withValues(alpha: 0.5),
         ),
-        blockquote: tt.bodyMedium?.copyWith(color: cs.onSurface.withValues(alpha: 0.85), height: 1.62),
-        blockquotePadding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        blockquote: tt.bodyMedium?.copyWith(color: cs.onSurface.withValues(alpha: 0.85), height: 1.58),
+        blockquotePadding: isMobile
+            ? const EdgeInsets.fromLTRB(10, 8, 10, 8)
+            : const EdgeInsets.fromLTRB(14, 10, 14, 10),
         blockquoteDecoration: BoxDecoration(
           color: cs.primary.withValues(alpha: isDark ? 0.1 : 0.05),
           borderRadius: const BorderRadius.only(
@@ -243,7 +246,7 @@ class IntelMarkdownView extends StatelessWidget {
           color: cs.primary,
           backgroundColor: cs.surfaceContainer,
         ),
-        codeblockPadding: const EdgeInsets.all(12),
+        codeblockPadding: EdgeInsets.all(isMobile ? 10 : 12),
         codeblockDecoration: BoxDecoration(
           color: cs.surfaceContainerLowest,
           borderRadius: BorderRadius.circular(8),
@@ -252,7 +255,9 @@ class IntelMarkdownView extends StatelessWidget {
         tableHead: tt.labelLarge?.copyWith(fontWeight: boldWeight),
         tableBody: tt.bodySmall?.copyWith(color: cs.onSurface),
         tableBorder: TableBorder.all(color: cs.outline, width: 0.8, borderRadius: BorderRadius.circular(6)),
-        tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        tableCellsPadding: isMobile
+            ? const EdgeInsets.symmetric(horizontal: 6, vertical: 6)
+            : const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         tableHeadAlign: TextAlign.left,
       ),
     );
