@@ -155,6 +155,20 @@ class AppTheme {
           side: BorderSide(color: tokens.borderSubtle, width: 1),
         ),
       ),
+      chipTheme: tokens.isDesktopWinUI
+          ? null
+          : ChipThemeData(
+              backgroundColor: tokens.surfaceCard,
+              selectedColor: tokens.accentContainer,
+              disabledColor: tokens.surfaceLow,
+              side: BorderSide(color: tokens.borderSubtle, width: 1),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(999)),
+              labelStyle: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: tokens.textPrimary),
+              secondaryLabelStyle: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: tokens.accentOnContainer),
+              checkmarkColor: tokens.accentOnContainer,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              showCheckmark: false,
+            ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: tokens.isDesktopWinUI ? tokens.surfaceCard : tokens.surfaceLow,

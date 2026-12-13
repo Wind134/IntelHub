@@ -810,38 +810,108 @@ Future<void> showOriginalSourceDialog(BuildContext context, IntelEvent ev) async
     return;
   }
 
-  await showDialog<void>(
+  // Android Material 3 Expressive rounded floating bottom sheet
+  await showModalBottomSheet<void>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      backgroundColor: t.cardBg,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
-        side: BorderSide(color: t.borderSubtle),
+    backgroundColor: Colors.transparent,
+    barrierColor: Colors.black.withValues(alpha: 0.36),
+    builder: (ctx) => SafeArea(
+      top: false,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+        padding: const EdgeInsets.fromLTRB(18, 10, 18, 16),
+        decoration: BoxDecoration(
+          color: t.cardBg,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: t.borderSubtle),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: t.borderStrong,
+                  borderRadius: BorderRadius.circular(99),
+                ),
+              ),
+            ),
+            Row(
+              children: [
+                Icon(Icons.link_rounded, size: 19, color: t.accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '信源原文信息',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: t.textPrimary),
+                  ),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(Icons.close_rounded, size: 20, color: t.textSecondary),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              ev.rawTitle.isNotEmpty ? ev.rawTitle : ev.zhTitle,
+              style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: t.textPrimary, height: 1.4),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '来源：${ev.sourceName.isNotEmpty ? ev.sourceName : '未知'} · ${formatExactTime(ev.publishedAt)}',
+              style: TextStyle(fontSize: 12, color: t.textSecondary),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: t.surfaceLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: SelectableText(
+                url.isNotEmpty ? url : '该条情报未附带外链 URL',
+                style: TextStyle(fontSize: 12, color: t.textSecondary),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (url.isNotEmpty) ...[
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: url));
+                      if (ctx.mounted) Navigator.of(ctx).pop();
+                    },
+                    icon: const Icon(Icons.content_copy_rounded, size: 16),
+                    label: const Text('复制链接'),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: url.isEmpty
+                        ? () => Navigator.of(ctx).pop()
+                        : () async {
+                            final uri = Uri.tryParse(url);
+                            if (uri != null) await launchUrl(uri, mode: LaunchMode.externalApplication);
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          },
+                    icon: Icon(url.isEmpty ? Icons.check_rounded : Icons.open_in_new_rounded, size: 16),
+                    label: Text(url.isEmpty ? '知道了' : '在浏览器打开'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
-      title: const Text('信源原文信息'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(ev.rawTitle.isNotEmpty ? ev.rawTitle : ev.zhTitle,
-              style: TextStyle(fontWeight: FontWeight.w600, color: t.textPrimary)),
-          const SizedBox(height: 8),
-          Text(url.isNotEmpty ? url : '无外链 URL', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-        ],
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭')),
-        if (url.isNotEmpty)
-          FilledButton.icon(
-            onPressed: () async {
-              final uri = Uri.tryParse(url);
-              if (uri != null) await launchUrl(uri, mode: LaunchMode.externalApplication);
-              if (ctx.mounted) Navigator.of(ctx).pop();
-            },
-            icon: const Icon(Icons.open_in_new_rounded, size: 15),
-            label: const Text('浏览器打开'),
-          ),
-      ],
     ),
   );
 }

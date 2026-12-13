@@ -231,13 +231,22 @@ class _SettingsViewState extends State<SettingsView> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        WinButton(label: '取消', onPressed: () => Navigator.pop(ctx)),
-                        const SizedBox(width: 8),
-                        WinButton(
-                          variant: WinButtonVariant.accent,
-                          label: saving ? '提交中…' : '确认修改',
-                          onPressed: saving ? null : () => submit(ctx, setDlg),
-                        ),
+                        if (widget.isDesktop) ...[
+                          WinButton(label: '取消', onPressed: () => Navigator.pop(ctx)),
+                          const SizedBox(width: 8),
+                          WinButton(
+                            variant: WinButtonVariant.accent,
+                            label: saving ? '提交中…' : '确认修改',
+                            onPressed: saving ? null : () => submit(ctx, setDlg),
+                          ),
+                        ] else ...[
+                          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: saving ? null : () => submit(ctx, setDlg),
+                            child: Text(saving ? '提交中…' : '确认修改'),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -1142,19 +1151,10 @@ class _SettingsViewState extends State<SettingsView> {
       ),
       if (store.overview != null) ...[
         const SizedBox(height: 22),
-        _sectionHeading('订阅额度与本地 Token 消耗看板', t),
-        Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: t.cardBg,
-            borderRadius: BorderRadius.circular(8),
-            border: t.cardBorder(),
-          ),
-          child: AiUsageCard(
-            usage: store.overview!.llmUsage,
-            refreshing: store.refreshingOverview,
-            onRefresh: () => store.loadOverview(refreshQuota: true),
-          ),
+        AiUsageCard(
+          usage: store.overview!.llmUsage,
+          refreshing: store.refreshingOverview,
+          onRefresh: () => store.loadOverview(refreshQuota: true),
         ),
       ],
     ];

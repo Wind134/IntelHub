@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import '../desktop/winui_controls.dart';
+import '../design/design_tokens.dart';
 import 'models.dart';
 
 final DateFormat _fmtResetShort = DateFormat('MM-dd HH:mm');
@@ -21,71 +23,93 @@ class AiUsageCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.intelTokens;
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final u = usage;
     final quota = u?.quota;
+    final outerRadius = t.isDesktop ? 8.0 : 20.0;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Expanded(child: Text('AI 订阅额度与 Token 消耗', style: tt.titleLarge)),
+            Expanded(
+              child: Text(
+                'AI 订阅额度与 Token 消耗',
+                style: TextStyle(
+                  fontSize: t.isDesktop ? 13 : 15,
+                  fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
+                  color: t.textPrimary,
+                ),
+              ),
+            ),
             if (quota != null && quota.available)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                margin: const EdgeInsets.only(right: 4),
+                padding: EdgeInsets.symmetric(horizontal: t.isDesktop ? 8 : 9, vertical: 3),
+                margin: const EdgeInsets.only(right: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(999),
+                  color: t.greenSoft,
+                  borderRadius: BorderRadius.circular(t.isDesktop ? 4 : 999),
                 ),
                 child: Text(
                   '${quota.provider} 实时同步',
-                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF059669)),
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.green),
                 ),
               ),
-            IconButton(
-              tooltip: '立即刷新订阅额度与 Token 统计',
-              onPressed: refreshing ? null : onRefresh,
-              icon: refreshing
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.refresh_rounded, size: 18),
-            ),
+            if (t.isDesktop)
+              WinButton(
+                variant: WinButtonVariant.subtle,
+                height: 28,
+                icon: Icons.refresh_rounded,
+                label: refreshing ? '刷新中…' : '刷新',
+                tooltip: '立即刷新订阅额度与 Token 统计',
+                onPressed: refreshing ? null : onRefresh,
+              )
+            else
+              IconButton(
+                tooltip: '立即刷新订阅额度与 Token 统计',
+                visualDensity: VisualDensity.compact,
+                onPressed: refreshing ? null : onRefresh,
+                icon: refreshing
+                    ? SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: t.accent))
+                    : Icon(Icons.refresh_rounded, size: 19, color: t.textSecondary),
+              ),
           ],
         ),
-        const SizedBox(height: 4),
-        Text(
-          '上方展示 OpenCode Go 官方实时剩余额度（全账号口径）；下方统计本情报系统各场景与模型的精确 Token 消耗。',
-          style: tt.bodySmall,
-        ),
-        const SizedBox(height: 10),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: u == null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      child: Text('连接服务端后将自动加载额度与 Token 账本', style: tt.bodySmall),
-                    ),
-                  )
-                : LayoutBuilder(
-                    builder: (context, constraints) {
-                      final wide = constraints.maxWidth >= 620;
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (quota != null) ...[
-                            _buildQuotaSection(context, cs, tt, quota, wide),
-                            const Divider(height: 28),
-                          ],
-                          _buildLocalLedgerSection(context, cs, tt, u, wide),
-                        ],
-                      );
-                    },
-                  ),
+        const SizedBox(height: 6),
+        Container(
+          width: double.infinity,
+          padding: EdgeInsets.all(t.isDesktop ? 18 : 16),
+          decoration: BoxDecoration(
+            color: t.cardBg,
+            borderRadius: BorderRadius.circular(outerRadius),
+            border: t.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle),
           ),
+          child: u == null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Text('连接服务端后将自动加载额度与 Token 账本', style: tt.bodySmall),
+                  ),
+                )
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final wide = constraints.maxWidth >= 620;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (quota != null) ...[
+                          _buildQuotaSection(context, cs, tt, quota, wide),
+                          Divider(height: 28, color: t.borderSubtle),
+                        ],
+                        _buildLocalLedgerSection(context, cs, tt, u, wide),
+                      ],
+                    );
+                  },
+                ),
         ),
       ],
     );
@@ -304,12 +328,13 @@ class _QuotaWindowTile extends StatelessWidget {
             ? const Color(0xFFF59E0B)
             : cs.error;
 
+    final t = context.intelTokens;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: cs.outline.withValues(alpha: 0.45)),
+        color: t.surfaceLow,
+        borderRadius: BorderRadius.circular(t.isDesktop ? 6 : 14),
+        border: Border.all(color: t.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -373,13 +398,14 @@ class _TokenKpiBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = context.intelTokens;
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     return Container(
       padding: EdgeInsets.symmetric(horizontal: compact ? 11 : 12, vertical: compact ? 10 : 10),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(t.isDesktop ? 6 : 12),
         border: Border.all(color: accent.withValues(alpha: 0.22)),
       ),
       child: Column(
