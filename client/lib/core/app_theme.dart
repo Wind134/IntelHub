@@ -158,7 +158,11 @@ class AppTheme {
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
         fillColor: tokens.isDesktopWinUI ? tokens.surfaceCard : tokens.surfaceLow,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        contentPadding: EdgeInsets.symmetric(
+          horizontal: tokens.isDesktopWinUI ? 12 : 14,
+          vertical: tokens.isDesktopWinUI ? 10 : 13,
+        ),
+        floatingLabelStyle: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: tokens.accent),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(radius),
           borderSide: BorderSide(color: tokens.borderSubtle),

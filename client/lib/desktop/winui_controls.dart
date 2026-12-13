@@ -436,6 +436,7 @@ class _WinComboBoxState<T> extends State<WinComboBox<T>> {
       initialValue: widget.value,
       onSelected: widget.onChanged,
       offset: const Offset(0, 36),
+      constraints: const BoxConstraints(maxHeight: 340),
       color: t.cardBg,
       elevation: 8,
       shape: RoundedRectangleBorder(
@@ -514,6 +515,366 @@ class _WinComboBoxState<T> extends State<WinComboBox<T>> {
                 ),
               const SizedBox(width: 8),
               Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: t.textSecondary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Compact WinUI 3 trigger button matching WinComboBox geometry, wired to a Fluent picker dialog.
+class WinPickerTriggerButton extends StatefulWidget {
+  const WinPickerTriggerButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.width = 220,
+    this.placeholder = '点击选择',
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final double? width;
+  final String placeholder;
+
+  @override
+  State<WinPickerTriggerButton> createState() => _WinPickerTriggerButtonState();
+}
+
+class _WinPickerTriggerButtonState extends State<WinPickerTriggerButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final disabled = widget.onPressed == null;
+    final hasValue = widget.label.trim().isNotEmpty;
+
+    return MouseRegion(
+      cursor: disabled ? SystemMouseCursors.basic : SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onPressed,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOutCubic,
+          width: widget.width,
+          height: 32,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: _hovered && !disabled ? t.hoverBg : t.cardBg,
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(
+              color: _hovered && !disabled ? t.borderStrong : t.borderControl,
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: widget.width == null ? MainAxisSize.min : MainAxisSize.max,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              if (widget.width != null)
+                Expanded(
+                  child: Text(
+                    hasValue ? widget.label : widget.placeholder,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: hasValue ? t.textPrimary : t.textTertiary,
+                    ),
+                  ),
+                )
+              else
+                Flexible(
+                  child: Text(
+                    hasValue ? widget.label : widget.placeholder,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: hasValue ? t.textPrimary : t.textTertiary,
+                    ),
+                  ),
+                ),
+              const SizedBox(width: 8),
+              Icon(Icons.unfold_more_rounded, size: 15, color: t.textSecondary),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable WinUI 3 / Fluent 2 searchable rounded option picker dialog (max 440x500).
+Future<T?> showWinOptionPickerDialog<T>({
+  required BuildContext context,
+  required String title,
+  String? subtitle,
+  String searchPlaceholder = '搜索选项…',
+  required T currentValue,
+  required List<({T value, String label, String? badge})> options,
+}) {
+  return showDialog<T>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.30),
+    builder: (_) => _WinOptionPickerDialog<T>(
+      title: title,
+      subtitle: subtitle,
+      searchPlaceholder: searchPlaceholder,
+      currentValue: currentValue,
+      options: options,
+    ),
+  );
+}
+
+class _WinOptionPickerDialog<T> extends StatefulWidget {
+  const _WinOptionPickerDialog({
+    required this.title,
+    required this.currentValue,
+    required this.options,
+    this.subtitle,
+    this.searchPlaceholder = '搜索选项…',
+  });
+
+  final String title;
+  final String? subtitle;
+  final String searchPlaceholder;
+  final T currentValue;
+  final List<({T value, String label, String? badge})> options;
+
+  @override
+  State<_WinOptionPickerDialog<T>> createState() => _WinOptionPickerDialogState<T>();
+}
+
+class _WinOptionPickerDialogState<T> extends State<_WinOptionPickerDialog<T>> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final q = _query.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? widget.options
+        : widget.options.where((o) => o.label.toLowerCase().contains(q)).toList(growable: false);
+    final showSearch = widget.options.length > 6;
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440, maxHeight: 500),
+        child: Container(
+          decoration: BoxDecoration(
+            color: t.layerBg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: t.borderControl),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 15, 12, 11),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  widget.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: t.wSemiBold,
+                                    fontVariations: t.varSemiBold,
+                                    color: t.textPrimary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                '${filtered.length} 项',
+                                style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                              ),
+                            ],
+                          ),
+                          if (widget.subtitle != null && widget.subtitle!.isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              widget.subtitle!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, color: t.textSecondary),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    WinButton(
+                      variant: WinButtonVariant.subtle,
+                      height: 28,
+                      icon: Icons.close_rounded,
+                      onPressed: () => Navigator.pop(context),
+                    ),
+                  ],
+                ),
+              ),
+              if (showSearch)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 12),
+                  child: WinTextBox(
+                    controller: _searchCtrl,
+                    prefixIcon: Icons.search_rounded,
+                    placeholder: widget.searchPlaceholder,
+                    onChanged: (v) => setState(() => _query = v),
+                  ),
+                ),
+              Divider(height: 1, color: t.borderSubtle),
+              Flexible(
+                child: filtered.isEmpty
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 32),
+                        child: Center(
+                          child: Text(
+                            '未找到匹配 "$_query" 的选项',
+                            style: TextStyle(fontSize: 13, color: t.textSecondary),
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 4),
+                        itemBuilder: (_, i) {
+                          final opt = filtered[i];
+                          return _WinOptionRow(
+                            label: opt.label,
+                            badge: opt.badge,
+                            selected: opt.value == widget.currentValue,
+                            onTap: () => Navigator.pop(context, opt.value),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WinOptionRow extends StatefulWidget {
+  const _WinOptionRow({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.badge,
+  });
+
+  final String label;
+  final String? badge;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  State<_WinOptionRow> createState() => _WinOptionRowState();
+}
+
+class _WinOptionRowState extends State<_WinOptionRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final bg = widget.selected
+        ? t.accentSoft
+        : (_hovered ? t.surfaceSubtle : Colors.transparent);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: widget.selected ? t.infoBarBorder : Colors.transparent,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 3,
+                height: 15,
+                margin: const EdgeInsets.only(right: 9),
+                decoration: BoxDecoration(
+                  color: widget.selected ? t.accent : Colors.transparent,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: widget.selected ? t.wSemiBold : t.wRegular,
+                    fontVariations: widget.selected ? t.varSemiBold : t.varRegular,
+                    color: widget.selected ? t.accent : t.textPrimary,
+                  ),
+                ),
+              ),
+              if (widget.badge != null && widget.badge!.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: widget.selected ? t.accent.withValues(alpha: 0.14) : t.neutralBadgeBg,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    widget.badge!,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: t.wSemiBold,
+                      color: widget.selected ? t.accent : t.neutralBadgeFg,
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 16,
+                child: widget.selected
+                    ? Icon(Icons.check_rounded, size: 15, color: t.accent)
+                    : null,
+              ),
             ],
           ),
         ),

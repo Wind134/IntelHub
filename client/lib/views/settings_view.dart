@@ -197,9 +197,23 @@ class _SettingsViewState extends State<SettingsView> {
                           const SizedBox(height: 10),
                           WinTextBox(controller: newCtrl, obscureText: true, placeholder: '新密码（至少 8 位）'),
                         ] else ...[
-                          TextField(controller: oldCtrl, obscureText: true, decoration: const InputDecoration(labelText: '当前密码')),
-                          const SizedBox(height: 10),
-                          TextField(controller: newCtrl, obscureText: true, decoration: const InputDecoration(labelText: '新密码（至少 8 位）')),
+                          _mobileLabeledInput(
+                            t: t,
+                            label: '当前密码',
+                            hint: '输入当前登录密码',
+                            icon: Icons.lock_outline_rounded,
+                            controller: oldCtrl,
+                            obscureText: true,
+                          ),
+                          const SizedBox(height: 12),
+                          _mobileLabeledInput(
+                            t: t,
+                            label: '新密码',
+                            hint: '至少 8 位字符',
+                            icon: Icons.vpn_key_outlined,
+                            controller: newCtrl,
+                            obscureText: true,
+                          ),
                         ],
                         if (err != null) ...[
                           const SizedBox(height: 8),
@@ -967,9 +981,11 @@ class _SettingsViewState extends State<SettingsView> {
     final activeProv = providers.where((p) => p.name == store.selectedProvider).firstOrNull ??
         (providers.isNotEmpty ? providers.first : null);
     final modelOptions = activeProv?.models ?? const <String>[];
-    List<({String value, String label})> modelItems(String cur) {
+    List<({String value, String label, String? badge})> modelItems(String cur) {
       final ids = <String>{...modelOptions, if (cur.isNotEmpty) cur};
-      return ids.map((id) => (value: id, label: id)).toList();
+      return [
+        for (final id in ids) (value: id, label: id, badge: id == cur ? '当前' : null),
+      ];
     }
 
     return [
@@ -987,13 +1003,24 @@ class _SettingsViewState extends State<SettingsView> {
                 icon: Icons.cloud_outlined,
                 title: '模型服务商',
                 subtitle: '统一路由网关与 API 接入点',
-                picker: WinComboBox<String>(
+                picker: WinPickerTriggerButton(
                   width: 220,
-                  value: activeProv!.name,
-                  items: [for (final p in providers) (value: p.name, label: p.name)],
-                  onChanged: (v) {
-                    store.selectedProvider = v;
-                    final nextProv = providers.where((p) => p.name == v).firstOrNull;
+                  label: activeProv!.name,
+                  onPressed: () async {
+                    final picked = await showWinOptionPickerDialog<String>(
+                      context: context,
+                      title: '选择模型服务商',
+                      subtitle: '切换后将同步刷新下方可用模型列表',
+                      searchPlaceholder: '搜索服务商…',
+                      currentValue: activeProv.name,
+                      options: [
+                        for (final p in providers)
+                          (value: p.name, label: p.name, badge: '${p.models.length} 个模型'),
+                      ],
+                    );
+                    if (picked == null || picked == store.selectedProvider) return;
+                    store.selectedProvider = picked;
+                    final nextProv = providers.where((p) => p.name == picked).firstOrNull;
                     if (nextProv != null && nextProv.models.isNotEmpty) {
                       store.fastModel = nextProv.models.first;
                       store.fallbackModel = nextProv.models.first;
@@ -1010,12 +1037,20 @@ class _SettingsViewState extends State<SettingsView> {
               iconColor: t.amberBar,
               title: '初筛极速模型',
               subtitle: 'Fast · 秒级事件初筛、分类与打分',
-              picker: WinComboBox<String>(
+              picker: WinPickerTriggerButton(
                 width: 220,
-                value: store.fastModel,
-                items: modelItems(store.fastModel),
-                onChanged: (v) {
-                  store.fastModel = v;
+                label: store.fastModel,
+                onPressed: () async {
+                  final picked = await showWinOptionPickerDialog<String>(
+                    context: context,
+                    title: '选择初筛极速模型 (Fast)',
+                    subtitle: '用于实时突发流秒级初筛、分类与打分',
+                    searchPlaceholder: '搜索模型（如 deepseek、gpt、claude、step）',
+                    currentValue: store.fastModel,
+                    options: modelItems(store.fastModel),
+                  );
+                  if (picked == null) return;
+                  store.fastModel = picked;
                   store.notifyLocalChange();
                 },
               ),
@@ -1026,12 +1061,20 @@ class _SettingsViewState extends State<SettingsView> {
               iconColor: t.green,
               title: '容错兜底模型',
               subtitle: 'Fallback · 限流或超时自动接管',
-              picker: WinComboBox<String>(
+              picker: WinPickerTriggerButton(
                 width: 220,
-                value: store.fallbackModel,
-                items: modelItems(store.fallbackModel),
-                onChanged: (v) {
-                  store.fallbackModel = v;
+                label: store.fallbackModel,
+                onPressed: () async {
+                  final picked = await showWinOptionPickerDialog<String>(
+                    context: context,
+                    title: '选择容错兜底模型 (Fallback)',
+                    subtitle: '主模型限流或超时时自动平滑接管',
+                    searchPlaceholder: '搜索模型（如 deepseek、gpt、claude、qwen）',
+                    currentValue: store.fallbackModel,
+                    options: modelItems(store.fallbackModel),
+                  );
+                  if (picked == null) return;
+                  store.fallbackModel = picked;
                   store.notifyLocalChange();
                 },
               ),
@@ -1042,12 +1085,20 @@ class _SettingsViewState extends State<SettingsView> {
               iconColor: t.accent,
               title: '深度研判模型',
               subtitle: 'Strong · 事件追问、历史复盘与内参',
-              picker: WinComboBox<String>(
+              picker: WinPickerTriggerButton(
                 width: 220,
-                value: store.strongModel,
-                items: modelItems(store.strongModel),
-                onChanged: (v) {
-                  store.strongModel = v;
+                label: store.strongModel,
+                onPressed: () async {
+                  final picked = await showWinOptionPickerDialog<String>(
+                    context: context,
+                    title: '选择深度研判模型 (Strong)',
+                    subtitle: '用于事件深度追问、每日内参与英文全文精译',
+                    searchPlaceholder: '搜索模型（如 gpt、claude、deepseek、glm）',
+                    currentValue: store.strongModel,
+                    options: modelItems(store.strongModel),
+                  );
+                  if (picked == null) return;
+                  store.strongModel = picked;
                   store.notifyLocalChange();
                 },
               ),
@@ -1210,6 +1261,52 @@ class _SettingsViewState extends State<SettingsView> {
           picker,
         ],
       ),
+    );
+  }
+
+  Widget _mobileLabeledInput({
+    required IntelDesignTokens t,
+    required String label,
+    required String hint,
+    required IconData icon,
+    required TextEditingController controller,
+    bool obscureText = false,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.textSecondary),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: controller,
+          obscureText: obscureText,
+          style: TextStyle(fontSize: 13.5, color: t.textPrimary),
+          decoration: InputDecoration(
+            hintText: hint,
+            hintStyle: TextStyle(fontSize: 13, color: t.textTertiary),
+            prefixIcon: Icon(icon, size: 18, color: t.textSecondary),
+            filled: true,
+            fillColor: t.surfaceLow,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: t.borderSubtle),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: t.borderSubtle),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide(color: t.accent, width: 1.5),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -1462,46 +1559,86 @@ class _SettingsViewState extends State<SettingsView> {
             title: '账号与节点',
             icon: Icons.dns_outlined,
             children: [
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: t.accentSoft,
-                    child: Icon(Icons.person_rounded, size: 19, color: t.accent),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
-                        Text(store.isLegacyAuth ? '传统 Token 模式' : '云端加密偏好同步',
-                            style: TextStyle(fontSize: 12, color: t.textSecondary)),
-                      ],
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: t.surfaceLow,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      radius: 19,
+                      backgroundColor: t.accentSoft,
+                      child: Icon(Icons.person_rounded, size: 20, color: t.accent),
                     ),
-                  ),
-                  if (!store.isLegacyAuth)
-                    TextButton(onPressed: _openChangePasswordDialog, child: const Text('改密码')),
-                  TextButton(
-                    onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
-                    style: TextButton.styleFrom(foregroundColor: t.danger),
-                    child: const Text('退出'),
-                  ),
-                ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            store.isLegacyAuth ? '传统 Token 模式' : '云端加密偏好同步',
+                            style: TextStyle(fontSize: 12, color: t.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!store.isLegacyAuth)
+                      TextButton(
+                        onPressed: _openChangePasswordDialog,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        ),
+                        child: const Text('改密码'),
+                      ),
+                    TextButton(
+                      onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: t.danger,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                      child: const Text('退出'),
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 10),
-              TextField(controller: _urlCtrl, decoration: const InputDecoration(labelText: '服务端地址')),
+              const SizedBox(height: 14),
+              _mobileLabeledInput(
+                t: t,
+                label: '服务端地址',
+                hint: 'https://your-domain.example.com',
+                icon: Icons.dns_outlined,
+                controller: _urlCtrl,
+              ),
               if (store.isLegacyAuth) ...[
-                const SizedBox(height: 8),
-                TextField(controller: _tokenCtrl, obscureText: true, decoration: const InputDecoration(labelText: 'Bearer Token')),
+                const SizedBox(height: 12),
+                _mobileLabeledInput(
+                  t: t,
+                  label: 'Bearer Token',
+                  hint: 'INTEL_API_TOKEN',
+                  icon: Icons.vpn_key_outlined,
+                  controller: _tokenCtrl,
+                  obscureText: true,
+                ),
               ],
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton(
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
                   onPressed: _savingLocal ? null : _saveLocalSettings,
-                  child: Text(_savingLocal ? '保存中…' : '保存配置'),
+                  icon: const Icon(Icons.save_outlined, size: 17),
+                  label: Text(_savingLocal ? '正在保存…' : '保存节点与本机配置'),
                 ),
               ),
             ],
