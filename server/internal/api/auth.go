@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -11,8 +12,23 @@ import (
 	"sync"
 	"time"
 
+	"intel-hub/internal/notifier"
 	"intel-hub/internal/store"
 )
+
+const (
+	emailCodeTTL      = 10 * time.Minute
+	emailCodeCooldown = 60 * time.Second
+)
+
+// SetMailer overrides the transactional email sender (used in tests or custom mailers).
+func (s *Server) SetMailer(m notifier.Mailer) {
+	s.mailer = m
+}
+
+func (s *Server) mailEnabled() bool {
+	return s.mailer != nil && s.mailer.Enabled()
+}
 
 type authContextKey struct{}
 
@@ -147,9 +163,10 @@ func principalFromContext(ctx context.Context) (authPrincipal, bool) {
 func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 	n, _ := s.store.CountUsers(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"has_users":        n > 0,
-		"requires_setup":   n == 0,
-		"setup_key_needed": strings.TrimSpace(s.cfg.Server.APIToken) != "",
+		"has_users":           n > 0,
+		"requires_setup":      n == 0,
+		"setup_key_needed":    strings.TrimSpace(s.cfg.Server.APIToken) != "",
+		"email_reset_enabled": s.mailEnabled(),
 	})
 }
 
@@ -165,6 +182,7 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username    string `json:"username"`
 		DisplayName string `json:"display_name"`
+		Email       string `json:"email"`
 		Password    string `json:"password"`
 		SetupKey    string `json:"setup_key"`
 		DeviceName  string `json:"device_name"`
@@ -196,7 +214,7 @@ func (s *Server) handleAuthRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	user, err := s.store.CreateUser(r.Context(), req.Username, req.DisplayName, req.Password)
+	user, err := s.store.CreateUserWithEmail(r.Context(), req.Username, req.DisplayName, req.Email, req.Password)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -237,7 +255,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := s.store.GetUserByUsername(r.Context(), req.Username)
+	user, err := s.store.GetUserByLogin(r.Context(), req.Username)
 	hashToVerify := store.DummyPasswordHash
 	if err == nil && user != nil {
 		hashToVerify = user.PasswordHash
@@ -290,9 +308,10 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"legacy_token_mode": false,
-		"user":              user,
-		"preferences":       s.decryptUserPrefsMap(r.Context(), user),
+		"legacy_token_mode":   false,
+		"user":                user,
+		"email_reset_enabled": s.mailEnabled(),
+		"preferences":         s.decryptUserPrefsMap(r.Context(), user),
 	})
 }
 
@@ -355,6 +374,208 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.RevokeOtherSessions(r.Context(), user.ID, p.RawToken)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleSendBindEmailCode(w http.ResponseWriter, r *http.Request) {
+	p, ok := principalFromContext(r.Context())
+	if !ok || p.IsLegacy {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请先登录个人账号"})
+		return
+	}
+	if !s.mailEnabled() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "服务端尚未配置邮件服务（RESEND_API_KEY），暂时无法发送验证码"})
+		return
+	}
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效请求"})
+		return
+	}
+	normEmail, err := store.NormalizeEmail(req.Email)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if existing, err := s.store.GetUserByEmail(r.Context(), normEmail); err == nil && existing != nil && existing.ID != p.UserID {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "该邮箱已被其他账号绑定"})
+		return
+	}
+
+	code, wait, err := s.store.CreateVerificationCode(r.Context(), p.UserID, normEmail, "bind_email", emailCodeTTL, emailCodeCooldown)
+	if errors.Is(err, store.ErrCodeCooldown) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "发送过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
+		})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "生成验证码失败"})
+		return
+	}
+
+	sendCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if err := s.mailer.SendCode(sendCtx, normEmail, "bind_email", code, int(emailCodeTTL/time.Minute)); err != nil {
+		s.store.InvalidateVerificationCodes(r.Context(), p.UserID, "bind_email")
+		log.Printf("[auth] send bind_email code failed user=%s: %v", p.Username, err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "验证码发送失败，请稍后重试或检查邮件服务配置"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"masked_email": store.MaskEmail(normEmail),
+		"message":      "验证码已发送至 " + store.MaskEmail(normEmail) + "，10 分钟内有效",
+	})
+}
+
+func (s *Server) handleConfirmBindEmail(w http.ResponseWriter, r *http.Request) {
+	p, ok := principalFromContext(r.Context())
+	if !ok || p.IsLegacy {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请先登录个人账号"})
+		return
+	}
+	var req struct {
+		Email string `json:"email"`
+		Code  string `json:"code"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效请求"})
+		return
+	}
+	normEmail, err := store.NormalizeEmail(req.Email)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := s.store.VerifyAndConsumeCode(r.Context(), p.UserID, normEmail, "bind_email", req.Code); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "验证码无效、已过期或尝试次数过多"})
+		return
+	}
+	if _, err := s.store.UpdateUserEmail(r.Context(), p.UserID, normEmail, true); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	user, _ := s.store.GetUserByID(r.Context(), p.UserID)
+	log.Printf("[auth] bound verified email user=%s email=%s", p.Username, store.MaskEmail(normEmail))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"user":    user,
+		"message": "安全邮箱已绑定并验证",
+	})
+}
+
+func (s *Server) handlePasswordResetRequest(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if ok, wait := s.authLimiter.allow(ip); !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
+		})
+		return
+	}
+	if !s.mailEnabled() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "服务端尚未配置邮件服务（RESEND_API_KEY），请联系管理员处理"})
+		return
+	}
+	var req struct {
+		Identifier string `json:"identifier"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的请求格式"})
+		return
+	}
+	ident := strings.TrimSpace(req.Identifier)
+	if ident == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请输入用户名或绑定邮箱"})
+		return
+	}
+
+	const neutralMsg = "如果该账号已绑定安全邮箱，6 位重置验证码已发送，请查收邮件（10 分钟内有效）"
+	user, err := s.store.GetUserByLogin(r.Context(), ident)
+	if err != nil || user == nil || strings.TrimSpace(user.Email) == "" {
+		// Anti-enumeration: do not reveal whether the username/email exists.
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": neutralMsg})
+		return
+	}
+
+	code, wait, err := s.store.CreateVerificationCode(r.Context(), user.ID, user.Email, "reset_password", emailCodeTTL, emailCodeCooldown)
+	if errors.Is(err, store.ErrCodeCooldown) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "验证码发送过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
+		})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "生成重置验证码失败"})
+		return
+	}
+
+	sendCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if err := s.mailer.SendCode(sendCtx, user.Email, "reset_password", code, int(emailCodeTTL/time.Minute)); err != nil {
+		s.store.InvalidateVerificationCodes(r.Context(), user.ID, "reset_password")
+		log.Printf("[auth] send reset_password code failed user=%s: %v", user.Username, err)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "重置邮件发送失败，请稍后重试"})
+		return
+	}
+	log.Printf("[auth] password reset code dispatched user=%s to=%s", user.Username, store.MaskEmail(user.Email))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": neutralMsg})
+}
+
+func (s *Server) handlePasswordResetConfirm(w http.ResponseWriter, r *http.Request) {
+	ip := clientIP(r)
+	if ok, wait := s.authLimiter.allow(ip); !ok {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试",
+		})
+		return
+	}
+	var req struct {
+		Identifier  string `json:"identifier"`
+		Code        string `json:"code"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的请求格式"})
+		return
+	}
+	ident := strings.TrimSpace(req.Identifier)
+	if ident == "" || strings.TrimSpace(req.Code) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请填写账号/邮箱与 6 位验证码"})
+		return
+	}
+	if len(req.NewPassword) < 8 || len(req.NewPassword) > 128 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "新密码长度需在 8~128 位之间"})
+		return
+	}
+
+	user, err := s.store.GetUserByLogin(r.Context(), ident)
+	if err != nil || user == nil || strings.TrimSpace(user.Email) == "" {
+		s.authLimiter.recordFail(ip)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "验证码无效、已过期或账号信息不匹配"})
+		return
+	}
+	if err := s.store.VerifyAndConsumeCode(r.Context(), user.ID, user.Email, "reset_password", req.Code); err != nil {
+		s.authLimiter.recordFail(ip)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "验证码无效、已过期或尝试次数过多"})
+		return
+	}
+	if err := s.store.UpdateUserPassword(r.Context(), user.ID, req.NewPassword); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if !user.EmailVerified {
+		_, _ = s.store.UpdateUserEmail(r.Context(), user.ID, user.Email, true)
+	}
+	// Revoke all existing sessions across devices after password reset.
+	_ = s.store.RevokeOtherSessions(r.Context(), user.ID, "")
+	s.authLimiter.reset(ip)
+	log.Printf("[auth] password reset completed user=%s", user.Username)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "密码已重置，请使用新密码重新登录",
+	})
 }
 
 func (s *Server) decryptUserPrefsMap(ctx context.Context, user *store.UserAccount) map[string]any {

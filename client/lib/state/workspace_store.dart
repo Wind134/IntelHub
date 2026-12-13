@@ -187,6 +187,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
   bool isLegacyAuth = false;
   bool sessionReady = false;
   String loggedInUser = '';
+  String loggedInEmail = '';
+  bool emailVerified = false;
   int navIndex = 0; // 0=Live, 1=Archive, 2=Briefing, 3=Settings
   bool unreadLiveNavDot = false;
 
@@ -460,6 +462,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
       await prefs.remove('api_token');
     }
     loggedInUser = prefs.getString('auth_username') ?? '';
+    loggedInEmail = prefs.getString('auth_email') ?? '';
+    emailVerified = prefs.getBool('auth_email_verified') ?? false;
     isLegacyAuth = savedTok.isNotEmpty && !savedTok.startsWith('ihs_');
 
     minPushScore = prefs.getInt('min_push_score') ?? 8;
@@ -884,10 +888,21 @@ class IntelWorkspaceStore extends ChangeNotifier {
         final me = await api.fetchAuthMe();
         final userMap = me['user'] as Map<String, dynamic>?;
         final cloudPrefs = (me['preferences'] as Map<String, dynamic>?) ?? const {};
-        if (userMap != null && userMap['username'] is String) {
-          loggedInUser = userMap['username'] as String;
+        if (userMap != null) {
           final prefs = await SharedPreferences.getInstance();
-          await prefs.setString('auth_username', loggedInUser);
+          if (userMap['username'] is String) {
+            loggedInUser = userMap['username'] as String;
+            await prefs.setString('auth_username', loggedInUser);
+          }
+          if (userMap['email'] is String) {
+            loggedInEmail = userMap['email'] as String;
+            await prefs.setString('auth_email', loggedInEmail);
+          }
+          if (userMap['email_verified'] is bool) {
+            emailVerified = userMap['email_verified'] as bool;
+            await prefs.setBool('auth_email_verified', emailVerified);
+          }
+          _safeNotify();
         }
         if (cloudPrefs.isNotEmpty) {
           await _applyCloudPreferences(cloudPrefs);
@@ -926,6 +941,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
     }
     await prefs.setString('server_url', res.serverUrl);
     await prefs.setString('auth_username', res.username);
+    await prefs.setString('auth_email', res.email);
+    await prefs.setBool('auth_email_verified', res.emailVerified);
     await SecureVault.instance.write('auth_token', res.sessionToken);
 
     api.baseUrl = res.serverUrl;
@@ -933,6 +950,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
     authenticated = true;
     isLegacyAuth = res.isLegacy;
     loggedInUser = res.username;
+    loggedInEmail = res.email;
+    emailVerified = res.emailVerified;
     navIndex = 0;
     _safeNotify();
 
@@ -966,14 +985,27 @@ class IntelWorkspaceStore extends ChangeNotifier {
     await _clearSessionData(prefs);
     await prefs.remove('api_token');
     await prefs.remove('auth_username');
+    await prefs.remove('auth_email');
+    await prefs.remove('auth_email_verified');
     api.apiToken = '';
     authenticated = false;
     wsConnected = false;
     loggedInUser = '';
+    loggedInEmail = '';
+    emailVerified = false;
     _safeNotify();
     if (message != null && message.isNotEmpty) {
       onSystemMessage?.call(message);
     }
+  }
+
+  Future<void> setBoundEmail(String email, {bool verified = true}) async {
+    loggedInEmail = email.trim().toLowerCase();
+    emailVerified = verified;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('auth_email', loggedInEmail);
+    await prefs.setBool('auth_email_verified', emailVerified);
+    _safeNotify();
   }
 
   void handleLifecycleChanged(AppLifecycleState state) {

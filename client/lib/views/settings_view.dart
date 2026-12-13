@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -261,6 +262,341 @@ class _SettingsViewState extends State<SettingsView> {
     await Future<void>.delayed(const Duration(milliseconds: 260));
     oldCtrl.dispose();
     newCtrl.dispose();
+  }
+
+  Future<void> _openBindEmailModal() async {
+    final t = context.intelTokens;
+    final store = widget.store;
+    final emailCtrl = TextEditingController(text: store.loggedInEmail);
+    final codeCtrl = TextEditingController();
+    bool sending = false;
+    bool confirming = false;
+    bool closed = false;
+    int cooldown = 0;
+    String? infoMsg;
+    String? errMsg;
+    Timer? timer;
+
+    void startCooldown(StateSetter setModal) {
+      timer?.cancel();
+      cooldown = 60;
+      timer = Timer.periodic(const Duration(seconds: 1), (tm) {
+        if (closed) {
+          tm.cancel();
+          return;
+        }
+        if (cooldown <= 1) {
+          tm.cancel();
+          setModal(() => cooldown = 0);
+        } else {
+          setModal(() => cooldown -= 1);
+        }
+      });
+    }
+
+    Future<void> sendCode(StateSetter setModal) async {
+      final email = emailCtrl.text.trim();
+      if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
+        setModal(() => errMsg = '请输入有效的邮箱地址');
+        return;
+      }
+      setModal(() {
+        sending = true;
+        errMsg = null;
+        infoMsg = null;
+      });
+      try {
+        final msg = await store.api.sendBindEmailCode(email: email);
+        if (!closed) {
+          setModal(() {
+            sending = false;
+            infoMsg = msg;
+          });
+          startCooldown(setModal);
+        }
+      } catch (e) {
+        if (!closed) {
+          setModal(() {
+            sending = false;
+            errMsg = e.toString().replaceFirst('HttpException: ', '');
+          });
+        }
+      }
+    }
+
+    Future<void> confirmBind(BuildContext ctx, StateSetter setModal) async {
+      final email = emailCtrl.text.trim();
+      final code = codeCtrl.text.trim();
+      if (email.isEmpty || !email.contains('@')) {
+        setModal(() => errMsg = '请输入有效的邮箱地址');
+        return;
+      }
+      if (code.length != 6) {
+        setModal(() => errMsg = '请输入 6 位数字验证码');
+        return;
+      }
+      setModal(() {
+        confirming = true;
+        errMsg = null;
+      });
+      try {
+        final res = await store.api.confirmBindEmail(email: email, code: code);
+        final userMap = res['user'] as Map<String, dynamic>?;
+        final boundEmail = (userMap?['email'] as String?) ?? email;
+        await store.setBoundEmail(boundEmail, verified: true);
+        if (ctx.mounted) Navigator.pop(ctx);
+        widget.onShowToast('安全邮箱已绑定并验证');
+      } catch (e) {
+        if (!closed) {
+          setModal(() {
+            confirming = false;
+            errMsg = e.toString().replaceFirst('HttpException: ', '');
+          });
+        }
+      }
+    }
+
+    final title = store.loggedInEmail.isEmpty ? '绑定安全邮箱' : '更换或验证安全邮箱';
+    Widget buildBody(StateSetter setModal) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: widget.isDesktop ? 16 : 17,
+              fontWeight: widget.isDesktop ? FontWeight.w600 : FontWeight.w800,
+              color: t.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '绑定后支持使用邮箱登录，并在忘记密码时通过 6 位验证码安全找回。',
+            style: TextStyle(fontSize: 12.5, color: t.textSecondary, height: 1.45),
+          ),
+          const SizedBox(height: 14),
+          if (widget.isDesktop) ...[
+            Text('邮箱地址', style: TextStyle(fontSize: 12, fontWeight: t.wMedium, color: t.textSecondary)),
+            const SizedBox(height: 6),
+            WinTextBox(
+              controller: emailCtrl,
+              placeholder: 'name@example.com',
+              prefixIcon: Icons.mail_outline_rounded,
+              height: 36,
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('6 位验证码', style: TextStyle(fontSize: 12, fontWeight: t.wMedium, color: t.textSecondary)),
+                      const SizedBox(height: 6),
+                      WinTextBox(
+                        controller: codeCtrl,
+                        placeholder: '输入邮件验证码',
+                        prefixIcon: Icons.pin_outlined,
+                        height: 36,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Padding(
+                  padding: const EdgeInsets.only(top: 22),
+                  child: WinButton(
+                    height: 36,
+                    label: sending
+                        ? '发送中…'
+                        : cooldown > 0
+                            ? '${cooldown}s 后重发'
+                            : '发送验证码',
+                    onPressed: (sending || cooldown > 0) ? null : () => sendCode(setModal),
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            _mobileLabeledInput(
+              t: t,
+              label: '邮箱地址',
+              hint: 'name@example.com',
+              icon: Icons.mail_outline_rounded,
+              controller: emailCtrl,
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _mobileLabeledInput(
+                    t: t,
+                    label: '6 位验证码',
+                    hint: '输入 6 位数字',
+                    icon: Icons.pin_outlined,
+                    controller: codeCtrl,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Padding(
+                  padding: const EdgeInsets.only(top: 22),
+                  child: FilledButton.tonal(
+                    onPressed: (sending || cooldown > 0) ? null : () => sendCode(setModal),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    ),
+                    child: Text(
+                      sending
+                          ? '发送中…'
+                          : cooldown > 0
+                              ? '${cooldown}s'
+                              : '发送验证码',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+          if (infoMsg != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: t.greenSoft,
+                borderRadius: BorderRadius.circular(widget.isDesktop ? 6 : 12),
+              ),
+              child: Text(infoMsg!, style: TextStyle(fontSize: 12, color: t.green, height: 1.4)),
+            ),
+          ],
+          if (errMsg != null) ...[
+            const SizedBox(height: 10),
+            Text(errMsg!, style: TextStyle(fontSize: 12, color: t.danger)),
+          ],
+        ],
+      );
+    }
+
+    if (widget.isDesktop) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.32),
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModal) => Dialog(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: t.layerBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: t.borderControl),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
+                      child: buildBody(setModal),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+                      decoration: BoxDecoration(
+                        color: t.micaBg,
+                        border: Border(top: BorderSide(color: t.borderSubtle)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          WinButton(label: '取消', onPressed: confirming ? null : () => Navigator.pop(ctx)),
+                          const SizedBox(width: 8),
+                          WinButton(
+                            variant: WinButtonVariant.accent,
+                            label: confirming ? '验证中…' : '确认绑定',
+                            onPressed: confirming ? null : () => confirmBind(ctx, setModal),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModal) => Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+              decoration: BoxDecoration(
+                color: t.cardBg,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 14),
+                          decoration: BoxDecoration(
+                            color: t.borderControl,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      buildBody(setModal),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: confirming ? null : () => Navigator.pop(ctx),
+                              child: const Text('取消'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: FilledButton(
+                              onPressed: confirming ? null : () => confirmBind(ctx, setModal),
+                              child: Text(confirming ? '验证中…' : '确认绑定'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    closed = true;
+    timer?.cancel();
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    emailCtrl.dispose();
+    codeCtrl.dispose();
   }
 
   Future<void> _openSystemFontPickerDialog() async {
@@ -730,13 +1066,22 @@ class _SettingsViewState extends State<SettingsView> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    store.isLegacyAuth ? '传统 Token 鉴权模式' : '云端端到端加密偏好同步已启用',
+                    store.isLegacyAuth
+                        ? '传统 Token 鉴权模式'
+                        : store.loggedInEmail.isNotEmpty
+                            ? '安全邮箱：${store.loggedInEmail}${store.emailVerified ? "（已验证）" : "（待验证）"}'
+                            : '未绑定安全邮箱 · 绑定后支持邮箱重置密码',
                     style: TextStyle(fontSize: 12.5, color: t.textSecondary),
                   ),
                 ],
               ),
             ),
             if (!store.isLegacyAuth) ...[
+              WinButton(
+                label: store.loggedInEmail.isEmpty ? '绑定邮箱' : '更换邮箱',
+                onPressed: _openBindEmailModal,
+              ),
+              const SizedBox(width: 8),
               WinButton(label: '修改密码', onPressed: _openChangePasswordDialog),
               const SizedBox(width: 8),
             ],
@@ -1566,49 +1911,79 @@ class _SettingsViewState extends State<SettingsView> {
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: t.borderSubtle),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    CircleAvatar(
-                      radius: 19,
-                      backgroundColor: t.accentSoft,
-                      child: Icon(Icons.person_rounded, size: 20, color: t.accent),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary),
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 19,
+                          backgroundColor: t.accentSoft,
+                          child: Icon(Icons.person_rounded, size: 20, color: t.accent),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                store.loggedInUser.isNotEmpty ? store.loggedInUser : '已登录账号',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                store.isLegacyAuth
+                                    ? '传统 Token 模式'
+                                    : store.loggedInEmail.isNotEmpty
+                                        ? '${store.loggedInEmail}${store.emailVerified ? " · 已验证" : " · 待验证"}'
+                                        : '未绑定安全邮箱（建议绑定用于找回密码）',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, color: t.textSecondary),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 1),
-                          Text(
-                            store.isLegacyAuth ? '传统 Token 模式' : '云端加密偏好同步',
-                            style: TextStyle(fontSize: 12, color: t.textSecondary),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Divider(height: 1, color: t.borderSubtle),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        if (!store.isLegacyAuth) ...[
+                          TextButton.icon(
+                            onPressed: _openBindEmailModal,
+                            icon: const Icon(Icons.mail_outline_rounded, size: 15),
+                            label: Text(store.loggedInEmail.isEmpty ? '绑定邮箱' : '更换邮箱'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: _openChangePasswordDialog,
+                            icon: const Icon(Icons.lock_outline_rounded, size: 15),
+                            label: const Text('改密码'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                            ),
                           ),
                         ],
-                      ),
-                    ),
-                    if (!store.isLegacyAuth)
-                      TextButton(
-                        onPressed: _openChangePasswordDialog,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                        TextButton(
+                          onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: t.danger,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          child: const Text('退出登录'),
                         ),
-                        child: const Text('改密码'),
-                      ),
-                    TextButton(
-                      onPressed: () => store.handleLogout(remote: true, message: '已退出当前账号'),
-                      style: TextButton.styleFrom(
-                        foregroundColor: t.danger,
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                      ),
-                      child: const Text('退出'),
+                      ],
                     ),
                   ],
                 ),

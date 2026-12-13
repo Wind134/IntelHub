@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -12,6 +13,8 @@ class AuthResult {
   final String serverUrl;
   final String sessionToken;
   final String username;
+  final String email;
+  final bool emailVerified;
   final bool isLegacy;
   final Map<String, dynamic> preferences;
 
@@ -19,6 +22,8 @@ class AuthResult {
     required this.serverUrl,
     required this.sessionToken,
     required this.username,
+    this.email = '',
+    this.emailVerified = false,
     required this.isLegacy,
     required this.preferences,
   });
@@ -44,6 +49,7 @@ class InformationHubAuthScreen extends StatefulWidget {
 class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
   final TextEditingController _serverCtrl = TextEditingController();
   final TextEditingController _userCtrl = TextEditingController();
+  final TextEditingController _emailCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
   final TextEditingController _setupKeyCtrl = TextEditingController();
   final TextEditingController _legacyTokenCtrl = TextEditingController();
@@ -53,6 +59,7 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
   bool _submitting = false;
   bool _probed = false;
   String? _errorMsg;
+  String? _successMsg;
   String? _serverHint;
 
   @override
@@ -68,6 +75,7 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
   void dispose() {
     _serverCtrl.dispose();
     _userCtrl.dispose();
+    _emailCtrl.dispose();
     _passCtrl.dispose();
     _setupKeyCtrl.dispose();
     _legacyTokenCtrl.dispose();
@@ -103,6 +111,7 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
     setState(() {
       _submitting = true;
       _errorMsg = null;
+      _successMsg = null;
     });
 
     final platform = Platform.isAndroid ? 'android' : 'windows';
@@ -132,11 +141,16 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
 
       Map<String, dynamic> res;
       if (_mode == AuthMode.register) {
+        final email = _emailCtrl.text.trim();
+        if (email.isEmpty || !email.contains('@') || !email.contains('.')) {
+          throw const FormatException('请输入有效的安全邮箱（用于后续找回密码）');
+        }
         final setupKey = _setupKeyCtrl.text.trim();
         if (setupKey.isEmpty) throw const FormatException('创建账号需要提供一次服务器密钥（INTEL_API_TOKEN）');
         res = await widget.api.registerAccount(
           serverUrl: serverUrl,
           username: username,
+          email: email,
           password: password,
           setupKey: setupKey,
           deviceName: deviceName,
@@ -156,12 +170,16 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
       final userMap = (res['user'] as Map<String, dynamic>?) ?? const {};
       final prefsMap = (res['preferences'] as Map<String, dynamic>?) ?? const {};
       final uname = (userMap['username'] as String?) ?? username;
+      final uemail = (userMap['email'] as String?) ?? '';
+      final uverified = userMap['email_verified'] == true;
       if (token.isEmpty) throw const HttpException('服务端未返回有效登录凭证');
 
       widget.onAuthenticated(AuthResult(
         serverUrl: serverUrl,
         sessionToken: token,
         username: uname,
+        email: uemail,
+        emailVerified: uverified,
         isLegacy: false,
         preferences: prefsMap,
       ));
@@ -172,6 +190,338 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
+  }
+
+  Future<void> _openPasswordResetModal() async {
+    final serverUrl = _serverCtrl.text.trim().replaceAll(RegExp(r'/+$'), '');
+    if (serverUrl.isEmpty || (!serverUrl.startsWith('http://') && !serverUrl.startsWith('https://'))) {
+      setState(() => _errorMsg = '请先填写正确的服务端地址（以 https:// 开头）');
+      return;
+    }
+
+    final t = context.intelTokens;
+    final identCtrl = TextEditingController(text: _userCtrl.text.trim());
+    final codeCtrl = TextEditingController();
+    final newPassCtrl = TextEditingController();
+    bool sending = false;
+    bool confirming = false;
+    bool closed = false;
+    int cooldown = 0;
+    String? infoMsg;
+    String? errMsg;
+    Timer? timer;
+
+    void startCooldown(StateSetter setModal) {
+      timer?.cancel();
+      cooldown = 60;
+      timer = Timer.periodic(const Duration(seconds: 1), (tm) {
+        if (closed) {
+          tm.cancel();
+          return;
+        }
+        if (cooldown <= 1) {
+          tm.cancel();
+          setModal(() => cooldown = 0);
+        } else {
+          setModal(() => cooldown -= 1);
+        }
+      });
+    }
+
+    Future<void> sendCode(StateSetter setModal) async {
+      final ident = identCtrl.text.trim();
+      if (ident.isEmpty) {
+        setModal(() => errMsg = '请输入用户名或绑定邮箱');
+        return;
+      }
+      setModal(() {
+        sending = true;
+        errMsg = null;
+        infoMsg = null;
+      });
+      try {
+        final msg = await widget.api.requestPasswordReset(
+          serverUrl: serverUrl,
+          identifier: ident,
+        );
+        if (!closed) {
+          setModal(() {
+            sending = false;
+            infoMsg = msg;
+          });
+          startCooldown(setModal);
+        }
+      } catch (e) {
+        if (!closed) {
+          setModal(() {
+            sending = false;
+            errMsg = e.toString().replaceFirst('HttpException: ', '');
+          });
+        }
+      }
+    }
+
+    Future<void> confirmReset(BuildContext ctx, StateSetter setModal) async {
+      final ident = identCtrl.text.trim();
+      final code = codeCtrl.text.trim();
+      final newPass = newPassCtrl.text;
+      if (ident.isEmpty) {
+        setModal(() => errMsg = '请输入用户名或绑定邮箱');
+        return;
+      }
+      if (code.length != 6) {
+        setModal(() => errMsg = '请输入邮件收到的 6 位数字验证码');
+        return;
+      }
+      if (newPass.length < 8) {
+        setModal(() => errMsg = '新密码长度至少 8 位');
+        return;
+      }
+      setModal(() {
+        confirming = true;
+        errMsg = null;
+      });
+      try {
+        final msg = await widget.api.confirmPasswordReset(
+          serverUrl: serverUrl,
+          identifier: ident,
+          code: code,
+          newPassword: newPass,
+        );
+        if (ctx.mounted) Navigator.pop(ctx);
+        if (mounted) {
+          setState(() {
+            _userCtrl.text = ident;
+            _passCtrl.clear();
+            _errorMsg = null;
+            _successMsg = msg;
+          });
+        }
+      } catch (e) {
+        if (!closed) {
+          setModal(() {
+            confirming = false;
+            errMsg = e.toString().replaceFirst('HttpException: ', '');
+          });
+        }
+      }
+    }
+
+    Widget buildBody(BuildContext ctx, StateSetter setModal) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '通过邮箱重置密码',
+            style: TextStyle(
+              fontSize: t.isDesktop ? 16 : 17,
+              fontWeight: t.isDesktop ? FontWeight.w600 : FontWeight.w800,
+              color: t.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '输入账号名或已绑定的安全邮箱获取 6 位验证码，重置后云端加密配置保留不变。',
+            style: TextStyle(fontSize: 12.5, color: t.textSecondary, height: 1.45),
+          ),
+          const SizedBox(height: 14),
+          _buildAuthField(
+            t: t,
+            label: '用户名或绑定邮箱',
+            hint: '如 ping 或 your@email.com',
+            icon: Icons.mail_outline_rounded,
+            controller: identCtrl,
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _buildAuthField(
+                  t: t,
+                  label: '6 位邮箱验证码',
+                  hint: '输入 6 位数字',
+                  icon: Icons.pin_outlined,
+                  controller: codeCtrl,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Padding(
+                padding: const EdgeInsets.only(top: 22),
+                child: t.isDesktop
+                    ? WinButton(
+                        height: 36,
+                        label: sending
+                            ? '发送中…'
+                            : cooldown > 0
+                                ? '${cooldown}s 后重发'
+                                : '发送验证码',
+                        onPressed: (sending || cooldown > 0) ? null : () => sendCode(setModal),
+                      )
+                    : FilledButton.tonal(
+                        onPressed: (sending || cooldown > 0) ? null : () => sendCode(setModal),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        ),
+                        child: Text(
+                          sending
+                              ? '发送中…'
+                              : cooldown > 0
+                                  ? '${cooldown}s'
+                                  : '发送验证码',
+                        ),
+                      ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _buildAuthField(
+            t: t,
+            label: '新密码',
+            hint: '至少 8 位字符',
+            icon: Icons.lock_reset_rounded,
+            controller: newPassCtrl,
+            obscureText: true,
+          ),
+          if (infoMsg != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: t.greenSoft,
+                borderRadius: BorderRadius.circular(t.isDesktop ? 6 : 12),
+              ),
+              child: Text(infoMsg!, style: TextStyle(fontSize: 12, color: t.green, height: 1.4)),
+            ),
+          ],
+          if (errMsg != null) ...[
+            const SizedBox(height: 10),
+            Text(errMsg!, style: TextStyle(fontSize: 12, color: t.danger)),
+          ],
+        ],
+      );
+    }
+
+    if (t.isDesktop) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.32),
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModal) => Dialog(
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 430),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: t.layerBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: t.borderControl),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
+                      child: buildBody(ctx, setModal),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+                      decoration: BoxDecoration(
+                        color: t.micaBg,
+                        border: Border(top: BorderSide(color: t.borderSubtle)),
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          WinButton(label: '取消', onPressed: confirming ? null : () => Navigator.pop(ctx)),
+                          const SizedBox(width: 8),
+                          WinButton(
+                            variant: WinButtonVariant.accent,
+                            label: confirming ? '重置中…' : '确认重置密码',
+                            onPressed: confirming ? null : () => confirmReset(ctx, setModal),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setModal) => Padding(
+            padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+              decoration: BoxDecoration(
+                color: t.cardBg,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 20, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 36,
+                          height: 4,
+                          margin: const EdgeInsets.only(bottom: 14),
+                          decoration: BoxDecoration(
+                            color: t.borderControl,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      buildBody(ctx, setModal),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: confirming ? null : () => Navigator.pop(ctx),
+                              child: const Text('取消'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: FilledButton(
+                              onPressed: confirming ? null : () => confirmReset(ctx, setModal),
+                              child: Text(confirming ? '重置中…' : '确认重置密码'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    closed = true;
+    timer?.cancel();
+    identCtrl.dispose();
+    codeCtrl.dispose();
+    newPassCtrl.dispose();
   }
 
   Widget _buildAuthField({
@@ -375,12 +725,23 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
                     ] else ...[
                       _buildAuthField(
                         t: t,
-                        label: '用户名',
-                        hint: '如 admin / 你的昵称',
+                        label: _mode == AuthMode.register ? '用户名' : '用户名或邮箱',
+                        hint: _mode == AuthMode.register ? '如 admin / 你的昵称' : '输入用户名或已绑定邮箱',
                         icon: Icons.person_outline_rounded,
                         controller: _userCtrl,
                         textInputAction: TextInputAction.next,
                       ),
+                      if (_mode == AuthMode.register) ...[
+                        const SizedBox(height: 12),
+                        _buildAuthField(
+                          t: t,
+                          label: '安全邮箱',
+                          hint: 'name@example.com（用于找回密码）',
+                          icon: Icons.mail_outline_rounded,
+                          controller: _emailCtrl,
+                          textInputAction: TextInputAction.next,
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       _buildAuthField(
                         t: t,
@@ -401,6 +762,30 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
                           onPressed: () => setState(() => _obscurePass = !_obscurePass),
                         ),
                       ),
+                      if (_mode == AuthMode.login) ...[
+                        const SizedBox(height: 6),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: t.isDesktop
+                              ? WinButton(
+                                  variant: WinButtonVariant.subtle,
+                                  height: 26,
+                                  label: '忘记密码？通过邮箱重置',
+                                  onPressed: _submitting ? null : _openPasswordResetModal,
+                                )
+                              : TextButton(
+                                  onPressed: _submitting ? null : _openPasswordResetModal,
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  ),
+                                  child: Text(
+                                    '忘记密码？通过邮箱重置',
+                                    style: TextStyle(fontSize: 12.5, color: t.accent, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                        ),
+                      ],
                       if (_mode == AuthMode.register) ...[
                         const SizedBox(height: 12),
                         _buildAuthField(
@@ -414,6 +799,18 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
                           onSubmitted: (_) => _submit(),
                         ),
                       ],
+                    ],
+                    if (_successMsg != null) ...[
+                      const SizedBox(height: 12),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: t.greenSoft,
+                          borderRadius: BorderRadius.circular(t.isDesktop ? 6 : 12),
+                          border: Border.all(color: t.green.withValues(alpha: 0.3)),
+                        ),
+                        child: Text(_successMsg!, style: TextStyle(color: t.green, fontSize: 12.5)),
+                      ),
                     ],
                     if (_errorMsg != null) ...[
                       const SizedBox(height: 12),

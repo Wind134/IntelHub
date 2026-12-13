@@ -71,6 +71,7 @@ class IntelApiClient {
   Future<Map<String, dynamic>> registerAccount({
     required String serverUrl,
     required String username,
+    String email = '',
     required String password,
     required String setupKey,
     required String deviceName,
@@ -84,6 +85,7 @@ class IntelApiClient {
           body: jsonEncode({
             'username': username.trim(),
             'display_name': username.trim(),
+            'email': email.trim(),
             'password': password,
             'setup_key': setupKey.trim(),
             'device_name': deviceName,
@@ -176,6 +178,85 @@ class IntelApiClient {
     if (resp.statusCode != 200) {
       throw HttpException(_extractErrorMessage(resp));
     }
+  }
+
+  Future<String> sendBindEmailCode({required String email}) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/auth/email/send-code'),
+          headers: _headers,
+          body: jsonEncode({'email': email.trim()}),
+        )
+        .timeout(const Duration(seconds: 18));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    final data = _decodeJsonObject(resp);
+    return (data['message'] as String?) ?? '验证码已发送，请查收邮件';
+  }
+
+  Future<Map<String, dynamic>> confirmBindEmail({
+    required String email,
+    required String code,
+  }) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/auth/email/confirm'),
+          headers: _headers,
+          body: jsonEncode({
+            'email': email.trim(),
+            'code': code.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return _decodeJsonObject(resp);
+  }
+
+  Future<String> requestPasswordReset({
+    required String serverUrl,
+    required String identifier,
+  }) async {
+    final clean = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final resp = await _http
+        .post(
+          Uri.parse('$clean/api/v1/auth/password-reset/request'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({'identifier': identifier.trim()}),
+        )
+        .timeout(const Duration(seconds: 18));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    final data = _decodeJsonObject(resp);
+    return (data['message'] as String?) ?? '重置验证码已发送，请查收邮件';
+  }
+
+  Future<String> confirmPasswordReset({
+    required String serverUrl,
+    required String identifier,
+    required String code,
+    required String newPassword,
+  }) async {
+    final clean = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    final resp = await _http
+        .post(
+          Uri.parse('$clean/api/v1/auth/password-reset/confirm'),
+          headers: const {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'identifier': identifier.trim(),
+            'code': code.trim(),
+            'new_password': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    final data = _decodeJsonObject(resp);
+    return (data['message'] as String?) ?? '密码已重置，请使用新密码登录';
   }
 
   Future<List<IntelEvent>> fetchEvents({

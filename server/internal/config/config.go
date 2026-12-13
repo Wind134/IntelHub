@@ -20,8 +20,15 @@ type Config struct {
 	Finnhub    FinnhubConfig    `yaml:"finnhub"`
 	Filters    FilterConfig     `yaml:"filters"`
 	Notify     NotifyConfig     `yaml:"notify"`
+	Mail       MailConfig       `yaml:"mail"`
 	Feeds      []FeedConfig     `yaml:"feeds"`
 	HA         HAConfig         `yaml:"ha"`
+}
+
+type MailConfig struct {
+	ResendAPIKey string `yaml:"resend_api_key"`
+	ResendURL    string `yaml:"resend_url"`
+	From         string `yaml:"from"`
 }
 
 type HAConfig struct {
@@ -555,6 +562,21 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("FCM_PROJECT_ID"); v != "" {
 		cfg.Notify.FCMProjectID = v
+	}
+	if v := envStr("RESEND_API_KEY", "INTEL_MAIL_RESEND_API_KEY"); v != "" {
+		cfg.Mail.ResendAPIKey = v
+	}
+	if v := envStr("INTEL_MAIL_FROM", "RESEND_FROM"); v != "" {
+		cfg.Mail.From = v
+	}
+	if v := envStr("INTEL_MAIL_RESEND_URL"); v != "" {
+		cfg.Mail.ResendURL = v
+	}
+	if strings.TrimSpace(cfg.Mail.ResendAPIKey) != "" && strings.TrimSpace(cfg.Mail.From) == "" {
+		cfg.Mail.From = "informationHub <noreply@moomootrade.cfd>"
+	}
+	if strings.TrimSpace(cfg.Mail.ResendURL) == "" {
+		cfg.Mail.ResendURL = "https://api.resend.com/emails"
 	}
 	if v := envStr("INTEL_NODE_ROLE"); v != "" {
 		cfg.HA.Role = v
