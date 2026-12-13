@@ -98,8 +98,9 @@ class _M3ShellState extends State<M3Shell> {
 
     return Scaffold(
       backgroundColor: t.micaBg,
-      body: IndexedStack(
+      body: _AnimatedTabStack(
         index: store.navIndex,
+        reducedMotion: store.reducedMotion,
         children: [
           M3LivePage(store: store, scrollController: _liveScrollCtrl),
           ArchiveView(
@@ -137,8 +138,83 @@ class _M3ShellState extends State<M3Shell> {
   }
 }
 
-/// Custom Material 3 Expressive bottom bar where the active pill cleanly encloses
-/// BOTH the icon and text label, and extends edge-to-edge beneath Android's gesture bar.
+/// Keeps all 4 bottom-tab subtrees alive (preserving scroll positions and filters) while playing
+/// a crisp directional slide + fade transition whenever the active tab changes.
+class _AnimatedTabStack extends StatefulWidget {
+  const _AnimatedTabStack({
+    required this.index,
+    required this.reducedMotion,
+    required this.children,
+  });
+
+  final int index;
+  final bool reducedMotion;
+  final List<Widget> children;
+
+  @override
+  State<_AnimatedTabStack> createState() => _AnimatedTabStackState();
+}
+
+class _AnimatedTabStackState extends State<_AnimatedTabStack> with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  int _direction = 1; // +1 moving right, -1 moving left
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+      value: 1.0,
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _AnimatedTabStack oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index) {
+      _direction = widget.index > oldWidget.index ? 1 : -1;
+      if (widget.reducedMotion) {
+        _ctrl.value = 1.0;
+      } else {
+        _ctrl.forward(from: 0.0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stack = IndexedStack(index: widget.index, children: widget.children);
+    if (widget.reducedMotion) return stack;
+
+    return AnimatedBuilder(
+      animation: _ctrl,
+      child: stack,
+      builder: (context, child) {
+        if (_ctrl.value >= 1.0) return child!;
+        final v = MotionPhysics.m3Emphasized.transform(_ctrl.value);
+        final dx = (1.0 - v) * 14.0 * _direction;
+        final opacity = 0.72 + 0.28 * v;
+        return Opacity(
+          opacity: opacity.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(dx, 0),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Custom Material 3 Expressive bottom bar with a gliding full-enclosure capsule indicator
+/// that wraps BOTH icon and text label and extends edge-to-edge beneath Android's gesture bar.
 class _M3CapsuleBottomBar extends StatelessWidget {
   const _M3CapsuleBottomBar({
     required this.selectedIndex,
@@ -163,9 +239,10 @@ class _M3CapsuleBottomBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final dur = MotionPhysics.resolve(
-      const Duration(milliseconds: 220),
+      const Duration(milliseconds: 260),
       reducedMotion: reducedMotion,
     );
+    final alignX = _tabs.length <= 1 ? 0.0 : -1.0 + (selectedIndex * 2.0 / (_tabs.length - 1));
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -175,22 +252,56 @@ class _M3CapsuleBottomBar extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
-          child: Row(
-            children: [
-              for (var i = 0; i < _tabs.length; i++)
-                Expanded(
-                  child: _CapsuleTabItem(
-                    label: _tabs[i].label,
-                    icon: _tabs[i].icon,
-                    activeIcon: _tabs[i].activeIcon,
-                    selected: selectedIndex == i,
-                    showDot: i == 0 && showLiveDot,
-                    duration: dur,
-                    onTap: () => onSelected(i),
-                  ),
+          padding: const EdgeInsets.fromLTRB(10, 7, 10, 6),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final slotWidth = constraints.maxWidth / _tabs.length;
+              final pillWidth = (slotWidth - 10).clamp(62.0, 88.0);
+              return SizedBox(
+                height: 52,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    // Gliding full-enclosure capsule indicator
+                    AnimatedAlign(
+                      duration: dur,
+                      curve: MotionPhysics.m3Emphasized,
+                      alignment: Alignment(alignX, 0),
+                      child: SizedBox(
+                        width: slotWidth,
+                        child: Center(
+                          child: Container(
+                            width: pillWidth,
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: t.accentContainer,
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Foreground 4 tab buttons
+                    Row(
+                      children: [
+                        for (var i = 0; i < _tabs.length; i++)
+                          Expanded(
+                            child: _CapsuleTabItem(
+                              label: _tabs[i].label,
+                              icon: _tabs[i].icon,
+                              activeIcon: _tabs[i].activeIcon,
+                              selected: selectedIndex == i,
+                              showDot: i == 0 && showLiveDot,
+                              duration: dur,
+                              onTap: () => onSelected(i),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
                 ),
-            ],
+              );
+            },
           ),
         ),
       ),
@@ -226,48 +337,46 @@ class _CapsuleTabItem extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: Column(
-        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.max,
         children: [
-          AnimatedContainer(
-            duration: duration,
-            curve: MotionPhysics.m3Emphasized,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            decoration: BoxDecoration(
-              color: selected ? t.accentContainer : Colors.transparent,
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Icon(selected ? activeIcon : icon, size: 21, color: fg),
-                    if (showDot)
-                      Positioned(
-                        right: -4,
-                        top: -2,
-                        child: Container(
-                          width: 7.5,
-                          height: 7.5,
-                          decoration: BoxDecoration(color: t.amber, shape: BoxShape.circle),
-                        ),
-                      ),
-                  ],
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              AnimatedSwitcher(
+                duration: duration,
+                switchInCurve: MotionPhysics.m3Emphasized,
+                switchOutCurve: Curves.easeOut,
+                child: Icon(
+                  selected ? activeIcon : icon,
+                  key: ValueKey<bool>(selected),
+                  size: 21,
+                  color: fg,
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  maxLines: 1,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: fg,
-                    height: 1.15,
+              ),
+              if (showDot)
+                Positioned(
+                  right: -4,
+                  top: -2,
+                  child: Container(
+                    width: 7.5,
+                    height: 7.5,
+                    decoration: BoxDecoration(color: t.amber, shape: BoxShape.circle),
                   ),
                 ),
-              ],
+            ],
+          ),
+          const SizedBox(height: 2),
+          AnimatedDefaultTextStyle(
+            duration: duration,
+            curve: MotionPhysics.m3Emphasized,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: fg,
+              height: 1.15,
             ),
+            child: Text(label, maxLines: 1),
           ),
         ],
       ),
