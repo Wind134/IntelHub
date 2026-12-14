@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -83,21 +84,28 @@ func NewSafeHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-var blockedIPPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (RFC 6598)
-	netip.MustParsePrefix("192.0.0.0/24"),    // IETF Protocol Assignments
-	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
-	netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking
-	netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
-	netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
-	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved / Class E
-	netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known
-	netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use
-	netip.MustParsePrefix("100::/64"),        // Discard-Only IPv6
-	netip.MustParsePrefix("2001::/32"),       // Teredo
-	netip.MustParsePrefix("2001:db8::/32"),   // IPv6 Documentation
-	netip.MustParsePrefix("2002::/16"),       // 6to4
+var (
+	fakeIPPrefix      = netip.MustParsePrefix("198.18.0.0/15")
+	blockedIPPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (RFC 6598)
+		netip.MustParsePrefix("192.0.0.0/24"),    // IETF Protocol Assignments
+		netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1
+		netip.MustParsePrefix("198.51.100.0/24"), // TEST-NET-2
+		netip.MustParsePrefix("203.0.113.0/24"),  // TEST-NET-3
+		netip.MustParsePrefix("240.0.0.0/4"),     // Reserved / Class E
+		netip.MustParsePrefix("64:ff9b::/96"),    // NAT64 well-known
+		netip.MustParsePrefix("64:ff9b:1::/48"),  // NAT64 local-use
+		netip.MustParsePrefix("100::/64"),        // Discard-Only IPv6
+		netip.MustParsePrefix("2001::/32"),       // Teredo
+		netip.MustParsePrefix("2001:db8::/32"),   // IPv6 Documentation
+		netip.MustParsePrefix("2002::/16"),       // 6to4
+	}
+)
+
+func allowFakeIP() bool {
+	v := strings.TrimSpace(os.Getenv("INTEL_ALLOW_FAKE_IP"))
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 func isSafePublicIP(ip net.IP) bool {
@@ -109,6 +117,9 @@ func isSafePublicIP(ip net.IP) bool {
 	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
 		return false
 	}
+	if fakeIPPrefix.Contains(addr) {
+		return allowFakeIP()
+	}
 	for _, pfx := range blockedIPPrefixes {
 		if pfx.Contains(addr) {
 			return false
@@ -119,7 +130,10 @@ func isSafePublicIP(ip net.IP) bool {
 
 // shouldFetchArticleExcerpt triggers only for short RSS/web teasers that have a direct article URL.
 func shouldFetchArticleExcerpt(sourceType, rawURL, summary string) bool {
-	if sourceType == "twitter_api" || sourceType == "finnhub_ws" || sourceType == "status_atom" || sourceType == "cisa_kev" {
+	switch sourceType {
+	case "twitter_api", "finnhub_ws", "status_atom", "cisa_kev",
+		"nasdaq_halt", "sec_efts_8k", "hkex_filings", "cninfo_filings",
+		"polymarket_mover", "hf_models":
 		return false
 	}
 	u := strings.ToLower(strings.TrimSpace(rawURL))

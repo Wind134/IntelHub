@@ -150,6 +150,7 @@ func runServe(args []string) {
 	}
 	defer st.Close()
 
+	pipeline.SetArticleSECUserAgent(cfg.Server.SECUserAgent)
 	hub := api.NewHub()
 	llm := scorer.NewClient(cfg.LLM)
 	if !st.IsReadOnly() {
@@ -208,6 +209,7 @@ func runServe(args []string) {
 		}
 		// Start collectors only on primary active node
 		feedPoller := collector.NewFeedPoller(cfg.Feeds, st, engine.ProcessBatch)
+		feedPoller.SetSECUserAgent(cfg.Server.SECUserAgent)
 		feedPoller.Start(ctx)
 
 		twCollector := collector.NewTwitterAPICollector(cfg.TwitterAPI, cfg.Budget, st, engine.ProcessBatch)

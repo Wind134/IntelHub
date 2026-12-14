@@ -190,7 +190,11 @@ class _M3SwipeEventCardState extends State<M3SwipeEventCard> with SingleTickerPr
                                     ev.sourceName,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: ev.isFirsthand ? FontWeight.w600 : FontWeight.w400,
+                                      color: ev.isFirsthand ? t.accent : t.textTertiary,
+                                    ),
                                   ),
                                 ),
                               if (ev.entities.isNotEmpty) ...[

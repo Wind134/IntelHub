@@ -35,6 +35,7 @@ class WinUIShell extends StatefulWidget {
 
 class _WinUIShellState extends State<WinUIShell> with WindowListener {
   final ScrollController _feedScrollCtrl = ScrollController();
+  final ScrollController _firsthandScrollCtrl = ScrollController();
   final FocusNode _aiInputFocusNode = FocusNode();
 
   bool _isMaximized = false;
@@ -69,6 +70,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     _dwellReadTimer?.cancel();
     _toastTimer?.cancel();
     _feedScrollCtrl.dispose();
+    _firsthandScrollCtrl.dispose();
     _aiInputFocusNode.dispose();
     super.dispose();
   }
@@ -140,7 +142,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
   }
 
   void _stepFeedSelection(int delta) {
-    final list = widget.store.visibleLiveEvents;
+    final isFirsthand = widget.store.navIndex == 1;
+    final list = isFirsthand ? widget.store.visibleFirsthandEvents : widget.store.visibleLiveEvents;
     if (list.isEmpty) return;
     final curIdx = list.indexWhere((e) => e.id == widget.store.selectedEvent?.id);
     final nextIdx = curIdx < 0 ? 0 : (curIdx + delta).clamp(0, list.length - 1);
@@ -154,16 +157,17 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       }
     });
 
-    if (_feedScrollCtrl.hasClients) {
+    final ctrl = isFirsthand ? _firsthandScrollCtrl : _feedScrollCtrl;
+    if (ctrl.hasClients) {
       const approxCardExtent = 122.0;
       final target = (nextIdx * approxCardExtent - 120).clamp(
         0.0,
-        _feedScrollCtrl.position.maxScrollExtent,
+        ctrl.position.maxScrollExtent,
       );
       if (widget.store.reducedMotion) {
-        _feedScrollCtrl.jumpTo(target);
+        ctrl.jumpTo(target);
       } else {
-        _feedScrollCtrl.animateTo(
+        ctrl.animateTo(
           target,
           duration: const Duration(milliseconds: 140),
           curve: MotionPhysics.fluentStandard,
@@ -205,7 +209,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       return true;
     }
 
-    if (widget.store.navIndex != 0) return false;
+    if (widget.store.navIndex != 0 && widget.store.navIndex != 1) return false;
+    final isFirsthand = widget.store.navIndex == 1;
 
     if (key == LogicalKeyboardKey.keyJ || key == LogicalKeyboardKey.arrowDown) {
       _stepFeedSelection(1);
@@ -216,26 +221,42 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       return true;
     }
     if (key == LogicalKeyboardKey.digit1) {
-      widget.store.setLiveTab(LiveFilterTab.all);
+      if (isFirsthand) {
+        widget.store.setFirsthandTab(FirsthandFilterTab.all);
+      } else {
+        widget.store.setLiveTab(LiveFilterTab.all);
+      }
       return true;
     }
     if (key == LogicalKeyboardKey.digit2) {
-      widget.store.setLiveTab(LiveFilterTab.finance);
+      if (isFirsthand) {
+        widget.store.setFirsthandTab(FirsthandFilterTab.macro);
+      } else {
+        widget.store.setLiveTab(LiveFilterTab.finance);
+      }
       return true;
     }
     if (key == LogicalKeyboardKey.digit3) {
-      widget.store.setLiveTab(LiveFilterTab.ai);
+      if (isFirsthand) {
+        widget.store.setFirsthandTab(FirsthandFilterTab.exchange);
+      } else {
+        widget.store.setLiveTab(LiveFilterTab.ai);
+      }
       return true;
     }
     if (key == LogicalKeyboardKey.digit4) {
-      widget.store.setLiveTab(LiveFilterTab.bigtech);
+      if (isFirsthand) {
+        widget.store.setFirsthandTab(FirsthandFilterTab.tech);
+      } else {
+        widget.store.setLiveTab(LiveFilterTab.bigtech);
+      }
       return true;
     }
-    if (key == LogicalKeyboardKey.digit5) {
+    if (!isFirsthand && key == LogicalKeyboardKey.digit5) {
       widget.store.setLiveTab(LiveFilterTab.world);
       return true;
     }
-    if (key == LogicalKeyboardKey.digit6) {
+    if (!isFirsthand && key == LogicalKeyboardKey.digit6) {
       widget.store.setLiveTab(LiveFilterTab.breaking8);
       return true;
     }
@@ -270,8 +291,13 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       }
     }
     if (key == LogicalKeyboardKey.keyR) {
-      widget.store.refreshLiveEvents();
-      _showCornerToast('正在刷新实时情报流…');
+      if (isFirsthand) {
+        widget.store.refreshFirsthandEvents();
+        _showCornerToast('正在刷新一手源…');
+      } else {
+        widget.store.refreshLiveEvents();
+        _showCornerToast('正在刷新实时情报流…');
+      }
       return true;
     }
     return false;
@@ -313,6 +339,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
                         _WinUINavRail(
                           selectedIndex: store.navIndex,
                           hasLiveUnreadDot: store.unreadLiveNavDot && store.navIndex != 0,
+                          hasFirsthandUnreadDot: store.unreadFirsthandNavDot && store.navIndex != 1,
                           reducedMotion: store.reducedMotion,
                           onSelect: (idx) {
                             setState(() => _statusFlyoutOpen = false);
@@ -396,13 +423,17 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     final store = widget.store;
     switch (store.navIndex) {
       case 0:
+      case 1:
+        final isFirsthand = store.navIndex == 1;
         return Row(
           children: [
             SizedBox(
               width: 380,
               child: WinUIFeedPane(
+                key: ValueKey(isFirsthand ? 'feed-firsthand' : 'feed-live'),
                 store: store,
-                scrollController: _feedScrollCtrl,
+                firsthandOnly: isFirsthand,
+                scrollController: isFirsthand ? _firsthandScrollCtrl : _feedScrollCtrl,
                 onSelectEvent: _selectViaClick,
                 onToggleBookmark: _handleBookmarkToggle,
                 onOpenSource: (ev) => showOriginalSourceDialog(context, ev),
@@ -429,7 +460,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
             ),
           ],
         );
-      case 1:
+      case 2:
         return ArchiveView(
           store: store,
           isDesktop: true,
@@ -437,13 +468,13 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
           onOpenSource: (ev) => showOriginalSourceDialog(context, ev),
           onShowToast: _showCornerToast,
         );
-      case 2:
+      case 3:
         return BriefingView(
           store: store,
           isDesktop: true,
           onShowToast: _showCornerToast,
         );
-      case 3:
+      case 4:
       default:
         return SettingsView(
           store: store,
@@ -602,17 +633,20 @@ class _WinUINavRail extends StatelessWidget {
   const _WinUINavRail({
     required this.selectedIndex,
     required this.hasLiveUnreadDot,
+    required this.hasFirsthandUnreadDot,
     required this.reducedMotion,
     required this.onSelect,
   });
 
   final int selectedIndex;
   final bool hasLiveUnreadDot;
+  final bool hasFirsthandUnreadDot;
   final bool reducedMotion;
   final ValueChanged<int> onSelect;
 
   static const _items = <(IconData, IconData, String)>[
     (Icons.bolt_outlined, Icons.bolt_rounded, '实时流'),
+    (Icons.sensors_outlined, Icons.sensors_rounded, '一手源'),
     (Icons.search_outlined, Icons.search_rounded, '历史库'),
     (Icons.menu_book_outlined, Icons.menu_book_rounded, '内参'),
     (Icons.settings_outlined, Icons.settings_rounded, '系统'),
@@ -656,7 +690,7 @@ class _WinUINavRail extends StatelessWidget {
                     icon: selectedIndex == i ? _items[i].$2 : _items[i].$1,
                     label: _items[i].$3,
                     selected: selectedIndex == i,
-                    showDot: i == 0 && hasLiveUnreadDot,
+                    showDot: (i == 0 && hasLiveUnreadDot) || (i == 1 && hasFirsthandUnreadDot),
                     onTap: () => onSelect(i),
                   ),
                   if (i < _items.length - 1) const SizedBox(height: _itemGap),

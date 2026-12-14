@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mmcdole/gofeed"
@@ -19,34 +20,82 @@ import (
 	"intel-hub/internal/store"
 )
 
-const defaultUserAgent = "Hermes-Watcher/1.0 (+intel-hub)"
+const (
+	defaultUserAgent    = "Hermes-Watcher/1.0 (+intel-hub)"
+	defaultSECUserAgent = "InformationHubResearch/1.0 (research@informationhub.app)"
+)
 
 // Handler processes a batch of normalized RawItems into the 5-layer pipeline.
 type Handler func(ctx context.Context, items []model.RawItem)
 
-// FeedPoller handles RSS/Atom/Status/SEC/WSCN/CISA KEV polling with ETag & baseline protection.
+// FeedPoller handles RSS/Atom/Status/WSCN/CISA and firsthand exchange/macro/radar polling with ETag & baseline protection.
 type FeedPoller struct {
-	feeds      []config.FeedConfig
-	store      *store.Store
-	handler    Handler
-	httpClient *http.Client
-	parser     *gofeed.Parser
+	feeds        []config.FeedConfig
+	store        *store.Store
+	handler      Handler
+	httpClient   *http.Client
+	parser       *gofeed.Parser
+	secUserAgent string
+	polymarket   *polymarketTracker
+	hkWatchMu    sync.Mutex
+	hkWatchCache map[string]bool
+	hkWatchAt    time.Time
 }
 
 func NewFeedPoller(feeds []config.FeedConfig, st *store.Store, handler Handler) *FeedPoller {
 	return &FeedPoller{
-		feeds:      feeds,
-		store:      st,
-		handler:    handler,
-		httpClient: pipeline.NewSafeHTTPClient(18 * time.Second),
-		parser:     gofeed.NewParser(),
+		feeds:        feeds,
+		store:        st,
+		handler:      handler,
+		httpClient:   pipeline.NewSafeHTTPClient(18 * time.Second),
+		parser:       gofeed.NewParser(),
+		secUserAgent: defaultSECUserAgent,
+		polymarket:   newPolymarketTracker(),
 	}
+}
+
+// SetSECUserAgent configures the compliant User-Agent for SEC EDGAR and official regulatory feeds.
+func (p *FeedPoller) SetSECUserAgent(ua string) {
+	if trimmed := strings.TrimSpace(ua); trimmed != "" {
+		p.secUserAgent = trimmed
+	}
+}
+
+func (p *FeedPoller) effectiveUserAgent(feed config.FeedConfig) string {
+	if feed.IsPrimary() || feed.Type == "sec_efts_8k" || feed.Type == "sec_atom" || feed.Type == "nasdaq_halt" {
+		if strings.TrimSpace(p.secUserAgent) != "" {
+			return p.secUserAgent
+		}
+		return defaultSECUserAgent
+	}
+	return defaultUserAgent
+}
+
+func feedSourceName(feed config.FeedConfig) string {
+	if feed.IsPrimary() {
+		label := strings.TrimSpace(feed.Label)
+		if label == "" {
+			label = strings.TrimSpace(feed.Name)
+		}
+		if strings.HasPrefix(label, "一手") {
+			return label
+		}
+		return "一手 · " + label
+	}
+	return feed.Name
+}
+
+func feedSourceTier(feed config.FeedConfig) string {
+	if feed.IsPrimary() {
+		return "primary"
+	}
+	return ""
 }
 
 // Start launches an independent goroutine per enabled feed with staggered startup.
 func (p *FeedPoller) Start(ctx context.Context) {
 	for i, f := range p.feeds {
-		if !f.Enabled || strings.TrimSpace(f.URL) == "" {
+		if !f.Enabled || (strings.TrimSpace(f.URL) == "" && !hasDefaultFeedURL(f.Type)) {
 			continue
 		}
 		feed := f
@@ -97,6 +146,20 @@ func (p *FeedPoller) pollOnce(ctx context.Context, feed config.FeedConfig) {
 		items, err = p.fetchWSCNLives(ctx, feed)
 	case "cisa_kev":
 		items, err = p.fetchCISAKEV(ctx, feed)
+	case "nasdaq_halt":
+		items, err = p.fetchNASDAQHalts(ctx, feed)
+	case "sec_efts_8k":
+		items, err = p.fetchSECEFTS8K(ctx, feed)
+	case "hkex_filings":
+		items, err = p.fetchHKEXFilings(ctx, feed)
+	case "cninfo_filings":
+		items, err = p.fetchCNINFOFilings(ctx, feed)
+	case "polymarket_mover":
+		items, err = p.fetchPolymarketMovers(ctx, feed)
+	case "hn_velocity":
+		items, err = p.fetchHNVelocity(ctx, feed)
+	case "hf_models":
+		items, err = p.fetchHFModels(ctx, feed)
 	default:
 		prevETag, prevLastMod := "", ""
 		if st != nil {
@@ -129,7 +192,7 @@ func (p *FeedPoller) fetchRSS(ctx context.Context, feed config.FeedConfig, prevE
 	if err != nil {
 		return nil, "", "", err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", p.effectiveUserAgent(feed))
 	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
 	if prevETag != "" {
 		req.Header.Set("If-None-Match", prevETag)
@@ -182,15 +245,16 @@ func (p *FeedPoller) fetchRSS(ctx context.Context, feed config.FeedConfig, prevE
 			pubTS = clampPublishedTS(it.UpdatedParsed.Unix(), nowTS)
 		}
 		out = append(out, model.RawItem{
-			SourceName:       feed.Name,
+			SourceName:       feedSourceName(feed),
 			SourceType:       feed.Type,
+			SourceTier:       feedSourceTier(feed),
 			ExternalID:       extID,
 			Title:            it.Title,
 			Summary:          summary,
 			URL:              link,
 			PublishedAt:      pubTS,
 			CategoryHint:     feed.Category,
-			BypassRuleFilter: feed.BypassRules,
+			BypassRuleFilter: feed.BypassRules || feed.IsPrimary(),
 			TraditionalZh:    feed.TraditionalZh,
 		})
 	}
@@ -265,7 +329,7 @@ func (p *FeedPoller) fetchWSCNLives(ctx context.Context, feed config.FeedConfig)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", p.effectiveUserAgent(feed))
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -325,7 +389,7 @@ func (p *FeedPoller) fetchCISAKEV(ctx context.Context, feed config.FeedConfig) (
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", defaultUserAgent)
+	req.Header.Set("User-Agent", p.effectiveUserAgent(feed))
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
 		return nil, err

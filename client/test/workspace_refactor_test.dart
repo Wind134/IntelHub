@@ -14,6 +14,7 @@ import 'package:intel_hub_client/state/workspace_store.dart';
 IntelEvent _sampleEvent({
   int id = 1,
   String code = 'EVT-20261212-001',
+  String sourceName = 'Reuters',
   String category = 'ai',
   int score = 9,
   String impact = '发布新一代推理模型，大幅降低延迟。影响英伟达与云厂商算力需求。',
@@ -22,7 +23,7 @@ IntelEvent _sampleEvent({
   return IntelEvent(
     id: id,
     eventCode: code,
-    sourceName: 'Reuters',
+    sourceName: sourceName,
     category: category,
     rawTitle: 'Sample Raw Title',
     zhTitle: '示例突发情报 #$id',
@@ -289,6 +290,41 @@ void main() {
         ),
       );
       expect(find.textContaining('已省流隐藏配图：架构图'), findsOneWidget);
+    });
+  });
+
+  group('Firsthand real-time source tab & classification', () {
+    test('identifies firsthand events and routes them into macro/exchange/tech sub-tabs', () {
+      final fed = _sampleEvent(id: 101, sourceName: '一手 · 美联储货币政策', category: 'finance');
+      final sec = _sampleEvent(id: 102, sourceName: '一手 · SEC 8-K 重大公告', category: 'finance');
+      final hf = _sampleEvent(id: 103, sourceName: '一手 · HuggingFace 前沿模型', category: 'ai');
+      final media = _sampleEvent(id: 104, sourceName: '36kr', category: 'bigtech');
+
+      expect(fed.isFirsthand, isTrue);
+      expect(sec.isFirsthand, isTrue);
+      expect(hf.isFirsthand, isTrue);
+      expect(media.isFirsthand, isFalse);
+
+      expect(FirsthandFilterTab.macro.matches(fed), isTrue);
+      expect(FirsthandFilterTab.exchange.matches(fed), isFalse);
+      expect(FirsthandFilterTab.exchange.matches(sec), isTrue);
+      expect(FirsthandFilterTab.tech.matches(hf), isTrue);
+      expect(FirsthandFilterTab.all.matches(media), isFalse);
+    });
+
+    test('mirrors incoming firsthand stream events into firsthandEvents and sets unread dot', () {
+      final store = IntelWorkspaceStore();
+      addTearDown(store.dispose);
+
+      store.navIndex = 0;
+      store.ingestLiveEvent(_sampleEvent(id: 201, sourceName: '36kr', category: 'bigtech'));
+      expect(store.firsthandEvents, isEmpty);
+      expect(store.unreadFirsthandNavDot, isFalse);
+
+      store.ingestLiveEvent(_sampleEvent(id: 202, sourceName: '一手 · 港交所披露易', category: 'finance'));
+      expect(store.firsthandEvents.length, equals(1));
+      expect(store.firsthandEvents.first.id, equals(202));
+      expect(store.unreadFirsthandNavDot, isTrue);
     });
   });
 }

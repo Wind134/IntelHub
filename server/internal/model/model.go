@@ -3,7 +3,8 @@ package model
 // RawItem represents a normalized incoming item from any collector before dedup and scoring.
 type RawItem struct {
 	SourceName       string `json:"source_name"`
-	SourceType       string `json:"source_type"` // rss | json | twitter_api | finnhub_ws | status_atom | sec_atom
+	SourceType       string `json:"source_type"` // rss | json | twitter_api | finnhub_ws | status_atom | sec_atom | nasdaq_halt | sec_efts_8k | hkex_filings | cninfo_filings | polymarket_mover | hn_velocity | hf_models
+	SourceTier       string `json:"source_tier,omitempty"` // primary | secondary
 	ExternalID       string `json:"external_id"`
 	Title            string `json:"title"`
 	Summary          string `json:"summary"`
@@ -242,6 +243,7 @@ type EventFilter struct {
 	Source         string
 	BookmarkedOnly bool
 	VerifiedOnly   bool
+	PrimaryOnly    bool
 	BeforeID       int64
 	AfterID        int64
 	Sort           string // time_desc | time_asc | score_desc | relevance

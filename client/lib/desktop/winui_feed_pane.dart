@@ -26,6 +26,7 @@ class WinUIFeedPane extends StatefulWidget {
     required this.onOpenSource,
     required this.onAskEvent,
     required this.onShowToast,
+    this.firsthandOnly = false,
   });
 
   final IntelWorkspaceStore store;
@@ -35,6 +36,7 @@ class WinUIFeedPane extends StatefulWidget {
   final ValueChanged<IntelEvent> onOpenSource;
   final ValueChanged<IntelEvent> onAskEvent;
   final void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast;
+  final bool firsthandOnly;
 
   @override
   State<WinUIFeedPane> createState() => _WinUIFeedPaneState();
@@ -56,11 +58,20 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
   void _onScroll() {
     if (!widget.scrollController.hasClients) return;
     final pos = widget.scrollController.position;
-    widget.store.setLiveScrolledDown(pos.pixels > 48);
-    if (pos.pixels >= pos.maxScrollExtent - 260 &&
-        widget.store.hasMoreLive &&
-        !widget.store.loadingMoreLive) {
-      widget.store.loadMoreLive();
+    if (widget.firsthandOnly) {
+      widget.store.setFirsthandScrolledDown(pos.pixels > 48);
+      if (pos.pixels >= pos.maxScrollExtent - 260 &&
+          widget.store.hasMoreFirsthand &&
+          !widget.store.loadingMoreFirsthand) {
+        widget.store.loadMoreFirsthand();
+      }
+    } else {
+      widget.store.setLiveScrolledDown(pos.pixels > 48);
+      if (pos.pixels >= pos.maxScrollExtent - 260 &&
+          widget.store.hasMoreLive &&
+          !widget.store.loadingMoreLive) {
+        widget.store.loadMoreLive();
+      }
     }
   }
 
@@ -146,8 +157,12 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final store = widget.store;
-    final events = store.visibleLiveEvents;
-    final pendingCount = store.pendingMatchingCount;
+    final isFirsthand = widget.firsthandOnly;
+    final events = isFirsthand ? store.visibleFirsthandEvents : store.visibleLiveEvents;
+    final pendingCount = isFirsthand ? store.pendingFirsthandMatchingCount : store.pendingMatchingCount;
+    final unreadOnly = isFirsthand ? store.firsthandUnreadOnly : store.liveUnreadOnly;
+    final isLoading = isFirsthand ? store.loadingFirsthand : store.loadingLive;
+    final isLoadingMore = isFirsthand ? store.loadingMoreFirsthand : store.loadingMoreLive;
 
     return RepaintBoundary(
       child: Container(
@@ -158,13 +173,13 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
         ),
         child: Column(
         children: [
-          // 1. Dedicated Feed Header ("实时突发流" + utility icon buttons)
+          // 1. Dedicated Feed Header
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 10, 6),
             child: Row(
               children: [
                 Text(
-                  '实时突发流',
+                  isFirsthand ? '一手源' : '实时突发流',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: t.wSemiBold,
@@ -172,22 +187,44 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                     color: t.textPrimary,
                   ),
                 ),
+                if (isFirsthand) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: t.accentSoft,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      '官方直通',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: t.wSemiBold,
+                        color: t.accent,
+                      ),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 WinButton(
                   variant: WinButtonVariant.subtle,
                   height: 28,
-                  active: store.liveUnreadOnly,
-                  icon: store.liveUnreadOnly ? Icons.mark_chat_unread_rounded : Icons.filter_list_rounded,
-                  tooltip: store.liveUnreadOnly ? '显示全部情报' : '仅看未读',
-                  onPressed: () => store.setLiveUnreadOnly(!store.liveUnreadOnly),
+                  active: unreadOnly,
+                  icon: unreadOnly ? Icons.mark_chat_unread_rounded : Icons.filter_list_rounded,
+                  tooltip: unreadOnly ? '显示全部情报' : '仅看未读',
+                  onPressed: () => isFirsthand
+                      ? store.setFirsthandUnreadOnly(!unreadOnly)
+                      : store.setLiveUnreadOnly(!unreadOnly),
                 ),
                 const SizedBox(width: 2),
                 WinButton(
                   variant: WinButtonVariant.subtle,
                   height: 28,
                   icon: Icons.refresh_rounded,
-                  tooltip: '刷新实时流 (R)',
-                  onPressed: store.loadingLive ? null : () => store.refreshLiveEvents(),
+                  tooltip: isFirsthand ? '刷新一手源 (R)' : '刷新实时流 (R)',
+                  onPressed: isLoading
+                      ? null
+                      : () => isFirsthand ? store.refreshFirsthandEvents() : store.refreshLiveEvents(),
                 ),
               ],
             ),
@@ -200,15 +237,24 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: t.borderSubtle)),
             ),
-            child: SlidingCategoryBar(
-              activeTab: store.liveTab,
-              reducedMotion: store.reducedMotion,
-              isDesktop: true,
-              onSelect: (tab) => store.setLiveTab(tab),
-            ),
+            child: isFirsthand
+                ? SlidingPillTabBar<FirsthandFilterTab>(
+                    values: FirsthandFilterTab.values,
+                    activeValue: store.firsthandTab,
+                    labelOf: (tab) => tab.label,
+                    reducedMotion: store.reducedMotion,
+                    isDesktop: true,
+                    onSelect: (tab) => store.setFirsthandTab(tab),
+                  )
+                : SlidingCategoryBar(
+                    activeTab: store.liveTab,
+                    reducedMotion: store.reducedMotion,
+                    isDesktop: true,
+                    onSelect: (tab) => store.setLiveTab(tab),
+                  ),
           ),
 
-          if (store.loadError != null)
+          if (!isFirsthand && store.loadError != null)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -232,19 +278,28 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.inbox_outlined, size: 30, color: t.textTertiary),
+                          Icon(
+                            isFirsthand ? Icons.sensors_outlined : Icons.inbox_outlined,
+                            size: 30,
+                            color: t.textTertiary,
+                          ),
                           const SizedBox(height: 8),
                           Text(
-                            store.loadingLive
-                                ? '正在加载实时情报…'
-                                : (store.liveUnreadOnly ? '当前分类下暂无未读情报' : '当前分类暂无情报'),
+                            isLoading
+                                ? (isFirsthand ? '正在加载一手权威源…' : '正在加载实时情报…')
+                                : (unreadOnly
+                                    ? '当前分类下暂无未读情报'
+                                    : (isFirsthand ? '暂无一手源新动态，官方源持续秒级监测中' : '当前分类暂无情报')),
+                            textAlign: TextAlign.center,
                             style: TextStyle(fontSize: 13, color: t.textSecondary),
                           ),
-                          if (store.liveUnreadOnly) ...[
+                          if (unreadOnly) ...[
                             const SizedBox(height: 10),
                             WinButton(
                               label: '查看全部情报',
-                              onPressed: () => store.setLiveUnreadOnly(false),
+                              onPressed: () => isFirsthand
+                                  ? store.setFirsthandUnreadOnly(false)
+                                  : store.setLiveUnreadOnly(false),
                             ),
                           ],
                         ],
@@ -257,7 +312,7 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                     child: ListView.separated(
                       controller: widget.scrollController,
                       padding: const EdgeInsets.fromLTRB(10, 8, 10, 16),
-                      itemCount: events.length + (store.loadingMoreLive ? 1 : 0),
+                      itemCount: events.length + (isLoadingMore ? 1 : 0),
                       separatorBuilder: (_, __) => const SizedBox(height: 6),
                       itemBuilder: (ctx, i) {
                         if (i >= events.length) {
@@ -298,7 +353,11 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                         cursor: SystemMouseCursors.click,
                         child: GestureDetector(
                           onTap: () {
-                            store.flushPendingEvents();
+                            if (isFirsthand) {
+                              store.flushPendingFirsthandEvents();
+                            } else {
+                              store.flushPendingEvents();
+                            }
                             if (widget.scrollController.hasClients) {
                               widget.scrollController.animateTo(
                                 0,
@@ -327,7 +386,9 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                                 Icon(Icons.arrow_upward_rounded, size: 13, color: t.onAccent),
                                 const SizedBox(width: 5),
                                 Text(
-                                  '新增 $pendingCount 条突发，点击查看',
+                                  isFirsthand
+                                      ? '新增 $pendingCount 条一手情报，点击查看'
+                                      : '新增 $pendingCount 条突发，点击查看',
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
@@ -426,7 +487,35 @@ class _WinUIEventCardState extends State<_WinUIEventCard> {
                             color: t.textSecondary,
                           ),
                         ),
-                        const Spacer(),
+                        if (ev.isFirsthand) ...[
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: t.accentSoft,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  ev.sourceName.startsWith('一手 · ')
+                                      ? ev.sourceName.substring('一手 · '.length)
+                                      : '一手',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: t.wSemiBold,
+                                    color: t.accent,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ] else
+                          const Spacer(),
                         Text(
                           formatRelativeTime(ev.publishedAt),
                           style: TextStyle(

@@ -174,6 +174,184 @@ ha:
     ttl: 1
 
 feeds:
+  # === 一手实时权威信源（央行/交易所/法定披露/预测市场/AI实验室，$0/月）===
+  - name: "fed-monetary"
+    label: "美联储货币政策"
+    type: "rss"
+    tier: "primary"
+    category: "finance"
+    url: "https://www.federalreserve.gov/feeds/press_monetary.xml"
+    interval_sec: 45
+    enabled: true
+    bypass_rules: true
+
+  - name: "fed-press"
+    label: "美联储官方公告"
+    type: "rss"
+    tier: "primary"
+    category: "world"
+    url: "https://www.federalreserve.gov/feeds/press_all.xml"
+    interval_sec: 90
+    enabled: true
+    bypass_rules: true
+
+  - name: "bls-latest"
+    label: "美国劳工统计局(CPI/非农)"
+    type: "rss"
+    tier: "primary"
+    category: "finance"
+    url: "https://www.bls.gov/feed/bls_latest.rss"
+    interval_sec: 45
+    enabled: true
+    bypass_rules: true
+
+  - name: "ecb-press"
+    label: "欧洲央行官方"
+    type: "rss"
+    tier: "primary"
+    category: "world"
+    url: "https://www.ecb.europa.eu/rss/press.html"
+    interval_sec: 90
+    enabled: true
+    bypass_rules: true
+
+  - name: "nasdaq-halts"
+    label: "NASDAQ 重大停牌"
+    type: "nasdaq_halt"
+    tier: "primary"
+    category: "finance"
+    url: "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"
+    interval_sec: 30
+    enabled: true
+    bypass_rules: true
+
+  - name: "sec-8k"
+    label: "SEC 8-K 重大公告"
+    type: "sec_efts_8k"
+    tier: "primary"
+    category: "finance"
+    url: "https://efts.sec.gov/LATEST/search-index"
+    interval_sec: 60
+    enabled: true
+    bypass_rules: true
+
+  - name: "hkex-filings"
+    label: "港交所披露易"
+    type: "hkex_filings"
+    tier: "primary"
+    category: "finance"
+    url: "https://www1.hkexnews.hk/ncms/json/eds/lcisehk1relsdc_1.json"
+    interval_sec: 60
+    enabled: true
+    bypass_rules: true
+    traditional_zh: true
+
+  - name: "cninfo-filings"
+    label: "巨潮A股重大公告"
+    type: "cninfo_filings"
+    tier: "primary"
+    category: "finance"
+    url: "https://www.cninfo.com.cn/new/hisAnnouncement/query"
+    interval_sec: 90
+    enabled: true
+    bypass_rules: true
+
+  - name: "polymarket-radar"
+    label: "Polymarket 赔率异动"
+    type: "polymarket_mover"
+    tier: "primary"
+    category: "world"
+    url: "https://gamma-api.polymarket.com/markets?active=true&closed=false&limit=60&order=volume24hr&ascending=false"
+    interval_sec: 60
+    enabled: true
+    bypass_rules: true
+    window_min: 15
+    min_volume_usd: 250000
+    min_delta_pct: 12
+
+  - name: "openai-news"
+    label: "OpenAI 官方"
+    type: "rss"
+    tier: "primary"
+    category: "ai"
+    url: "https://openai.com/news/rss.xml"
+    interval_sec: 90
+    enabled: true
+    bypass_rules: true
+
+  - name: "deepmind-blog"
+    label: "Google DeepMind 官方"
+    type: "rss"
+    tier: "primary"
+    category: "ai"
+    url: "https://deepmind.google/blog/rss.xml"
+    interval_sec: 120
+    enabled: true
+    bypass_rules: true
+
+  - name: "nvidia-newsroom"
+    label: "NVIDIA 官方新闻室"
+    type: "rss"
+    tier: "primary"
+    category: "bigtech"
+    url: "https://nvidianews.nvidia.com/releases.xml"
+    interval_sec: 120
+    enabled: true
+    bypass_rules: true
+
+  - name: "hf-frontier"
+    label: "HuggingFace 前沿模型"
+    type: "hf_models"
+    tier: "primary"
+    category: "ai"
+    url: "https://huggingface.co/api/models"
+    interval_sec: 180
+    enabled: true
+    bypass_rules: true
+
+  - name: "gh-vllm"
+    label: "vLLM Releases"
+    type: "rss"
+    tier: "primary"
+    category: "ai"
+    url: "https://github.com/vllm-project/vllm/releases.atom"
+    interval_sec: 180
+    enabled: true
+    bypass_rules: true
+
+  - name: "gh-ollama"
+    label: "Ollama Releases"
+    type: "rss"
+    tier: "primary"
+    category: "ai"
+    url: "https://github.com/ollama/ollama/releases.atom"
+    interval_sec: 180
+    enabled: true
+    bypass_rules: true
+
+  - name: "gh-llamacpp"
+    label: "llama.cpp Releases"
+    type: "rss"
+    tier: "primary"
+    category: "ai"
+    url: "https://github.com/ggml-org/llama.cpp/releases.atom"
+    interval_sec: 180
+    enabled: true
+    bypass_rules: true
+
+  - name: "hn-velocity"
+    label: "HN 极速热榜"
+    type: "hn_velocity"
+    tier: "primary"
+    category: "ai"
+    url: "https://hn.algolia.com/api/v1/search_by_date"
+    interval_sec: 60
+    enabled: true
+    bypass_rules: true
+    window_min: 45
+    min_points: 40
+    min_comments: 25
+
   # === 高频免费实时快讯与官方状态页 ===
   - name: "wscn-global"
     label: "华尔街见闻7x24"
@@ -252,14 +430,6 @@ feeds:
     category: "finance"
     url: "https://feeds.a.dj.com/rss/RSSMarketsMain.xml"
     interval_sec: 180
-    enabled: true
-
-  - name: "hn"
-    label: "Hacker News"
-    type: "rss"
-    category: "ai"
-    url: "https://news.ycombinator.com/rss"
-    interval_sec: 300
     enabled: true
 
   - name: "theverge"

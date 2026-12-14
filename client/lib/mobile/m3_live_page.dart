@@ -21,10 +21,12 @@ class M3LivePage extends StatefulWidget {
     super.key,
     required this.store,
     required this.scrollController,
+    this.firsthandOnly = false,
   });
 
   final IntelWorkspaceStore store;
   final ScrollController scrollController;
+  final bool firsthandOnly;
 
   @override
   State<M3LivePage> createState() => _M3LivePageState();
@@ -38,18 +40,22 @@ class _M3LivePageState extends State<M3LivePage> {
   bool _headerVisible = true;
   double _lastScrollOffset = 0;
 
+  int get _activeTabIndex => widget.firsthandOnly
+      ? widget.store.firsthandTab.index
+      : widget.store.liveTab.index;
+
   @override
   void initState() {
     super.initState();
-    _pageCtrl = PageController(initialPage: widget.store.liveTab.index);
+    _pageCtrl = PageController(initialPage: _activeTabIndex);
     widget.scrollController.addListener(_handleScroll);
   }
 
   @override
   void didUpdateWidget(covariant M3LivePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (_pageCtrl.hasClients && _pageCtrl.page?.round() != widget.store.liveTab.index) {
-      _pageCtrl.jumpToPage(widget.store.liveTab.index);
+    if (_pageCtrl.hasClients && _pageCtrl.page?.round() != _activeTabIndex) {
+      _pageCtrl.jumpToPage(_activeTabIndex);
     }
   }
 
@@ -65,7 +71,11 @@ class _M3LivePageState extends State<M3LivePage> {
     if (!widget.scrollController.hasClients) return;
     final pos = widget.scrollController.position;
     final cur = pos.pixels;
-    widget.store.setLiveScrolledDown(cur > 56);
+    if (widget.firsthandOnly) {
+      widget.store.setFirsthandScrolledDown(cur > 56);
+    } else {
+      widget.store.setLiveScrolledDown(cur > 56);
+    }
 
     final delta = cur - _lastScrollOffset;
     if (cur <= 16) {
@@ -77,10 +87,18 @@ class _M3LivePageState extends State<M3LivePage> {
     }
     _lastScrollOffset = cur;
 
-    if (cur >= pos.maxScrollExtent - 280 &&
-        widget.store.hasMoreLive &&
-        !widget.store.loadingMoreLive) {
-      widget.store.loadMoreLive();
+    if (widget.firsthandOnly) {
+      if (cur >= pos.maxScrollExtent - 280 &&
+          widget.store.hasMoreFirsthand &&
+          !widget.store.loadingMoreFirsthand) {
+        widget.store.loadMoreFirsthand();
+      }
+    } else {
+      if (cur >= pos.maxScrollExtent - 280 &&
+          widget.store.hasMoreLive &&
+          !widget.store.loadingMoreLive) {
+        widget.store.loadMoreLive();
+      }
     }
   }
 
@@ -109,12 +127,21 @@ class _M3LivePageState extends State<M3LivePage> {
 
   void _selectCategory(LiveFilterTab tab) {
     widget.store.setLiveTab(tab);
+    _animatePagerTo(tab.index);
+  }
+
+  void _selectFirsthandCategory(FirsthandFilterTab tab) {
+    widget.store.setFirsthandTab(tab);
+    _animatePagerTo(tab.index);
+  }
+
+  void _animatePagerTo(int idx) {
     if (widget.store.androidGestureMode == AndroidGestureMode.categoryPager && _pageCtrl.hasClients) {
       if (widget.store.reducedMotion) {
-        _pageCtrl.jumpToPage(tab.index);
+        _pageCtrl.jumpToPage(idx);
       } else {
         _pageCtrl.animateToPage(
-          tab.index,
+          idx,
           duration: MotionPhysics.m3CategorySlide,
           curve: MotionPhysics.m3Emphasized,
         );
@@ -126,7 +153,9 @@ class _M3LivePageState extends State<M3LivePage> {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final store = widget.store;
-    final pendingCount = store.pendingMatchingCount;
+    final isFirsthand = widget.firsthandOnly;
+    final pendingCount = isFirsthand ? store.pendingFirsthandMatchingCount : store.pendingMatchingCount;
+    final unreadOnly = isFirsthand ? store.firsthandUnreadOnly : store.liveUnreadOnly;
     final headerDuration = MotionPhysics.resolve(
       const Duration(milliseconds: 180),
       reducedMotion: store.reducedMotion,
@@ -151,9 +180,9 @@ class _M3LivePageState extends State<M3LivePage> {
                         child: TextField(
                           controller: _searchCtrl,
                           autofocus: true,
-                          onChanged: store.setLiveSearchQuery,
+                          onChanged: isFirsthand ? store.setFirsthandSearchQuery : store.setLiveSearchQuery,
                           decoration: InputDecoration(
-                            hintText: '搜索标题、实体、事件号…',
+                            hintText: isFirsthand ? '搜索一手源、股票代码、标题…' : '搜索标题、实体、事件号…',
                             isDense: true,
                             filled: true,
                             fillColor: t.cardBg,
@@ -170,7 +199,11 @@ class _M3LivePageState extends State<M3LivePage> {
                       TextButton(
                         onPressed: () {
                           _searchCtrl.clear();
-                          store.setLiveSearchQuery('');
+                          if (isFirsthand) {
+                            store.setFirsthandSearchQuery('');
+                          } else {
+                            store.setLiveSearchQuery('');
+                          }
                           setState(() => _searchExpanded = false);
                         },
                         child: const Text('取消'),
@@ -188,7 +221,7 @@ class _M3LivePageState extends State<M3LivePage> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '实时突发',
+                              isFirsthand ? '一手源' : '实时突发',
                               style: TextStyle(
                                 fontSize: 21,
                                 fontWeight: FontWeight.w800,
@@ -200,7 +233,9 @@ class _M3LivePageState extends State<M3LivePage> {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                               decoration: BoxDecoration(
-                                color: store.wsConnected ? t.greenSoft : t.amberSoft,
+                                color: isFirsthand
+                                    ? t.accentContainer
+                                    : (store.wsConnected ? t.greenSoft : t.amberSoft),
                                 borderRadius: BorderRadius.circular(999),
                               ),
                               child: Row(
@@ -210,17 +245,23 @@ class _M3LivePageState extends State<M3LivePage> {
                                     width: 6.5,
                                     height: 6.5,
                                     decoration: BoxDecoration(
-                                      color: store.wsConnected ? t.green : t.amber,
+                                      color: isFirsthand
+                                          ? t.accent
+                                          : (store.wsConnected ? t.green : t.amber),
                                       shape: BoxShape.circle,
                                     ),
                                   ),
                                   const SizedBox(width: 5),
                                   Text(
-                                    store.wsConnected ? '在线' : '重连',
+                                    isFirsthand
+                                        ? '官方直通'
+                                        : (store.wsConnected ? '在线' : '重连'),
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w700,
-                                      color: store.wsConnected ? t.green : t.amber,
+                                      color: isFirsthand
+                                          ? t.accentOnContainer
+                                          : (store.wsConnected ? t.green : t.amber),
                                     ),
                                   ),
                                 ],
@@ -234,34 +275,38 @@ class _M3LivePageState extends State<M3LivePage> {
                         borderRadius: BorderRadius.circular(999),
                         onTap: () {
                           IntelHaptics.selection();
-                          store.setLiveUnreadOnly(!store.liveUnreadOnly);
+                          if (isFirsthand) {
+                            store.setFirsthandUnreadOnly(!unreadOnly);
+                          } else {
+                            store.setLiveUnreadOnly(!unreadOnly);
+                          }
                         },
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                           decoration: BoxDecoration(
-                            color: store.liveUnreadOnly ? t.accentContainer : t.cardBg,
+                            color: unreadOnly ? t.accentContainer : t.cardBg,
                             borderRadius: BorderRadius.circular(999),
                             border: Border.all(
-                              color: store.liveUnreadOnly ? Colors.transparent : t.borderSubtle,
+                              color: unreadOnly ? Colors.transparent : t.borderSubtle,
                             ),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                store.liveUnreadOnly
+                                unreadOnly
                                     ? Icons.mark_email_unread_rounded
                                     : Icons.filter_list_rounded,
                                 size: 14,
-                                color: store.liveUnreadOnly ? t.accentOnContainer : t.textSecondary,
+                                color: unreadOnly ? t.accentOnContainer : t.textSecondary,
                               ),
                               const SizedBox(width: 4),
                               Text(
-                                store.liveUnreadOnly ? '仅未读' : '未读筛选',
+                                unreadOnly ? '仅未读' : '未读筛选',
                                 style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
-                                  color: store.liveUnreadOnly ? t.accentOnContainer : t.textSecondary,
+                                  color: unreadOnly ? t.accentOnContainer : t.textSecondary,
                                 ),
                               ),
                             ],
@@ -270,7 +315,7 @@ class _M3LivePageState extends State<M3LivePage> {
                       ),
                       const SizedBox(width: 6),
                       IconButton(
-                        tooltip: '搜索实时流',
+                        tooltip: isFirsthand ? '搜索一手源' : '搜索实时流',
                         icon: Icon(Icons.search_rounded, color: t.textPrimary),
                         onPressed: () => setState(() => _searchExpanded = true),
                       ),
@@ -282,12 +327,21 @@ class _M3LivePageState extends State<M3LivePage> {
           Container(
             color: t.micaBg,
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: SlidingCategoryBar(
-              activeTab: store.liveTab,
-              reducedMotion: store.reducedMotion,
-              isDesktop: false,
-              onSelect: _selectCategory,
-            ),
+            child: isFirsthand
+                ? SlidingPillTabBar<FirsthandFilterTab>(
+                    values: FirsthandFilterTab.values,
+                    activeValue: store.firsthandTab,
+                    labelOf: (tab) => tab.label,
+                    reducedMotion: store.reducedMotion,
+                    isDesktop: false,
+                    onSelect: _selectFirsthandCategory,
+                  )
+                : SlidingCategoryBar(
+                    activeTab: store.liveTab,
+                    reducedMotion: store.reducedMotion,
+                    isDesktop: false,
+                    onSelect: _selectCategory,
+                  ),
           ),
 
           // Feed body with floating pending pill
@@ -297,17 +351,27 @@ class _M3LivePageState extends State<M3LivePage> {
                 if (store.androidGestureMode == AndroidGestureMode.categoryPager)
                   PageView.builder(
                     controller: _pageCtrl,
-                    itemCount: LiveFilterTab.values.length,
+                    itemCount: isFirsthand
+                        ? FirsthandFilterTab.values.length
+                        : LiveFilterTab.values.length,
                     onPageChanged: (idx) {
-                      final tab = LiveFilterTab.values[idx];
-                      if (store.liveTab != tab) {
-                        IntelHaptics.selection();
-                        store.setLiveTab(tab);
+                      if (isFirsthand) {
+                        final tab = FirsthandFilterTab.values[idx];
+                        if (store.firsthandTab != tab) {
+                          IntelHaptics.selection();
+                          store.setFirsthandTab(tab);
+                        }
+                      } else {
+                        final tab = LiveFilterTab.values[idx];
+                        if (store.liveTab != tab) {
+                          IntelHaptics.selection();
+                          store.setLiveTab(tab);
+                        }
                       }
                     },
                     itemBuilder: (_, idx) => _buildFeedList(
                       swipeEnabled: false,
-                      controller: idx == store.liveTab.index ? widget.scrollController : null,
+                      controller: idx == _activeTabIndex ? widget.scrollController : null,
                     ),
                   )
                 else
@@ -316,7 +380,7 @@ class _M3LivePageState extends State<M3LivePage> {
                     controller: widget.scrollController,
                   ),
 
-                // Floating `↑ 新增 N 条突发` Pill
+                // Floating `↑ 新增 N 条` Pill
                 if (pendingCount > 0)
                   Positioned(
                     top: 10,
@@ -331,7 +395,11 @@ class _M3LivePageState extends State<M3LivePage> {
                           borderRadius: BorderRadius.circular(999),
                           onTap: () {
                             IntelHaptics.light();
-                            store.flushPendingEvents();
+                            if (isFirsthand) {
+                              store.flushPendingFirsthandEvents();
+                            } else {
+                              store.flushPendingEvents();
+                            }
                             if (widget.scrollController.hasClients) {
                               widget.scrollController.animateTo(
                                 0,
@@ -348,7 +416,7 @@ class _M3LivePageState extends State<M3LivePage> {
                                 const Icon(Icons.arrow_upward_rounded, size: 15, color: Colors.white),
                                 const SizedBox(width: 6),
                                 Text(
-                                  '新增 $pendingCount 条突发',
+                                  isFirsthand ? '新增 $pendingCount 条一手' : '新增 $pendingCount 条突发',
                                   style: const TextStyle(
                                     fontSize: 13,
                                     fontWeight: FontWeight.w700,
@@ -376,13 +444,21 @@ class _M3LivePageState extends State<M3LivePage> {
   }) {
     final t = context.intelTokens;
     final store = widget.store;
-    final events = store.visibleLiveEvents;
+    final isFirsthand = widget.firsthandOnly;
+    final events = isFirsthand ? store.visibleFirsthandEvents : store.visibleLiveEvents;
+    final isLoading = isFirsthand ? store.loadingFirsthand : store.loadingLive;
+    final isLoadingMore = isFirsthand ? store.loadingMoreFirsthand : store.loadingMoreLive;
+    final unreadOnly = isFirsthand ? store.firsthandUnreadOnly : store.liveUnreadOnly;
 
     return RefreshIndicator(
       color: t.accent,
       onRefresh: () async {
         IntelHaptics.light();
-        await store.refreshLiveEvents();
+        if (isFirsthand) {
+          await store.refreshFirsthandEvents();
+        } else {
+          await store.refreshLiveEvents();
+        }
       },
       child: events.isEmpty
           ? ListView(
@@ -390,20 +466,34 @@ class _M3LivePageState extends State<M3LivePage> {
               physics: const AlwaysScrollableScrollPhysics(),
               children: [
                 SizedBox(height: MediaQuery.sizeOf(context).height * 0.22),
-                Icon(Icons.inbox_outlined, size: 42, color: t.textTertiary),
+                Icon(
+                  isFirsthand ? Icons.sensors_outlined : Icons.inbox_outlined,
+                  size: 42,
+                  color: t.textTertiary,
+                ),
                 const SizedBox(height: 10),
                 Center(
-                  child: Text(
-                    store.loadingLive
-                        ? '正在拉取最新实时情报…'
-                        : (store.loadError ?? (store.liveUnreadOnly ? '暂无未读情报' : '当前分类暂无情报')),
-                    style: TextStyle(fontSize: 14, color: t.textSecondary),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    child: Text(
+                      isLoading
+                          ? (isFirsthand ? '正在拉取一手权威源…' : '正在拉取最新实时情报…')
+                          : ((!isFirsthand && store.loadError != null)
+                              ? store.loadError!
+                              : (unreadOnly
+                                  ? '暂无未读情报'
+                                  : (isFirsthand ? '暂无一手源新动态，官方源持续秒级监测中' : '当前分类暂无情报'))),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 14, color: t.textSecondary),
+                    ),
                   ),
                 ),
-                if (store.liveUnreadOnly)
+                if (unreadOnly)
                   Center(
                     child: TextButton(
-                      onPressed: () => store.setLiveUnreadOnly(false),
+                      onPressed: () => isFirsthand
+                          ? store.setFirsthandUnreadOnly(false)
+                          : store.setLiveUnreadOnly(false),
                       child: const Text('查看全部情报'),
                     ),
                   ),
@@ -413,7 +503,7 @@ class _M3LivePageState extends State<M3LivePage> {
               controller: controller,
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
-              itemCount: events.length + (store.loadingMoreLive ? 1 : 0),
+              itemCount: events.length + (isLoadingMore ? 1 : 0),
               separatorBuilder: (_, __) => const SizedBox(height: 10),
               itemBuilder: (ctx, i) {
                 if (i >= events.length) {

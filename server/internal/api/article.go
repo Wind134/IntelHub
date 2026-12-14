@@ -96,6 +96,29 @@ func (s *Server) buildSignedImageProxyPath(imgURL, articleURL string) string {
 	return "/api/v1/article-image?" + q.Encode()
 }
 
+func isSelfContainedOfficialSource(sourceName, canonicalURL string) bool {
+	s := strings.ToLower(strings.TrimSpace(sourceName))
+	u := strings.ToLower(strings.TrimSpace(canonicalURL))
+	return strings.HasSuffix(s, "-status") ||
+		s == "cisa-kev" ||
+		s == "finnhub_ws" ||
+		strings.Contains(s, "nasdaq") ||
+		strings.Contains(s, "polymarket") ||
+		strings.Contains(s, "huggingface") ||
+		strings.Contains(u, "nvd.nist.gov/vuln/detail/") ||
+		strings.Contains(u, "nasdaqtrader.com/") ||
+		strings.Contains(u, "polymarket.com/")
+}
+
+func containsCJKRunes(s string) bool {
+	for _, r := range s {
+		if (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractRefererOrigin(rawURL string) string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -181,7 +204,21 @@ func (s *Server) loadOrFetchEventArticle(ctx context.Context, ev *model.IntelEve
 		close(call.done)
 	}()
 
-	art := pipeline.FetchFullArticle(ctx, ev.CanonicalURL, false)
+	tradZh := strings.Contains(strings.ToLower(ev.CanonicalURL), "hkexnews.hk")
+	art := pipeline.FetchFullArticle(ctx, ev.CanonicalURL, tradZh)
+	if art.Status != "ok" && isSelfContainedOfficialSource(ev.SourceName, ev.CanonicalURL) {
+		if summary := strings.TrimSpace(ev.Summary); len([]rune(summary)) >= 40 {
+			art.Status = "ok"
+			art.ContentMD = summary + "\n\n---\n\n*（该一手源由官方接口直发，上方已包含完整公告内容；如需原始页面可点击右上角打开）*"
+			art.CharCount = len([]rune(summary))
+			art.ErrorMsg = ""
+			if containsCJKRunes(summary) {
+				art.Language = "zh"
+			} else {
+				art.Language = "en"
+			}
+		}
+	}
 	art.EventID = ev.ID
 	art.EventCode = ev.EventCode
 	if art.Title == "" {

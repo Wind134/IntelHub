@@ -4,49 +4,59 @@ import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 import '../state/workspace_store.dart';
 
-/// Sliding category selector matching `.selector-bar` on WinUI 3 Desktop (28px compact, all 6 tabs fit cleanly)
-/// and Material 3 Expressive spring pill on Android Mobile.
-class SlidingCategoryBar extends StatefulWidget {
-  const SlidingCategoryBar({
+/// Generic sliding pill selector bar reused by both Live and Firsthand feeds
+/// across WinUI 3 Desktop (28px compact) and Android Material 3 (38px spring pill).
+class SlidingPillTabBar<T> extends StatefulWidget {
+  const SlidingPillTabBar({
     super.key,
-    required this.activeTab,
+    required this.values,
+    required this.activeValue,
+    required this.labelOf,
     required this.onSelect,
     required this.reducedMotion,
+    this.isHighlight,
     this.isDesktop = false,
     this.trailing,
   });
 
-  final LiveFilterTab activeTab;
-  final ValueChanged<LiveFilterTab> onSelect;
+  final List<T> values;
+  final T activeValue;
+  final String Function(T) labelOf;
+  final bool Function(T)? isHighlight;
+  final ValueChanged<T> onSelect;
   final bool reducedMotion;
   final bool isDesktop;
   final Widget? trailing;
 
   @override
-  State<SlidingCategoryBar> createState() => _SlidingCategoryBarState();
+  State<SlidingPillTabBar<T>> createState() => _SlidingPillTabBarState<T>();
 }
 
-class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
+class _SlidingPillTabBarState<T> extends State<SlidingPillTabBar<T>> {
   final GlobalKey _rowKey = GlobalKey();
-  final Map<LiveFilterTab, GlobalKey> _tabKeys = {
-    for (final tab in LiveFilterTab.values) tab: GlobalKey(),
-  };
+  late Map<T, GlobalKey> _tabKeys;
   final ScrollController _scrollCtrl = ScrollController();
 
   double _pillLeft = 0;
   double _pillWidth = 0;
   bool _measured = false;
+  T? _hoveredTab;
 
   @override
   void initState() {
     super.initState();
+    _tabKeys = {for (final v in widget.values) v: GlobalKey()};
     WidgetsBinding.instance.addPostFrameCallback((_) => _measureActive(animateScroll: false));
   }
 
   @override
-  void didUpdateWidget(covariant SlidingCategoryBar oldWidget) {
+  void didUpdateWidget(covariant SlidingPillTabBar<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.activeTab != widget.activeTab || oldWidget.isDesktop != widget.isDesktop) {
+    if (oldWidget.values.length != widget.values.length) {
+      _tabKeys = {for (final v in widget.values) v: GlobalKey()};
+      _measured = false;
+    }
+    if (oldWidget.activeValue != widget.activeValue || oldWidget.isDesktop != widget.isDesktop) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _measureActive(animateScroll: true));
     }
   }
@@ -60,7 +70,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
   void _measureActive({required bool animateScroll}) {
     if (!mounted) return;
     final rowBox = _rowKey.currentContext?.findRenderObject() as RenderBox?;
-    final tabBox = _tabKeys[widget.activeTab]?.currentContext?.findRenderObject() as RenderBox?;
+    final tabBox = _tabKeys[widget.activeValue]?.currentContext?.findRenderObject() as RenderBox?;
     if (rowBox == null || tabBox == null || !rowBox.attached || !tabBox.attached) return;
 
     final offset = tabBox.localToGlobal(Offset.zero, ancestor: rowBox);
@@ -94,7 +104,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
-    final isBreaking = widget.activeTab.isBreaking;
+    final isHighlight = widget.isHighlight?.call(widget.activeValue) ?? false;
     final duration = MotionPhysics.resolve(
       widget.isDesktop ? MotionPhysics.winuiSelectorSlide : MotionPhysics.m3CategorySlide,
       reducedMotion: widget.reducedMotion,
@@ -102,9 +112,9 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
     final curve = widget.isDesktop ? MotionPhysics.fluentStandard : MotionPhysics.m3Spring;
 
     final pillBg = widget.isDesktop
-        ? (isBreaking ? t.amberSoft : t.accentSoft)
-        : (isBreaking ? t.amberSoft : t.accentContainer);
-    final underlineColor = isBreaking ? t.amberBar : t.accent;
+        ? (isHighlight ? t.amberSoft : t.accentSoft)
+        : (isHighlight ? t.amberSoft : t.accentContainer);
+    final underlineColor = isHighlight ? t.amberBar : t.accent;
 
     final tabsContent = SingleChildScrollView(
       controller: _scrollCtrl,
@@ -158,7 +168,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final tab in LiveFilterTab.values) _buildTabItem(tab, t),
+                    for (final tab in widget.values) _buildTabItem(tab, t),
                   ],
                 ),
               ],
@@ -179,14 +189,13 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
     );
   }
 
-  LiveFilterTab? _hoveredTab;
-
-  Widget _buildTabItem(LiveFilterTab tab, IntelDesignTokens t) {
-    final active = tab == widget.activeTab;
+  Widget _buildTabItem(T tab, IntelDesignTokens t) {
+    final active = tab == widget.activeValue;
     final hovered = _hoveredTab == tab && !active;
+    final highlight = widget.isHighlight?.call(tab) ?? false;
     final Color textColor;
     if (active) {
-      textColor = tab.isBreaking ? t.amber : (widget.isDesktop ? t.accent : t.accentOnContainer);
+      textColor = highlight ? t.amber : (widget.isDesktop ? t.accent : t.accentOnContainer);
     } else {
       textColor = hovered ? t.textPrimary : t.textSecondary;
     }
@@ -217,7 +226,7 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
             ),
             alignment: Alignment.center,
             child: Text(
-              tab.label,
+              widget.labelOf(tab),
               style: TextStyle(
                 fontSize: widget.isDesktop ? 13 : 13.5,
                 fontWeight: active ? t.wSemiBold : t.wMedium,
@@ -228,6 +237,38 @@ class _SlidingCategoryBarState extends State<SlidingCategoryBar> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Sliding category selector for the main Live stream.
+class SlidingCategoryBar extends StatelessWidget {
+  const SlidingCategoryBar({
+    super.key,
+    required this.activeTab,
+    required this.onSelect,
+    required this.reducedMotion,
+    this.isDesktop = false,
+    this.trailing,
+  });
+
+  final LiveFilterTab activeTab;
+  final ValueChanged<LiveFilterTab> onSelect;
+  final bool reducedMotion;
+  final bool isDesktop;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return SlidingPillTabBar<LiveFilterTab>(
+      values: LiveFilterTab.values,
+      activeValue: activeTab,
+      labelOf: (t) => t.label,
+      isHighlight: (t) => t.isBreaking,
+      onSelect: onSelect,
+      reducedMotion: reducedMotion,
+      isDesktop: isDesktop,
+      trailing: trailing,
     );
   }
 }
