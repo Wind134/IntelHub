@@ -150,6 +150,7 @@ func runServe(args []string) {
 	}
 	defer st.Close()
 
+	pipeline.SetArticleSECUserAgent(cfg.Server.SECUserAgent)
 	hub := api.NewHub()
 	llm := scorer.NewClient(cfg.LLM)
 	if !st.IsReadOnly() {

@@ -119,3 +119,60 @@ func TestExtractArticleSkipsSiteQuickBriefAndDrillsIntoArticleContent(t *testing
 		t.Fatalf("expected body image preserved, got %#v", art.Images)
 	}
 }
+
+func TestArticleUserAgentAndSECXBRL(t *testing.T) {
+	if !strings.Contains(articleUserAgentForHost("www.sec.gov"), "InformationHubResearch") {
+		t.Fatalf("expected institutional UA for www.sec.gov, got %q", articleUserAgentForHost("www.sec.gov"))
+	}
+	if !strings.Contains(articleUserAgentForHost("www.bls.gov"), "InformationHubResearch") {
+		t.Fatalf("expected institutional UA for www.bls.gov, got %q", articleUserAgentForHost("www.bls.gov"))
+	}
+	if !strings.Contains(articleUserAgentForHost("openai.com"), "Mozilla/5.0") {
+		t.Fatalf("expected browser UA for openai.com, got %q", articleUserAgentForHost("openai.com"))
+	}
+
+	secHTML := `<?xml version='1.0' encoding='ASCII'?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL">
+<head><title>jnj-20261214</title></head>
+<body>
+  <div style="display:none"><ix:header><ix:hidden><ix:nonNumeric>0000200406 HIDDEN-XBRL-METADATA</ix:nonNumeric></ix:hidden></ix:header></div>
+  <div><p>UNITED STATES SECURITIES AND EXCHANGE COMMISSION — FORM 8-K</p></div>
+  <div><p>Item 5.02 Departure of Directors or Certain Officers; Election of Directors. On December 14, 2026, Johnson &amp; Johnson announced key executive leadership changes effective January 1, 2027.</p></div>
+  <div><p>Item 8.01 Other Events. The Board of Directors also approved a quarterly dividend distribution and updated capital allocation guidance for fiscal year 2027.</p></div>
+</body>
+</html>`
+	art := ExtractArticleFromHTML([]byte(secHTML), "text/html; charset=utf-8", "https://www.sec.gov/Archives/edgar/data/200406/000020040626000221/jnj-20261214.htm", false)
+	if art.Status != "ok" {
+		t.Fatalf("expected ok for SEC 8-K, got %s (%s)", art.Status, art.ErrorMsg)
+	}
+	if strings.Contains(art.ContentMD, "HIDDEN-XBRL-METADATA") {
+		t.Fatalf("hidden XBRL metadata leaked:\n%s", art.ContentMD)
+	}
+	if !strings.Contains(art.ContentMD, "Item 5.02") || !strings.Contains(art.ContentMD, "Item 8.01") {
+		t.Fatalf("expected all sibling 8-K sections preserved:\n%s", art.ContentMD)
+	}
+}
+
+func TestPDFDetectionAndMarkdownFormatting(t *testing.T) {
+	if !isPDFResponse("application/pdf", "https://example.com/file", nil) {
+		t.Fatalf("expected application/pdf detected")
+	}
+	if !isPDFResponse("", "https://www1.hkexnews.hk/listedco/20261214.pdf?v=1", nil) {
+		t.Fatalf("expected .pdf URL detected")
+	}
+	if !isPDFResponse("application/octet-stream", "https://example.com/doc", []byte("%PDF-1.7\n")) {
+		t.Fatal("expected %PDF magic bytes detected")
+	}
+	if isPDFResponse("text/html", "https://openai.com/news/post", []byte("<html>")) {
+		t.Fatalf("expected HTML not misclassified as PDF")
+	}
+
+	raw := "證券代碼：00700\n\n- 1 -\n一、盈利預喜\n本公司董事會宣佈，\n2026年淨利潤大幅增長。\n二、未來展望\n持續加碼AI算力投入。"
+	md := formatPDFTextToMarkdown(raw, true)
+	if strings.Contains(md, "- 1 -") {
+		t.Fatalf("expected isolated page number stripped:\n%s", md)
+	}
+	if !strings.Contains(md, "证券") || !strings.Contains(md, "一、盈利预喜") || !strings.Contains(md, "二、未来展望") {
+		t.Fatalf("expected Traditional-to-Simplified and clean sections:\n%s", md)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -28,6 +29,8 @@ const (
 
 var (
 	fullArticleClient = NewSafeHTTPClient(20 * time.Second)
+	articleSECUAMu    sync.RWMutex
+	articleSECUA      = "InformationHubResearch/1.0 (research@informationhub.app)"
 
 	hardWallDomains = []string{
 		"wsj.com",
@@ -47,6 +50,30 @@ var (
 	reBoilerplate   = regexp.MustCompile(`(?i)(版权声明|免责声明|未经授权禁止转载|扫码关注|长按识别二维码|关注公众号|点击阅读原文|下载.*客户端|本文来自.*不代表.*立场|all rights reserved|subscribe to continue reading|already a subscriber|sign in to continue|enable javascript and cookies)`)
 	rePaywallHint   = regexp.MustCompile(`(?i)(subscribe to read|subscribers only|already a subscriber|create a free account to continue|this article is for subscribers|paywall|请登录后查看全文|开通会员阅读全文)`)
 )
+
+// SetArticleSECUserAgent sets the institutional User-Agent used when fetching SEC/BLS filings.
+func SetArticleSECUserAgent(ua string) {
+	if trimmed := strings.TrimSpace(ua); trimmed != "" {
+		articleSECUAMu.Lock()
+		articleSECUA = trimmed
+		articleSECUAMu.Unlock()
+	}
+}
+
+func isRegulatoryUserAgentHost(hostLower string) bool {
+	return hostLower == "sec.gov" || strings.HasSuffix(hostLower, ".sec.gov") ||
+		hostLower == "bls.gov" || strings.HasSuffix(hostLower, ".bls.gov")
+}
+
+func articleUserAgentForHost(hostLower string) string {
+	if isRegulatoryUserAgentHost(hostLower) {
+		articleSECUAMu.RLock()
+		ua := articleSECUA
+		articleSECUAMu.RUnlock()
+		return ua
+	}
+	return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+}
 
 // FetchFullArticle downloads rawURL with SSRF protection and extracts clean GFM Markdown + images.
 func FetchFullArticle(ctx context.Context, rawURL string, tradZh bool) *model.EventArticle {
@@ -86,8 +113,8 @@ func FetchFullArticleWithClient(ctx context.Context, client *http.Client, rawURL
 		art.ErrorMsg = "构建抓取请求失败"
 		return art
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("User-Agent", articleUserAgentForHost(hostLower))
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.8,*/*;q=0.7")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 
 	resp, err := client.Do(req)
@@ -107,9 +134,22 @@ func FetchFullArticleWithClient(ctx context.Context, client *http.Client, rawURL
 		return art
 	}
 
+	finalURL := trimmed
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml") && !strings.Contains(ct, "text/plain") {
-		art.ErrorMsg = "原文链接非网页格式（如 PDF 或下载文件），请在浏览器中打开"
+	if isPDFResponse(ct, finalURL, nil) {
+		pdfBytes, rerr := io.ReadAll(io.LimitReader(resp.Body, maxFullPDFBytes))
+		if rerr != nil || len(pdfBytes) == 0 {
+			art.ErrorMsg = "读取 PDF 公告内容为空"
+			return art
+		}
+		return ExtractArticleFromPDF(ctx, pdfBytes, finalURL, tradZh)
+	}
+	if ct != "" && !strings.Contains(ct, "text/html") && !strings.Contains(ct, "application/xhtml") && !strings.Contains(ct, "text/plain") && !strings.Contains(ct, "application/octet-stream") {
+		art.ErrorMsg = "原文链接非网页格式（如压缩包或下载文件），请在浏览器中打开"
 		return art
 	}
 
@@ -118,10 +158,8 @@ func FetchFullArticleWithClient(ctx context.Context, client *http.Client, rawURL
 		art.ErrorMsg = "读取原文页面内容为空"
 		return art
 	}
-
-	finalURL := trimmed
-	if resp.Request != nil && resp.Request.URL != nil {
-		finalURL = resp.Request.URL.String()
+	if isPDFResponse(ct, finalURL, rawBytes) {
+		return ExtractArticleFromPDF(ctx, rawBytes, finalURL, tradZh)
 	}
 	return ExtractArticleFromHTML(rawBytes, resp.Header.Get("Content-Type"), finalURL, tradZh)
 }
@@ -157,6 +195,15 @@ func ExtractArticleFromHTML(rawBytes []byte, contentType, baseURLStr string, tra
 	art.LeadImage = meta.ogImage
 
 	bestNode, bestScore := pickBestContentNode(doc)
+	if baseURL != nil {
+		h := strings.ToLower(baseURL.Hostname())
+		if h == "sec.gov" || strings.HasSuffix(h, ".sec.gov") {
+			if bodyNode := findElementByTag(doc, "body"); bodyNode != nil {
+				bestNode = bodyNode
+				bestScore = 100
+			}
+		}
+	}
 
 	var md string
 	var images []string
@@ -304,7 +351,7 @@ func isSkippableSubtree(n *html.Node) bool {
 		return false
 	}
 	switch n.Data {
-	case "script", "style", "noscript", "iframe", "svg", "canvas", "form", "button", "input", "select", "textarea", "nav", "footer", "aside", "template":
+	case "script", "style", "noscript", "iframe", "svg", "canvas", "form", "button", "input", "select", "textarea", "nav", "footer", "aside", "template", "ix:header", "ix:hidden":
 		return true
 	}
 	if strings.EqualFold(getAttr(n, "aria-hidden"), "true") {
@@ -324,6 +371,25 @@ func isSkippableSubtree(n *html.Node) bool {
 		}
 	}
 	return false
+}
+
+func findElementByTag(root *html.Node, tag string) *html.Node {
+	var found *html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if found != nil {
+			return
+		}
+		if n.Type == html.ElementNode && strings.EqualFold(n.Data, tag) {
+			found = n
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return found
 }
 
 func isExactBodyNode(n *html.Node) bool {
