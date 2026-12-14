@@ -386,7 +386,7 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 
 	verificationStatus := "none"
 	if !isStale && scored.Score >= 9 && e.enricher != nil && e.enricher.Enabled() &&
-		raw.SourceType != "status_atom" && raw.SourceType != "cisa_kev" && raw.SourceType != "sec_atom" {
+		!isSelfAuthoritativeSource(raw.SourceType, raw.SourceTier) {
 		verificationStatus = "pending"
 	}
 
@@ -551,6 +551,16 @@ func extractFirstToken(s string) string {
 		return s
 	}
 	return fields[0]
+}
+
+func isSelfAuthoritativeSource(sourceType, sourceTier string) bool {
+	switch sourceType {
+	case "status_atom", "cisa_kev", "sec_atom", "nasdaq_halt", "sec_efts_8k", "hkex_filings", "cninfo_filings", "hf_models":
+		return true
+	case "polymarket_mover", "hn_velocity":
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(sourceTier), "primary")
 }
 
 func truncateStr(s string, maxRunes int) string {

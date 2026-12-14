@@ -194,9 +194,11 @@ func DefaultAuthoritativeDomains() []string {
 		"news.cn", "xinhuanet.com", "cctv.com", "people.com.cn", "chinanews.com.cn",
 		"caixin.com", "cls.cn", "stcn.com", "yicai.com", "thepaper.cn", "21jingji.com",
 		// Regulators, central banks & tier-1 tech primary sources
-		"sec.gov", "federalreserve.gov", "whitehouse.gov", "cisa.gov", "gov.cn", "pbc.gov.cn",
-		"csrc.gov.cn", "openai.com", "anthropic.com", "blog.google", "deepmind.google",
-		"github.com", "nvidianews.nvidia.com", "apple.com", "blogs.microsoft.com",
+		"sec.gov", "federalreserve.gov", "bls.gov", "ecb.europa.eu", "nasdaqtrader.com",
+		"hkexnews.hk", "cninfo.com.cn", "polymarket.com", "whitehouse.gov", "cisa.gov",
+		"gov.cn", "pbc.gov.cn", "csrc.gov.cn", "openai.com", "anthropic.com", "blog.google",
+		"deepmind.google", "github.com", "huggingface.co", "nvidianews.nvidia.com",
+		"apple.com", "blogs.microsoft.com",
 	}
 }
 
@@ -322,15 +324,27 @@ type NotifyConfig struct {
 }
 
 type FeedConfig struct {
-	Name          string `yaml:"name"`
-	Label         string `yaml:"label"`
-	Type          string `yaml:"type"` // rss | status_atom | sec_atom | wscn_lives | cls_telegraph | cisa_kev | usgs_quake
-	Category      string `yaml:"category"`
-	URL           string `yaml:"url"`
-	IntervalSec   int    `yaml:"interval_sec"`
-	Enabled       bool   `yaml:"enabled"`
-	BypassRules   bool   `yaml:"bypass_rules"`
-	TraditionalZh bool   `yaml:"traditional_zh"`
+	Name          string   `yaml:"name"`
+	Label         string   `yaml:"label"`
+	Type          string   `yaml:"type"` // rss | status_atom | sec_atom | wscn_lives | cls_telegraph | cisa_kev | usgs_quake | nasdaq_halt | sec_efts_8k | hkex_filings | cninfo_filings | polymarket_mover | hn_velocity | hf_models
+	Tier          string   `yaml:"tier,omitempty"` // primary | secondary
+	Category      string   `yaml:"category"`
+	URL           string   `yaml:"url"`
+	IntervalSec   int      `yaml:"interval_sec"`
+	Enabled       bool     `yaml:"enabled"`
+	BypassRules   bool     `yaml:"bypass_rules"`
+	TraditionalZh bool     `yaml:"traditional_zh"`
+	Symbols       []string `yaml:"symbols,omitempty"`
+	MinPoints     int      `yaml:"min_points,omitempty"`
+	MinComments   int      `yaml:"min_comments,omitempty"`
+	WindowMin     int      `yaml:"window_min,omitempty"`
+	MinVolumeUSD  float64  `yaml:"min_volume_usd,omitempty"`
+	MinDeltaPct   float64  `yaml:"min_delta_pct,omitempty"`
+}
+
+// IsPrimary reports whether this feed is marked as a firsthand primary source.
+func (f FeedConfig) IsPrimary() bool {
+	return strings.EqualFold(strings.TrimSpace(f.Tier), "primary")
 }
 
 // DefaultConfig returns sensible production defaults for the primary server.

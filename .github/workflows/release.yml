@@ -130,7 +130,7 @@ jobs:
           $zipName = "informationHub-$env:REL_TAG-win64-portable.zip"
           Compress-Archive -Path "client\build\windows\x64\runner\Release\*" `
             -DestinationPath "dist\$zipName" -Force
-          Get-ChildItem dist -Include *.exe,*.zip -File | ForEach-Object {
+          Get-ChildItem dist\* -Include *.exe,*.zip -File | ForEach-Object {
             $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
             "$hash  $($_.Name)" | Set-Content -Encoding ascii -NoNewline "$($_.FullName).sha256"
           }

@@ -400,8 +400,12 @@ func (c *Client) ScoreEvent(ctx context.Context, item model.RawItem, extraContex
 5-7分(P2次级)：有价值的行业动态、财报常规解读、普通产品更新，适合归入晚间日报。
 1-4分(噪音)：观点水文、软广、无实质增量的常规报道；以及缺乏明确新闻事实与上下文背景的 X/Twitter 简短回复、表情或泛泛感叹（哪怕出自马斯克等名人，无实质增量也必须压低至 1-3 分）。`
 
+	sourceTag := item.SourceType
+	if strings.EqualFold(strings.TrimSpace(item.SourceTier), "primary") {
+		sourceTag += ", 一手官方源"
+	}
 	userText := fmt.Sprintf("信源: %s (%s)\n提示领域: %s\n标题: %s\n摘要: %s",
-		item.SourceName, item.SourceType, item.CategoryHint, item.Title, truncateRunes(item.Summary, 600))
+		item.SourceName, sourceTag, item.CategoryHint, item.Title, truncateRunes(item.Summary, 600))
 	if extraContext != "" {
 		userText += "\n附加实时检索上下文:\n" + truncateRunes(extraContext, 600)
 	}

@@ -119,7 +119,10 @@ func isSafePublicIP(ip net.IP) bool {
 
 // shouldFetchArticleExcerpt triggers only for short RSS/web teasers that have a direct article URL.
 func shouldFetchArticleExcerpt(sourceType, rawURL, summary string) bool {
-	if sourceType == "twitter_api" || sourceType == "finnhub_ws" || sourceType == "status_atom" || sourceType == "cisa_kev" {
+	switch sourceType {
+	case "twitter_api", "finnhub_ws", "status_atom", "cisa_kev",
+		"nasdaq_halt", "sec_efts_8k", "hkex_filings", "cninfo_filings",
+		"polymarket_mover", "hf_models":
 		return false
 	}
 	u := strings.ToLower(strings.TrimSpace(rawURL))
