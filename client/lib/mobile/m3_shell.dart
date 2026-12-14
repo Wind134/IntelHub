@@ -12,7 +12,7 @@ import '../views/settings_view.dart';
 import 'm3_detail_page.dart';
 import 'm3_live_page.dart';
 
-/// Android Material 3 Expressive 4-Tab Bottom Navigation Shell.
+/// Android Material 3 Expressive 5-Tab Bottom Navigation Shell.
 class M3Shell extends StatefulWidget {
   const M3Shell({super.key, required this.store});
 
@@ -26,6 +26,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   static const _kTabSpring = SpringDescription(mass: 1.0, stiffness: 360.0, damping: 38.0);
 
   final ScrollController _liveScrollCtrl = ScrollController();
+  final ScrollController _firsthandScrollCtrl = ScrollController();
 
   late final AnimationController _tabAnimCtrl;
   late int _navIndex;
@@ -33,6 +34,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   double _capsuleFrom = 0.0;
   double _capsuleTo = 0.0;
   late bool _showLiveDot;
+  late bool _showFirsthandDot;
   late bool _reducedMotion;
 
   @override
@@ -57,6 +59,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
     _tabAnimCtrl.dispose();
     widget.store.removeListener(_onStoreChanged);
     _liveScrollCtrl.dispose();
+    _firsthandScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -73,14 +76,19 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   void _syncShellFields() {
     _navIndex = widget.store.navIndex;
     _showLiveDot = widget.store.unreadLiveNavDot && widget.store.navIndex != 0;
+    _showFirsthandDot = widget.store.unreadFirsthandNavDot && widget.store.navIndex != 1;
     _reducedMotion = widget.store.reducedMotion;
   }
 
   void _onStoreChanged() {
     final nextIndex = widget.store.navIndex;
     final nextDot = widget.store.unreadLiveNavDot && nextIndex != 0;
+    final nextFhDot = widget.store.unreadFirsthandNavDot && nextIndex != 1;
     final nextReduced = widget.store.reducedMotion;
-    if (nextIndex == _navIndex && nextDot == _showLiveDot && nextReduced == _reducedMotion) {
+    if (nextIndex == _navIndex &&
+        nextDot == _showLiveDot &&
+        nextFhDot == _showFirsthandDot &&
+        nextReduced == _reducedMotion) {
       return;
     }
     final indexChanged = nextIndex != _navIndex;
@@ -102,6 +110,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
       }
       _navIndex = nextIndex;
       _showLiveDot = nextDot;
+      _showFirsthandDot = nextFhDot;
       _reducedMotion = nextReduced;
     });
   }
@@ -141,14 +150,18 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
 
   void _onTabTapped(int idx) {
     IntelHaptics.selection();
-    if (idx == widget.store.navIndex && idx == 0) {
-      // Tap active Live tab -> flush pending + scroll to top smoothly
-      widget.store.flushPendingEvents();
-      if (_liveScrollCtrl.hasClients && _liveScrollCtrl.offset > 0) {
+    if (idx == widget.store.navIndex && (idx == 0 || idx == 1)) {
+      final ctrl = idx == 0 ? _liveScrollCtrl : _firsthandScrollCtrl;
+      if (idx == 0) {
+        widget.store.flushPendingEvents();
+      } else {
+        widget.store.flushPendingFirsthandEvents();
+      }
+      if (ctrl.hasClients && ctrl.offset > 0) {
         if (widget.store.reducedMotion) {
-          _liveScrollCtrl.jumpTo(0);
+          ctrl.jumpTo(0);
         } else {
-          _liveScrollCtrl.animateTo(
+          ctrl.animateTo(
             0,
             duration: const Duration(milliseconds: 260),
             curve: MotionPhysics.m3Emphasized,
@@ -185,6 +198,17 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
             tabIndex: 1,
             active: _navIndex == 1,
             backgroundColor: t.micaBg,
+            builder: (_) => M3LivePage(
+              store: store,
+              scrollController: _firsthandScrollCtrl,
+              firsthandOnly: true,
+            ),
+          ),
+          _ActiveAwareTabPane(
+            store: store,
+            tabIndex: 2,
+            active: _navIndex == 2,
+            backgroundColor: t.micaBg,
             builder: (_) => ArchiveView(
               store: store,
               isDesktop: false,
@@ -201,8 +225,8 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           ),
           _ActiveAwareTabPane(
             store: store,
-            tabIndex: 2,
-            active: _navIndex == 2,
+            tabIndex: 3,
+            active: _navIndex == 3,
             backgroundColor: t.micaBg,
             builder: (_) => BriefingView(
               store: store,
@@ -212,8 +236,8 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           ),
           _ActiveAwareTabPane(
             store: store,
-            tabIndex: 3,
-            active: _navIndex == 3,
+            tabIndex: 4,
+            active: _navIndex == 4,
             backgroundColor: t.micaBg,
             builder: (_) => SettingsView(
               store: store,
@@ -230,6 +254,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           capsuleTo: _capsuleTo,
           animation: _tabAnimCtrl,
           showLiveDot: _showLiveDot,
+          showFirsthandDot: _showFirsthandDot,
           reducedMotion: _reducedMotion,
           onSelected: _onTabTapped,
         ),
@@ -400,6 +425,7 @@ class _M3CapsuleBottomBar extends StatelessWidget {
     required this.capsuleTo,
     required this.animation,
     required this.showLiveDot,
+    required this.showFirsthandDot,
     required this.reducedMotion,
     required this.onSelected,
   });
@@ -409,11 +435,13 @@ class _M3CapsuleBottomBar extends StatelessWidget {
   final double capsuleTo;
   final Animation<double> animation;
   final bool showLiveDot;
+  final bool showFirsthandDot;
   final bool reducedMotion;
   final ValueChanged<int> onSelected;
 
   static const _tabs = <({String label, IconData icon, IconData activeIcon})>[
     (label: '实时', icon: Icons.bolt_outlined, activeIcon: Icons.bolt_rounded),
+    (label: '一手源', icon: Icons.sensors_outlined, activeIcon: Icons.sensors_rounded),
     (label: '历史库', icon: Icons.inventory_2_outlined, activeIcon: Icons.inventory_2_rounded),
     (label: '内参', icon: Icons.auto_stories_outlined, activeIcon: Icons.auto_stories_rounded),
     (label: '系统', icon: Icons.settings_outlined, activeIcon: Icons.settings_rounded),
@@ -435,11 +463,11 @@ class _M3CapsuleBottomBar extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 7, 10, 6),
+          padding: const EdgeInsets.fromLTRB(6, 7, 6, 6),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final slotWidth = constraints.maxWidth / _tabs.length;
-              final pillWidth = (slotWidth - 10).clamp(62.0, 88.0);
+              final pillWidth = (slotWidth - 6).clamp(54.0, 76.0);
               final pillSlide = reducedMotion
                   ? AlwaysStoppedAnimation<Offset>(Offset(selectedIndex.toDouble(), 0))
                   : Tween<Offset>(
@@ -469,7 +497,7 @@ class _M3CapsuleBottomBar extends StatelessWidget {
                         ),
                       ),
                     ),
-                    // Foreground 4 tab buttons
+                    // Foreground 5 tab buttons
                     Row(
                       children: [
                         for (var i = 0; i < _tabs.length; i++)
@@ -479,7 +507,7 @@ class _M3CapsuleBottomBar extends StatelessWidget {
                               icon: _tabs[i].icon,
                               activeIcon: _tabs[i].activeIcon,
                               selected: selectedIndex == i,
-                              showDot: i == 0 && showLiveDot,
+                              showDot: (i == 0 && showLiveDot) || (i == 1 && showFirsthandDot),
                               duration: dur,
                               onTap: () => onSelected(i),
                             ),
@@ -553,12 +581,12 @@ class _CapsuleTabItem extends StatelessWidget {
             duration: duration,
             curve: Curves.fastOutSlowIn,
             style: TextStyle(
-              fontSize: 11.5,
+              fontSize: 11.0,
               fontWeight: FontWeight.w600,
               color: fg,
               height: 1.15,
             ),
-            child: Text(label, maxLines: 1),
+            child: Text(label, maxLines: 1, softWrap: false, overflow: TextOverflow.fade),
           ),
         ],
       ),

@@ -243,6 +243,7 @@ type EventFilter struct {
 	Source         string
 	BookmarkedOnly bool
 	VerifiedOnly   bool
+	PrimaryOnly    bool
 	BeforeID       int64
 	AfterID        int64
 	Sort           string // time_desc | time_asc | score_desc | relevance

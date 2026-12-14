@@ -277,6 +277,7 @@ class IntelApiClient {
     int? toTs,
     String? entity,
     bool bookmarkedOnly = false,
+    bool primaryOnly = false,
     String sort = 'time_desc',
     int? beforeId,
     int? afterId,
@@ -294,6 +295,7 @@ class IntelApiClient {
     if (toTs != null && toTs > 0) params['to_ts'] = '$toTs';
     if (entity != null && entity.trim().isNotEmpty) params['entity'] = entity.trim();
     if (bookmarkedOnly) params['bookmarked_only'] = '1';
+    if (primaryOnly) params['primary_only'] = '1';
     if (beforeId != null && beforeId > 0) params['before_id'] = '$beforeId';
     if (afterId != null && afterId > 0) params['after_id'] = '$afterId';
 

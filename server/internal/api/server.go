@@ -1094,6 +1094,7 @@ func parseFilter(r *http.Request) model.EventFilter {
 		Source:         strings.TrimSpace(q.Get("source")),
 		BookmarkedOnly: q.Get("bookmarked_only") == "1" || q.Get("bookmarked_only") == "true",
 		VerifiedOnly:   q.Get("verified_only") == "1" || q.Get("verified_only") == "true",
+		PrimaryOnly:    q.Get("primary_only") == "1" || q.Get("primary_only") == "true",
 		BeforeID:       beforeID,
 		AfterID:        afterID,
 		Sort:           strings.TrimSpace(q.Get("sort")),

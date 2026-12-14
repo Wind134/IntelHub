@@ -39,6 +39,49 @@ enum LiveFilterTab {
   }
 }
 
+enum FirsthandFilterTab {
+  all('全部'),
+  macro('央行宏观'),
+  exchange('停牌公告'),
+  tech('AI与科技');
+
+  const FirsthandFilterTab(this.label);
+  final String label;
+
+  bool matches(IntelEvent ev) {
+    if (!ev.isFirsthand) return false;
+    final src = ev.sourceName.toLowerCase();
+    switch (this) {
+      case FirsthandFilterTab.all:
+        return true;
+      case FirsthandFilterTab.macro:
+        return src.contains('美联储') ||
+            src.contains('劳工统计') ||
+            src.contains('欧洲央行') ||
+            src.contains('polymarket') ||
+            src.contains('usgs') ||
+            src.contains('cisa') ||
+            ev.category == 'world';
+      case FirsthandFilterTab.exchange:
+        return src.contains('nasdaq') ||
+            src.contains('sec') ||
+            src.contains('港交所') ||
+            src.contains('巨潮') ||
+            src.contains('finnhub');
+      case FirsthandFilterTab.tech:
+        return src.contains('openai') ||
+            src.contains('deepmind') ||
+            src.contains('nvidia') ||
+            src.contains('huggingface') ||
+            src.contains('releases') ||
+            src.contains('hn') ||
+            src.contains('status') ||
+            ev.category == 'ai' ||
+            ev.category == 'bigtech';
+    }
+  }
+}
+
 enum AndroidGestureMode {
   cardSwipe('card', '单卡片左右滑（收藏 / 已读 / 追问）'),
   categoryPager('pager', '左右横滑切换分类标签');
@@ -190,8 +233,9 @@ class IntelWorkspaceStore extends ChangeNotifier {
   String loggedInUser = '';
   String loggedInEmail = '';
   bool emailVerified = false;
-  int navIndex = 0; // 0=Live, 1=Archive, 2=Briefing, 3=Settings
+  int navIndex = 0; // 0=Live, 1=Firsthand, 2=Archive, 3=Briefing, 4=Settings
   bool unreadLiveNavDot = false;
+  bool unreadFirsthandNavDot = false;
 
   // Connection & Telemetry
   bool wsConnected = false;
@@ -211,6 +255,18 @@ class IntelWorkspaceStore extends ChangeNotifier {
   bool hasMoreLive = true;
   List<IntelEvent> liveEvents = [];
   final List<IntelEvent> pendingLiveEvents = [];
+
+  // Firsthand Real-Time Feed State
+  FirsthandFilterTab firsthandTab = FirsthandFilterTab.all;
+  bool firsthandUnreadOnly = false;
+  String firsthandSearchQuery = '';
+  bool isFirsthandScrolledDown = false;
+  bool loadedFirsthandOnce = false;
+  bool loadingFirsthand = false;
+  bool loadingMoreFirsthand = false;
+  bool hasMoreFirsthand = true;
+  List<IntelEvent> firsthandEvents = [];
+  final List<IntelEvent> pendingFirsthandEvents = [];
 
   // Selection, Detail & Per-Event AI Sessions
   IntelEvent? selectedEvent;
@@ -319,6 +375,24 @@ class IntelWorkspaceStore extends ChangeNotifier {
     }).toList(growable: false);
   }
 
+  /// Filtered view of [firsthandEvents] applying active sub-tab, unread-only, and search query.
+  List<IntelEvent> get visibleFirsthandEvents {
+    final q = firsthandSearchQuery.trim().toLowerCase();
+    return firsthandEvents.where((ev) {
+      if (!firsthandTab.matches(ev)) return false;
+      if (firsthandUnreadOnly && readTracker.isRead(ev.id)) return false;
+      if (q.isNotEmpty) {
+        final inTitle = ev.zhTitle.toLowerCase().contains(q);
+        final inSummary = ev.summary.toLowerCase().contains(q);
+        final inSource = ev.sourceName.toLowerCase().contains(q);
+        final inCode = ev.eventCode.toLowerCase().contains(q);
+        final inEntities = ev.entities.any((e) => e.toLowerCase().contains(q));
+        if (!inTitle && !inSummary && !inSource && !inCode && !inEntities) return false;
+      }
+      return true;
+    }).toList(growable: false);
+  }
+
   /// Filtered view of [archiveEvents] applying local `已读` quick filter if selected.
   List<IntelEvent> get visibleArchiveEvents {
     if (archiveQuickFilter == ArchiveQuickFilter.read) {
@@ -329,7 +403,12 @@ class IntelWorkspaceStore extends ChangeNotifier {
 
   int get pendingMatchingCount => pendingLiveEvents.where((e) => liveTab.matches(e)).length;
 
+  int get pendingFirsthandMatchingCount =>
+      pendingFirsthandEvents.where((e) => firsthandTab.matches(e)).length;
+
   int get unreadLiveCount => liveEvents.where((e) => !readTracker.isRead(e.id)).length;
+
+  int get unreadFirsthandCount => firsthandEvents.where((e) => !readTracker.isRead(e.id)).length;
 
   bool isSummaryExpanded(int eventId) => summaryExpandedById[eventId] ?? false;
 
@@ -697,19 +776,28 @@ class IntelWorkspaceStore extends ChangeNotifier {
     navIndex = idx;
     if (idx == 0) {
       unreadLiveNavDot = false;
-    } else if (idx == 1 && !loadedArchiveOnce) {
+    } else if (idx == 1) {
+      unreadFirsthandNavDot = false;
+      if (!loadedFirsthandOnce) {
+        Future<void>.delayed(const Duration(milliseconds: 260), () {
+          if (!_disposed && navIndex == 1 && !loadedFirsthandOnce) {
+            unawaited(refreshFirsthandEvents());
+          }
+        });
+      }
+    } else if (idx == 2 && !loadedArchiveOnce) {
       Future<void>.delayed(const Duration(milliseconds: 260), () {
-        if (!_disposed && navIndex == 1 && !loadedArchiveOnce) {
+        if (!_disposed && navIndex == 2 && !loadedArchiveOnce) {
           unawaited(refreshArchiveEvents());
         }
       });
-    } else if (idx == 2 && !loadedDigestsOnce) {
+    } else if (idx == 3 && !loadedDigestsOnce) {
       Future<void>.delayed(const Duration(milliseconds: 260), () {
-        if (!_disposed && navIndex == 2 && !loadedDigestsOnce) {
+        if (!_disposed && navIndex == 3 && !loadedDigestsOnce) {
           unawaited(loadDigests());
         }
       });
-    } else if (idx == 3) {
+    } else if (idx == 4) {
       final now = DateTime.now();
       final stale = _lastSettingsTabSyncAt == null ||
           now.difference(_lastSettingsTabSyncAt!) > const Duration(seconds: 30) ||
@@ -717,7 +805,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
       if (stale) {
         _lastSettingsTabSyncAt = now;
         Future<void>.delayed(const Duration(milliseconds: 280), () {
-          if (_disposed || navIndex != 3) return;
+          if (_disposed || navIndex != 4) return;
           unawaited(loadOverview());
           if (modelSettings == null) unawaited(loadModelSettings());
           unawaited(loadNotificationPolicy());
@@ -735,9 +823,29 @@ class IntelWorkspaceStore extends ChangeNotifier {
     }
   }
 
+  void setFirsthandScrolledDown(bool scrolledDown) {
+    if (isFirsthandScrolledDown == scrolledDown) return;
+    isFirsthandScrolledDown = scrolledDown;
+    if (!scrolledDown && !pauseAutoInsert && pendingFirsthandEvents.isNotEmpty) {
+      flushPendingFirsthandEvents();
+    }
+  }
+
   void setLiveSearchQuery(String q) {
     if (liveSearchQuery == q) return;
     liveSearchQuery = q;
+    _safeNotify();
+  }
+
+  void setFirsthandSearchQuery(String q) {
+    if (firsthandSearchQuery == q) return;
+    firsthandSearchQuery = q;
+    _safeNotify();
+  }
+
+  void setFirsthandUnreadOnly(bool v) {
+    if (firsthandUnreadOnly == v) return;
+    firsthandUnreadOnly = v;
     _safeNotify();
   }
 
@@ -864,6 +972,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
   Future<void> _clearSessionData(SharedPreferences prefs) async {
     liveEvents = [];
     pendingLiveEvents.clear();
+    firsthandEvents = [];
+    pendingFirsthandEvents.clear();
     archiveEvents = [];
     digests = [];
     selectedDigest = null;
@@ -875,11 +985,14 @@ class IntelWorkspaceStore extends ChangeNotifier {
     drillStack.clear();
     _notifiedIds.clear();
     _lastEventId = 0;
+    loadedFirsthandOnce = false;
     loadedArchiveOnce = false;
     loadedDigestsOnce = false;
     hasMoreLive = true;
+    hasMoreFirsthand = true;
     hasMoreArchive = true;
     unreadLiveNavDot = false;
+    unreadFirsthandNavDot = false;
     loadError = null;
     await prefs.remove('last_seen_event_id');
     await prefs.remove('cached_live_events_v1');
@@ -1193,6 +1306,29 @@ class IntelWorkspaceStore extends ChangeNotifier {
         }
       }
     }
+    if (ev.isFirsthand) {
+      final fIdx = firsthandEvents.indexWhere((e) => e.id == ev.id);
+      if (fIdx >= 0) {
+        firsthandEvents[fIdx] = ev;
+      } else {
+        final fpIdx = pendingFirsthandEvents.indexWhere((e) => e.id == ev.id);
+        if (fpIdx >= 0) {
+          pendingFirsthandEvents[fpIdx] = ev;
+        } else {
+          final shouldBufferFh = allowBuffer && (pauseAutoInsert || isFirsthandScrolledDown);
+          if (shouldBufferFh) {
+            pendingFirsthandEvents.insert(0, ev);
+            _sortByNewest(pendingFirsthandEvents);
+          } else {
+            firsthandEvents.insert(0, ev);
+            _sortByNewest(firsthandEvents);
+          }
+          if (navIndex != 1) {
+            unreadFirsthandNavDot = true;
+          }
+        }
+      }
+    }
     if (selectedEvent?.id == ev.id) {
       selectedEvent = ev;
     }
@@ -1209,6 +1345,20 @@ class IntelWorkspaceStore extends ChangeNotifier {
     }
     _sortByNewest(liveEvents);
     pendingLiveEvents.clear();
+    _safeNotify();
+  }
+
+  void flushPendingFirsthandEvents() {
+    if (pendingFirsthandEvents.isEmpty) return;
+    final existingIds = firsthandEvents.map((e) => e.id).toSet();
+    for (final ev in pendingFirsthandEvents) {
+      if (!existingIds.contains(ev.id)) {
+        firsthandEvents.insert(0, ev);
+        existingIds.add(ev.id);
+      }
+    }
+    _sortByNewest(firsthandEvents);
+    pendingFirsthandEvents.clear();
     _safeNotify();
   }
 
@@ -1346,6 +1496,69 @@ class IntelWorkspaceStore extends ChangeNotifier {
     }
   }
 
+  Future<void> setFirsthandTab(FirsthandFilterTab tab) async {
+    if (firsthandTab == tab) return;
+    firsthandTab = tab;
+    _safeNotify();
+    if (!loadedFirsthandOnce) {
+      await refreshFirsthandEvents();
+    }
+  }
+
+  Future<void> refreshFirsthandEvents({bool silent = false}) async {
+    if (!silent) {
+      loadingFirsthand = true;
+      _safeNotify();
+    }
+    try {
+      final list = await api.fetchEvents(
+        primaryOnly: true,
+        sort: 'time_desc',
+        limit: 50,
+      );
+      if (_disposed) return;
+      loadedFirsthandOnce = true;
+      firsthandEvents = list;
+      pendingFirsthandEvents.clear();
+      hasMoreFirsthand = list.length >= 50;
+      if (selectedEvent == null && list.isNotEmpty) {
+        unawaited(selectEvent(list.first, markAsRead: false));
+      }
+    } catch (_) {
+    } finally {
+      if (!_disposed) {
+        loadingFirsthand = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> loadMoreFirsthand() async {
+    if (firsthandEvents.isEmpty || loadingMoreFirsthand || !hasMoreFirsthand) return;
+    loadingMoreFirsthand = true;
+    _safeNotify();
+    try {
+      final oldestId = firsthandEvents.map((e) => e.id).reduce((a, b) => a < b ? a : b);
+      final more = await api.fetchEvents(
+        primaryOnly: true,
+        beforeId: oldestId,
+        sort: 'time_desc',
+        limit: 40,
+      );
+      if (_disposed) return;
+      final existing = firsthandEvents.map((e) => e.id).toSet();
+      final fresh = more.where((e) => !existing.contains(e.id)).toList();
+      firsthandEvents.addAll(fresh);
+      hasMoreFirsthand = more.length >= 40;
+    } catch (_) {
+    } finally {
+      if (!_disposed) {
+        loadingMoreFirsthand = false;
+        _safeNotify();
+      }
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Selection, Detail, Optimistic Bookmark, Entity Drill-Down & Per-Event AI
   // ---------------------------------------------------------------------------
@@ -1370,7 +1583,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
       if (!sess.asking) {
         sess.threads = detail.threads;
       }
-      if (navIndex != 0 && navIndex != 1) navIndex = 0;
+      if (navIndex != 0 && navIndex != 1 && navIndex != 2) navIndex = 0;
       await markRead(detail.event.id);
       _safeNotify();
       onNotificationEventOpened?.call(detail.event);
@@ -1440,6 +1653,10 @@ class IntelWorkspaceStore extends ChangeNotifier {
     if (li >= 0) liveEvents[li] = updated;
     final pi = pendingLiveEvents.indexWhere((e) => e.id == updated.id);
     if (pi >= 0) pendingLiveEvents[pi] = updated;
+    final fi = firsthandEvents.indexWhere((e) => e.id == updated.id);
+    if (fi >= 0) firsthandEvents[fi] = updated;
+    final fpi = pendingFirsthandEvents.indexWhere((e) => e.id == updated.id);
+    if (fpi >= 0) pendingFirsthandEvents[fpi] = updated;
     final ai = archiveEvents.indexWhere((e) => e.id == updated.id);
     if (ai >= 0) archiveEvents[ai] = updated;
     final ri = selectedRelated.indexWhere((e) => e.id == updated.id);

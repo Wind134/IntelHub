@@ -1107,6 +1107,9 @@ func (s *Store) ListEvents(ctx context.Context, f model.EventFilter) ([]model.In
 	if f.VerifiedOnly {
 		sb.WriteString(` AND e.verification_status = 'confirmed'`)
 	}
+	if f.PrimaryOnly {
+		sb.WriteString(` AND (e.source_name LIKE '一手%' OR e.source_name IN ('openai-status','anthropic-status','cloudflare-status','github-status','cisa-kev','usgs-m6','finnhub_ws','finnhub'))`)
+	}
 	if f.Entity != "" {
 		sb.WriteString(` AND EXISTS (SELECT 1 FROM event_entities ee WHERE ee.event_id = e.id AND ee.entity_norm = ?)`)
 		args = append(args, strings.ToUpper(strings.TrimSpace(f.Entity)))

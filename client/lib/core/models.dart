@@ -87,6 +87,16 @@ class IntelEvent {
     );
   }
 
+  bool get isFirsthand {
+    final s = sourceName.trim().toLowerCase();
+    if (s.startsWith('一手')) return true;
+    return s == 'finnhub_ws' ||
+        s == 'finnhub' ||
+        s == 'cisa-kev' ||
+        s == 'usgs-m6' ||
+        s.endsWith('-status');
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'event_code': eventCode,
