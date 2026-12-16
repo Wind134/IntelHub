@@ -235,6 +235,7 @@ func runServe(args []string) {
 		})
 		capEngine.Start(ctx)
 	}
+	srv.SetCapitalEngine(capEngine)
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {
 		capWeb := capital.NewWebServer(cfg, st, capEngine)

@@ -212,6 +212,28 @@ func withMaxBody(next http.Handler, n int64) http.Handler {
 	})
 }
 
+func (s *WebServer) RegisterAPIRoutes(
+	mux *http.ServeMux,
+	prefix string,
+	readWrap func(http.HandlerFunc) http.HandlerFunc,
+	writeJSONWrap func(http.HandlerFunc) http.HandlerFunc,
+	writeNoBodyWrap func(http.HandlerFunc) http.HandlerFunc,
+) {
+	p := strings.TrimRight(prefix, "/")
+	mux.HandleFunc("GET "+p+"/overview", readWrap(s.handleOverview))
+	mux.HandleFunc("GET "+p+"/cn/etfs", readWrap(s.handleCNETFs))
+	mux.HandleFunc("GET "+p+"/cn/etfs/{code}", readWrap(s.handleCNETFDetail))
+	mux.HandleFunc("GET "+p+"/us/overview", readWrap(s.handleUSOverview))
+	mux.HandleFunc("GET "+p+"/us/institutions/{cik}", readWrap(s.handleUSInstitution))
+	mux.HandleFunc("GET "+p+"/us/stocks/{symbol}", readWrap(s.handleUSStock))
+	mux.HandleFunc("GET "+p+"/hk/southbound", readWrap(s.handleHKSouthbound))
+	mux.HandleFunc("GET "+p+"/hk/stocks/{code}", readWrap(s.handleHKStockDetail))
+	mux.HandleFunc("GET "+p+"/watchlist", readWrap(s.handleListWatchlist))
+	mux.HandleFunc("POST "+p+"/watchlist", writeJSONWrap(s.handleAddWatchlist))
+	mux.HandleFunc("DELETE "+p+"/watchlist/{market}/{code}", writeNoBodyWrap(s.handleDeleteWatchlist))
+	mux.HandleFunc("POST "+p+"/sync", writeJSONWrap(s.handleTriggerSync))
+}
+
 func (s *WebServer) Handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -226,18 +248,13 @@ func (s *WebServer) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
 
 	// 严格受登录态保护的三地资金流向 API（未登录一律 401 拒绝）
-	mux.HandleFunc("GET /api/capital/overview", s.requireAuth(s.handleOverview))
-	mux.HandleFunc("GET /api/capital/cn/etfs", s.requireAuth(s.handleCNETFs))
-	mux.HandleFunc("GET /api/capital/cn/etfs/{code}", s.requireAuth(s.handleCNETFDetail))
-	mux.HandleFunc("GET /api/capital/us/overview", s.requireAuth(s.handleUSOverview))
-	mux.HandleFunc("GET /api/capital/us/institutions/{cik}", s.requireAuth(s.handleUSInstitution))
-	mux.HandleFunc("GET /api/capital/us/stocks/{symbol}", s.requireAuth(s.handleUSStock))
-	mux.HandleFunc("GET /api/capital/hk/southbound", s.requireAuth(s.handleHKSouthbound))
-	mux.HandleFunc("GET /api/capital/hk/stocks/{code}", s.requireAuth(s.handleHKStockDetail))
-	mux.HandleFunc("GET /api/capital/watchlist", s.requireAuth(s.handleListWatchlist))
-	mux.HandleFunc("POST /api/capital/watchlist", s.requireCSRF(true, s.requireAuth(s.handleAddWatchlist)))
-	mux.HandleFunc("DELETE /api/capital/watchlist/{market}/{code}", s.requireCSRF(false, s.requireAuth(s.handleDeleteWatchlist)))
-	mux.HandleFunc("POST /api/capital/sync", s.requireCSRF(true, s.requireAuth(s.handleTriggerSync)))
+	s.RegisterAPIRoutes(
+		mux,
+		"/api/capital",
+		s.requireAuth,
+		func(h http.HandlerFunc) http.HandlerFunc { return s.requireCSRF(true, s.requireAuth(h)) },
+		func(h http.HandlerFunc) http.HandlerFunc { return s.requireCSRF(false, s.requireAuth(h)) },
+	)
 
 	// 静态前端资源（SPA fallback，前端路由内强制未登录仅展示登录页，且所有数据接口严格 401）
 	sub, err := fs.Sub(embeddedWebFS, "webdist")
@@ -481,6 +498,10 @@ func (s *WebServer) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleOverview(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	statuses, _ := s.engine.Repo.ListSyncStatuses(r.Context())
 	cnList, _ := s.engine.Repo.ListCNETFSummaries(r.Context())
 	usFilings, _ := s.engine.Repo.ListLatestUSFilings(r.Context())
@@ -523,6 +544,10 @@ func (s *WebServer) handleOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleCNETFs(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	items, err := s.engine.Repo.ListCNETFSummaries(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -537,6 +562,10 @@ func (s *WebServer) handleCNETFs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleCNETFDetail(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	code := strings.TrimSpace(r.PathValue("code"))
 	series, err := s.engine.Repo.GetCNETFSeries(r.Context(), code, 90)
 	if err != nil {
@@ -553,6 +582,10 @@ func (s *WebServer) handleCNETFDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleUSOverview(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	filings, _ := s.engine.Repo.ListLatestUSFilings(r.Context())
 	consensus, _ := s.engine.Repo.ListUSConsensusStocks(r.Context(), 80)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -563,6 +596,10 @@ func (s *WebServer) handleUSOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleUSInstitution(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	cik := padCIK(r.PathValue("cik"))
 	reportDate := strings.TrimSpace(r.URL.Query().Get("report_date"))
 	assetClass := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("asset_class")))
@@ -583,6 +620,10 @@ func (s *WebServer) handleUSInstitution(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *WebServer) handleUSStock(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	sym := strings.TrimSpace(r.PathValue("symbol"))
 	items, err := s.engine.Repo.ListUSStockByInstitutions(r.Context(), sym)
 	if err != nil {
@@ -597,6 +638,10 @@ func (s *WebServer) handleUSStock(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleHKSouthbound(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	items, latestDate, err := s.engine.Repo.ListLatestHKSouthbound(r.Context(), 120)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -613,6 +658,10 @@ func (s *WebServer) handleHKSouthbound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleHKStockDetail(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	code := padHKCode(r.PathValue("code"))
 	sb, snaps, brokers, err := s.engine.Repo.GetHKStockDetail(r.Context(), code)
 	if err != nil {
@@ -629,6 +678,10 @@ func (s *WebServer) handleHKStockDetail(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *WebServer) handleListWatchlist(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	market := strings.TrimSpace(r.URL.Query().Get("market"))
 	items, err := s.engine.Repo.ListWatchlist(r.Context(), market)
 	if err != nil {
@@ -639,6 +692,10 @@ func (s *WebServer) handleListWatchlist(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *WebServer) handleAddWatchlist(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	var item WatchItem
 	if err := json.NewDecoder(r.Body).Decode(&item); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效请求体"})
@@ -652,6 +709,10 @@ func (s *WebServer) handleAddWatchlist(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WebServer) handleDeleteWatchlist(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	market := strings.TrimSpace(r.PathValue("market"))
 	code := strings.TrimSpace(r.PathValue("code"))
 	if err := s.engine.Repo.DeleteWatchItem(r.Context(), market, code); err != nil {
@@ -662,6 +723,10 @@ func (s *WebServer) handleDeleteWatchlist(w http.ResponseWriter, r *http.Request
 }
 
 func (s *WebServer) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
 	var req struct {
 		Market string `json:"market"`
 	}

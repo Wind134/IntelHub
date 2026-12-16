@@ -8,6 +8,7 @@ import '../design/motion_physics.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
 import '../views/briefing_view.dart';
+import '../views/capital_view.dart';
 import '../views/settings_view.dart';
 import 'm3_detail_page.dart';
 import 'm3_live_page.dart';
@@ -26,15 +27,13 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   static const _kTabSpring = SpringDescription(mass: 1.0, stiffness: 360.0, damping: 38.0);
 
   final ScrollController _liveScrollCtrl = ScrollController();
-  final ScrollController _firsthandScrollCtrl = ScrollController();
 
   late final AnimationController _tabAnimCtrl;
   late int _navIndex;
   int? _fromIndex;
   double _capsuleFrom = 0.0;
   double _capsuleTo = 0.0;
-  late bool _showLiveDot;
-  late bool _showFirsthandDot;
+  late bool _showIntelDot;
   late bool _reducedMotion;
 
   @override
@@ -59,7 +58,6 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
     _tabAnimCtrl.dispose();
     widget.store.removeListener(_onStoreChanged);
     _liveScrollCtrl.dispose();
-    _firsthandScrollCtrl.dispose();
     super.dispose();
   }
 
@@ -75,20 +73,17 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
 
   void _syncShellFields() {
     _navIndex = widget.store.navIndex;
-    _showLiveDot = widget.store.unreadLiveNavDot && widget.store.navIndex != 0;
-    _showFirsthandDot = widget.store.unreadFirsthandNavDot && widget.store.navIndex != 1;
+    _showIntelDot =
+        (widget.store.unreadLiveNavDot || widget.store.unreadFirsthandNavDot) && widget.store.navIndex != 0;
     _reducedMotion = widget.store.reducedMotion;
   }
 
   void _onStoreChanged() {
     final nextIndex = widget.store.navIndex;
-    final nextDot = widget.store.unreadLiveNavDot && nextIndex != 0;
-    final nextFhDot = widget.store.unreadFirsthandNavDot && nextIndex != 1;
+    final nextDot =
+        (widget.store.unreadLiveNavDot || widget.store.unreadFirsthandNavDot) && nextIndex != 0;
     final nextReduced = widget.store.reducedMotion;
-    if (nextIndex == _navIndex &&
-        nextDot == _showLiveDot &&
-        nextFhDot == _showFirsthandDot &&
-        nextReduced == _reducedMotion) {
+    if (nextIndex == _navIndex && nextDot == _showIntelDot && nextReduced == _reducedMotion) {
       return;
     }
     final indexChanged = nextIndex != _navIndex;
@@ -109,8 +104,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
         }
       }
       _navIndex = nextIndex;
-      _showLiveDot = nextDot;
-      _showFirsthandDot = nextFhDot;
+      _showIntelDot = nextDot;
       _reducedMotion = nextReduced;
     });
   }
@@ -150,18 +144,17 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
 
   void _onTabTapped(int idx) {
     IntelHaptics.selection();
-    if (idx == widget.store.navIndex && (idx == 0 || idx == 1)) {
-      final ctrl = idx == 0 ? _liveScrollCtrl : _firsthandScrollCtrl;
-      if (idx == 0) {
-        widget.store.flushPendingEvents();
-      } else {
+    if (idx == widget.store.navIndex && idx == 0) {
+      if (widget.store.intelFeedMode == IntelFeedMode.firsthand) {
         widget.store.flushPendingFirsthandEvents();
+      } else {
+        widget.store.flushPendingEvents();
       }
-      if (ctrl.hasClients && ctrl.offset > 0) {
+      if (_liveScrollCtrl.hasClients && _liveScrollCtrl.offset > 0) {
         if (widget.store.reducedMotion) {
-          ctrl.jumpTo(0);
+          _liveScrollCtrl.jumpTo(0);
         } else {
-          ctrl.animateTo(
+          _liveScrollCtrl.animateTo(
             0,
             duration: const Duration(milliseconds: 260),
             curve: MotionPhysics.m3Emphasized,
@@ -198,10 +191,11 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
             tabIndex: 1,
             active: _navIndex == 1,
             backgroundColor: t.micaBg,
-            builder: (_) => M3LivePage(
+            builder: (_) => CapitalView(
               store: store,
-              scrollController: _firsthandScrollCtrl,
-              firsthandOnly: true,
+              capital: store.capital,
+              isDesktop: false,
+              onShowToast: _showMessage,
             ),
           ),
           _ActiveAwareTabPane(
@@ -253,8 +247,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           capsuleFrom: _capsuleFrom,
           capsuleTo: _capsuleTo,
           animation: _tabAnimCtrl,
-          showLiveDot: _showLiveDot,
-          showFirsthandDot: _showFirsthandDot,
+          showIntelDot: _showIntelDot,
           reducedMotion: _reducedMotion,
           onSelected: _onTabTapped,
         ),
@@ -424,8 +417,7 @@ class _M3CapsuleBottomBar extends StatelessWidget {
     required this.capsuleFrom,
     required this.capsuleTo,
     required this.animation,
-    required this.showLiveDot,
-    required this.showFirsthandDot,
+    required this.showIntelDot,
     required this.reducedMotion,
     required this.onSelected,
   });
@@ -434,14 +426,13 @@ class _M3CapsuleBottomBar extends StatelessWidget {
   final double capsuleFrom;
   final double capsuleTo;
   final Animation<double> animation;
-  final bool showLiveDot;
-  final bool showFirsthandDot;
+  final bool showIntelDot;
   final bool reducedMotion;
   final ValueChanged<int> onSelected;
 
   static const _tabs = <({String label, IconData icon, IconData activeIcon})>[
-    (label: '实时', icon: Icons.bolt_outlined, activeIcon: Icons.bolt_rounded),
-    (label: '一手源', icon: Icons.sensors_outlined, activeIcon: Icons.sensors_rounded),
+    (label: '情报', icon: Icons.bolt_outlined, activeIcon: Icons.bolt_rounded),
+    (label: '资金', icon: Icons.candlestick_chart_outlined, activeIcon: Icons.candlestick_chart_rounded),
     (label: '历史库', icon: Icons.inventory_2_outlined, activeIcon: Icons.inventory_2_rounded),
     (label: '内参', icon: Icons.auto_stories_outlined, activeIcon: Icons.auto_stories_rounded),
     (label: '系统', icon: Icons.settings_outlined, activeIcon: Icons.settings_rounded),
@@ -507,7 +498,7 @@ class _M3CapsuleBottomBar extends StatelessWidget {
                               icon: _tabs[i].icon,
                               activeIcon: _tabs[i].activeIcon,
                               selected: selectedIndex == i,
-                              showDot: (i == 0 && showLiveDot) || (i == 1 && showFirsthandDot),
+                              showDot: i == 0 && showIntelDot,
                               duration: dur,
                               onTap: () => onSelected(i),
                             ),

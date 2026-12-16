@@ -26,7 +26,6 @@ class WinUIFeedPane extends StatefulWidget {
     required this.onOpenSource,
     required this.onAskEvent,
     required this.onShowToast,
-    this.firsthandOnly = false,
   });
 
   final IntelWorkspaceStore store;
@@ -36,17 +35,27 @@ class WinUIFeedPane extends StatefulWidget {
   final ValueChanged<IntelEvent> onOpenSource;
   final ValueChanged<IntelEvent> onAskEvent;
   final void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast;
-  final bool firsthandOnly;
 
   @override
   State<WinUIFeedPane> createState() => _WinUIFeedPaneState();
 }
 
 class _WinUIFeedPaneState extends State<WinUIFeedPane> {
+  bool get _isFirsthand => widget.store.intelFeedMode == IntelFeedMode.firsthand;
+
   @override
   void initState() {
     super.initState();
     widget.scrollController.addListener(_onScroll);
+  }
+
+  @override
+  void didUpdateWidget(covariant WinUIFeedPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.scrollController != widget.scrollController) {
+      oldWidget.scrollController.removeListener(_onScroll);
+      widget.scrollController.addListener(_onScroll);
+    }
   }
 
   @override
@@ -58,7 +67,7 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
   void _onScroll() {
     if (!widget.scrollController.hasClients) return;
     final pos = widget.scrollController.position;
-    if (widget.firsthandOnly) {
+    if (_isFirsthand) {
       widget.store.setFirsthandScrolledDown(pos.pixels > 48);
       if (pos.pixels >= pos.maxScrollExtent - 260 &&
           widget.store.hasMoreFirsthand &&
@@ -157,7 +166,7 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final store = widget.store;
-    final isFirsthand = widget.firsthandOnly;
+    final isFirsthand = _isFirsthand;
     final events = isFirsthand ? store.visibleFirsthandEvents : store.visibleLiveEvents;
     final pendingCount = isFirsthand ? store.pendingFirsthandMatchingCount : store.pendingMatchingCount;
     final unreadOnly = isFirsthand ? store.firsthandUnreadOnly : store.liveUnreadOnly;
@@ -173,38 +182,17 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
         ),
         child: Column(
         children: [
-          // 1. Dedicated Feed Header
+          // 1. Dedicated Feed Header ("全部实时 | 一手源" segmented switcher + utility buttons)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 10, 6),
+            padding: const EdgeInsets.fromLTRB(12, 10, 10, 8),
             child: Row(
               children: [
-                Text(
-                  isFirsthand ? '一手源' : '实时突发流',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: t.wSemiBold,
-                    fontVariations: t.varSemiBold,
-                    color: t.textPrimary,
-                  ),
+                _WinUIModeSwitcher(
+                  mode: store.intelFeedMode,
+                  hasLiveUnread: store.unreadLiveNavDot && isFirsthand,
+                  hasFirsthandUnread: store.unreadFirsthandNavDot && !isFirsthand,
+                  onSelect: store.setIntelFeedMode,
                 ),
-                if (isFirsthand) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: t.accentSoft,
-                      borderRadius: BorderRadius.circular(99),
-                    ),
-                    child: Text(
-                      '官方直通',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: t.wSemiBold,
-                        color: t.accent,
-                      ),
-                    ),
-                  ),
-                ],
                 const Spacer(),
                 WinButton(
                   variant: WinButtonVariant.subtle,
@@ -663,6 +651,115 @@ class _FlyoutRow extends StatelessWidget {
             style: TextStyle(fontSize: 11, color: t.textTertiary, fontFamily: 'Consolas'),
           ),
       ],
+    );
+  }
+}
+
+class _WinUIModeSwitcher extends StatelessWidget {
+  const _WinUIModeSwitcher({
+    required this.mode,
+    required this.hasLiveUnread,
+    required this.hasFirsthandUnread,
+    required this.onSelect,
+  });
+
+  final IntelFeedMode mode;
+  final bool hasLiveUnread;
+  final bool hasFirsthandUnread;
+  final ValueChanged<IntelFeedMode> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return Container(
+      height: 30,
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: t.surfaceLow,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildSegment(
+            context,
+            label: '全部实时',
+            icon: Icons.bolt_rounded,
+            selected: mode == IntelFeedMode.all,
+            showDot: hasLiveUnread,
+            onTap: () => onSelect(IntelFeedMode.all),
+          ),
+          const SizedBox(width: 2),
+          _buildSegment(
+            context,
+            label: '一手源',
+            icon: Icons.sensors_rounded,
+            selected: mode == IntelFeedMode.firsthand,
+            showDot: hasFirsthandUnread,
+            onTap: () => onSelect(IntelFeedMode.firsthand),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSegment(
+    BuildContext context, {
+    required String label,
+    required IconData icon,
+    required bool selected,
+    required bool showDot,
+    required VoidCallback onTap,
+  }) {
+    final t = context.intelTokens;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: selected ? t.cardBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 3,
+                      offset: const Offset(0, 1),
+                    ),
+                  ]
+                : null,
+          ),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 13.5, color: selected ? t.accent : t.textSecondary),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? t.wSemiBold : t.wMedium,
+                  color: selected ? t.textPrimary : t.textSecondary,
+                ),
+              ),
+              if (showDot) ...[
+                const SizedBox(width: 4),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(color: t.amber, shape: BoxShape.circle),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

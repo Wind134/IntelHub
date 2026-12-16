@@ -16,6 +16,15 @@ import '../platform/fcm_service.dart';
 import '../platform/native_notifier.dart';
 import '../platform/secure_vault.dart';
 import '../platform/windows_tray.dart';
+import 'capital_store.dart';
+
+enum IntelFeedMode {
+  all('全部实时'),
+  firsthand('一手源');
+
+  const IntelFeedMode(this.label);
+  final String label;
+}
 
 enum LiveFilterTab {
   all('全部', 'all', 1),
@@ -211,6 +220,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
 
   final IntelApiClient api;
   final ReadStateTracker readTracker = ReadStateTracker(maxSize: 2000);
+  late final CapitalStore capital = CapitalStore(api);
 
   // App-wide appearance & UX preferences
   ThemeMode themeMode = ThemeMode.system;
@@ -233,7 +243,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
   String loggedInUser = '';
   String loggedInEmail = '';
   bool emailVerified = false;
-  int navIndex = 0; // 0=Live, 1=Firsthand, 2=Archive, 3=Briefing, 4=Settings
+  int navIndex = 0; // 0=Intel, 1=Capital, 2=Archive, 3=Briefing, 4=Settings
+  IntelFeedMode intelFeedMode = IntelFeedMode.all;
   bool unreadLiveNavDot = false;
   bool unreadFirsthandNavDot = false;
 
@@ -771,20 +782,35 @@ class IntelWorkspaceStore extends ChangeNotifier {
 
   DateTime? _lastSettingsTabSyncAt;
 
+  void setIntelFeedMode(IntelFeedMode mode) {
+    if (intelFeedMode == mode) return;
+    intelFeedMode = mode;
+    if (mode == IntelFeedMode.all) {
+      unreadLiveNavDot = false;
+    } else {
+      unreadFirsthandNavDot = false;
+      if (!loadedFirsthandOnce) {
+        unawaited(refreshFirsthandEvents());
+      }
+    }
+    _safeNotify();
+  }
+
   void setNavIndex(int idx) {
     if (navIndex == idx) return;
     navIndex = idx;
     if (idx == 0) {
-      unreadLiveNavDot = false;
-    } else if (idx == 1) {
-      unreadFirsthandNavDot = false;
-      if (!loadedFirsthandOnce) {
-        Future<void>.delayed(const Duration(milliseconds: 260), () {
-          if (!_disposed && navIndex == 1 && !loadedFirsthandOnce) {
-            unawaited(refreshFirsthandEvents());
-          }
-        });
+      if (intelFeedMode == IntelFeedMode.all) {
+        unreadLiveNavDot = false;
+      } else {
+        unreadFirsthandNavDot = false;
       }
+    } else if (idx == 1) {
+      Future<void>.delayed(const Duration(milliseconds: 260), () {
+        if (!_disposed && navIndex == 1) {
+          unawaited(capital.ensureLoaded());
+        }
+      });
     } else if (idx == 2 && !loadedArchiveOnce) {
       Future<void>.delayed(const Duration(milliseconds: 260), () {
         if (!_disposed && navIndex == 2 && !loadedArchiveOnce) {
@@ -993,6 +1019,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
     hasMoreArchive = true;
     unreadLiveNavDot = false;
     unreadFirsthandNavDot = false;
+    intelFeedMode = IntelFeedMode.all;
+    capital.reset();
     loadError = null;
     await prefs.remove('last_seen_event_id');
     await prefs.remove('cached_live_events_v1');
@@ -1301,7 +1329,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
           liveEvents.insert(0, ev);
           _sortByNewest(liveEvents);
         }
-        if (navIndex != 0) {
+        if (navIndex != 0 || intelFeedMode != IntelFeedMode.all) {
           unreadLiveNavDot = true;
         }
       }
@@ -1323,7 +1351,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
             firsthandEvents.insert(0, ev);
             _sortByNewest(firsthandEvents);
           }
-          if (navIndex != 1) {
+          if (navIndex != 0 || intelFeedMode != IntelFeedMode.firsthand) {
             unreadFirsthandNavDot = true;
           }
         }
@@ -1583,7 +1611,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
       if (!sess.asking) {
         sess.threads = detail.threads;
       }
-      if (navIndex != 0 && navIndex != 1 && navIndex != 2) navIndex = 0;
+      if (navIndex != 0 && navIndex != 2) navIndex = 0;
       await markRead(detail.event.id);
       _safeNotify();
       onNotificationEventOpened?.call(detail.event);
@@ -2238,6 +2266,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     _latencyTimer?.cancel();
     _wsSub?.cancel();
     _ws?.sink.close();
+    capital.dispose();
     api.close();
     super.dispose();
   }

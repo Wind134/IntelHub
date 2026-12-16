@@ -12,6 +12,7 @@ import '../platform/windows_tray.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
 import '../views/briefing_view.dart';
+import '../views/capital_view.dart';
 import '../views/settings_view.dart';
 import '../widgets/score_tier_badge.dart';
 import 'winui_controls.dart';
@@ -142,7 +143,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
   }
 
   void _stepFeedSelection(int delta) {
-    final isFirsthand = widget.store.navIndex == 1;
+    final isFirsthand = widget.store.intelFeedMode == IntelFeedMode.firsthand;
     final list = isFirsthand ? widget.store.visibleFirsthandEvents : widget.store.visibleLiveEvents;
     if (list.isEmpty) return;
     final curIdx = list.indexWhere((e) => e.id == widget.store.selectedEvent?.id);
@@ -209,8 +210,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       return true;
     }
 
-    if (widget.store.navIndex != 0 && widget.store.navIndex != 1) return false;
-    final isFirsthand = widget.store.navIndex == 1;
+    if (widget.store.navIndex != 0) return false;
+    final isFirsthand = widget.store.intelFeedMode == IntelFeedMode.firsthand;
 
     if (key == LogicalKeyboardKey.keyJ || key == LogicalKeyboardKey.arrowDown) {
       _stepFeedSelection(1);
@@ -338,8 +339,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
                       children: [
                         _WinUINavRail(
                           selectedIndex: store.navIndex,
-                          hasLiveUnreadDot: store.unreadLiveNavDot && store.navIndex != 0,
-                          hasFirsthandUnreadDot: store.unreadFirsthandNavDot && store.navIndex != 1,
+                          hasIntelUnreadDot: (store.unreadLiveNavDot || store.unreadFirsthandNavDot) &&
+                              store.navIndex != 0,
                           reducedMotion: store.reducedMotion,
                           onSelect: (idx) {
                             setState(() => _statusFlyoutOpen = false);
@@ -423,16 +424,13 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     final store = widget.store;
     switch (store.navIndex) {
       case 0:
-      case 1:
-        final isFirsthand = store.navIndex == 1;
+        final isFirsthand = store.intelFeedMode == IntelFeedMode.firsthand;
         return Row(
           children: [
             SizedBox(
               width: 380,
               child: WinUIFeedPane(
-                key: ValueKey(isFirsthand ? 'feed-firsthand' : 'feed-live'),
                 store: store,
-                firsthandOnly: isFirsthand,
                 scrollController: isFirsthand ? _firsthandScrollCtrl : _feedScrollCtrl,
                 onSelectEvent: _selectViaClick,
                 onToggleBookmark: _handleBookmarkToggle,
@@ -459,6 +457,13 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
               ),
             ),
           ],
+        );
+      case 1:
+        return CapitalView(
+          store: store,
+          capital: store.capital,
+          isDesktop: true,
+          onShowToast: _showCornerToast,
         );
       case 2:
         return ArchiveView(
@@ -632,21 +637,19 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
 class _WinUINavRail extends StatelessWidget {
   const _WinUINavRail({
     required this.selectedIndex,
-    required this.hasLiveUnreadDot,
-    required this.hasFirsthandUnreadDot,
+    required this.hasIntelUnreadDot,
     required this.reducedMotion,
     required this.onSelect,
   });
 
   final int selectedIndex;
-  final bool hasLiveUnreadDot;
-  final bool hasFirsthandUnreadDot;
+  final bool hasIntelUnreadDot;
   final bool reducedMotion;
   final ValueChanged<int> onSelect;
 
   static const _items = <(IconData, IconData, String)>[
-    (Icons.bolt_outlined, Icons.bolt_rounded, '实时流'),
-    (Icons.sensors_outlined, Icons.sensors_rounded, '一手源'),
+    (Icons.bolt_outlined, Icons.bolt_rounded, '情报'),
+    (Icons.candlestick_chart_outlined, Icons.candlestick_chart_rounded, '资金'),
     (Icons.search_outlined, Icons.search_rounded, '历史库'),
     (Icons.menu_book_outlined, Icons.menu_book_rounded, '内参'),
     (Icons.settings_outlined, Icons.settings_rounded, '系统'),
@@ -690,7 +693,7 @@ class _WinUINavRail extends StatelessWidget {
                     icon: selectedIndex == i ? _items[i].$2 : _items[i].$1,
                     label: _items[i].$3,
                     selected: selectedIndex == i,
-                    showDot: (i == 0 && hasLiveUnreadDot) || (i == 1 && hasFirsthandUnreadDot),
+                    showDot: i == 0 && hasIntelUnreadDot,
                     onTap: () => onSelect(i),
                   ),
                   if (i < _items.length - 1) const SizedBox(height: _itemGap),
