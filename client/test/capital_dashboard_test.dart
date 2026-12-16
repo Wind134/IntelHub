@@ -377,5 +377,74 @@ void main() {
         expect(tester.takeException(), isNull);
       }
     });
+
+    testWidgets('Desktop sync button opens unified WinUI picker and watchlist opens Fluent ContentDialog',
+        (tester) async {
+      final store = makeSeededStore();
+      addTearDown(store.dispose);
+
+      await tester.binding.setSurfaceSize(const Size(1280, 800));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(desktopOverride: true),
+          home: Scaffold(
+            body: CapitalView(
+              store: store,
+              capital: store.capital,
+              isDesktop: true,
+              onShowToast: (_, {actionLabel, onAction}) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('同步'));
+      await tester.pumpAndSettle();
+      expect(find.text('同步三地官方资金数据'), findsOneWidget);
+      expect(find.text('同步 A 股 ETF (官方份额/申赎)'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+
+      await store.capital.setTab(CapitalMarketTab.watchlist);
+      await tester.pump();
+      await tester.tap(find.text('新增标的'));
+      await tester.pumpAndSettle();
+      expect(find.text('新增三地资金监控标的'), findsOneWidget);
+      expect(find.text('所属市场'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Mobile sync button opens Material 3 option picker sheet', (tester) async {
+      final store = makeSeededStore();
+      addTearDown(store.dispose);
+
+      await tester.binding.setSurfaceSize(const Size(360, 780));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(desktopOverride: false),
+          home: Scaffold(
+            body: CapitalView(
+              store: store,
+              capital: store.capital,
+              isDesktop: false,
+              onShowToast: (_, {actionLabel, onAction}) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('同步'));
+      await tester.pumpAndSettle();
+      expect(find.text('同步三地官方资金数据'), findsOneWidget);
+      expect(find.text('三地全量官方同步'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

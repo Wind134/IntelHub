@@ -96,6 +96,7 @@ class _CapitalBarLineChartState extends State<CapitalBarLineChart> {
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: t.wSemiBold,
+                fontVariations: t.varSemiBold,
                 color: activeIdx != null ? t.textPrimary : t.textSecondary,
               ),
             ),
@@ -127,6 +128,12 @@ class _CapitalBarLineChartState extends State<CapitalBarLineChart> {
                       lineColor: t.accent,
                       gridColor: t.borderSubtle,
                       labelColor: t.textTertiary,
+                      labelBaseStyle: DefaultTextStyle.of(context).style.copyWith(
+                            fontSize: 10,
+                            fontWeight: t.wRegular,
+                            fontVariations: t.varRegular,
+                            height: 1.1,
+                          ),
                       formatVal: (v) => widget.valueFormatter(v, signed: false),
                     ),
                   ),
@@ -177,6 +184,7 @@ class _BarLinePainter extends CustomPainter {
     required this.lineColor,
     required this.gridColor,
     required this.labelColor,
+    required this.labelBaseStyle,
     required this.formatVal,
   });
 
@@ -187,6 +195,7 @@ class _BarLinePainter extends CustomPainter {
   final Color lineColor;
   final Color gridColor;
   final Color labelColor;
+  final TextStyle labelBaseStyle;
   final String Function(double) formatVal;
 
   @override
@@ -363,7 +372,7 @@ class _BarLinePainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
-        style: TextStyle(fontSize: fontSize, color: color, height: 1.1),
+        style: labelBaseStyle.copyWith(fontSize: fontSize, color: color, height: 1.1),
       ),
       textDirection: TextDirection.ltr,
       textAlign: alignRight ? TextAlign.right : TextAlign.left,
@@ -379,7 +388,8 @@ class _BarLinePainter extends CustomPainter {
       old.activeIdx != activeIdx ||
       old.inflowColor != inflowColor ||
       old.outflowColor != outflowColor ||
-      old.lineColor != lineColor;
+      old.lineColor != lineColor ||
+      old.labelBaseStyle != labelBaseStyle;
 }
 
 /// Horizontal 4-cohort CCASS holding proportion bar (Southbound / Foreign Inst / CN Inst / Internet Retail).

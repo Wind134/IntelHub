@@ -250,7 +250,12 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
                         item.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: t.wSemiBold,
+                          fontVariations: t.varSemiBold,
+                          color: t.textPrimary,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -263,6 +268,7 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
                   color: capitalFlowColor(item.netFlowHkdYi, context),
                 ),
               ),
@@ -317,7 +323,12 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
                       children: [
                         Text(
                           '${summary.name} (${summary.code}.HK)',
-                          style: TextStyle(fontSize: 15, fontWeight: t.wSemiBold, color: t.textPrimary),
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
+                            color: t.textPrimary,
+                          ),
                         ),
                         const SizedBox(height: 2),
                         Text(
@@ -333,7 +344,15 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
               ),
               if (latestSnap != null) ...[
                 const SizedBox(height: 12),
-                Text('CCASS 四路资金持仓占比', style: TextStyle(fontSize: 12.5, fontWeight: t.wSemiBold, color: t.textPrimary)),
+                Text(
+                  'CCASS 四路资金持仓占比',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
                 const SizedBox(height: 6),
                 CapitalCohortRatioBar(snapshot: latestSnap),
                 const SizedBox(height: 10),
@@ -385,7 +404,12 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
             children: [
               Text(
                 'CCASS 头部券商席位变动明细',
-                style: TextStyle(fontSize: 13, fontWeight: t.wSemiBold, color: t.textPrimary),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
+                  color: t.textPrimary,
+                ),
               ),
               const SizedBox(height: 8),
               if (brokers.isEmpty)
@@ -407,7 +431,12 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
                                       b.participantName,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 12.5, fontWeight: t.wMedium, color: t.textPrimary),
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: t.wMedium,
+                                        fontVariations: t.varMedium,
+                                        color: t.textPrimary,
+                                      ),
                                     ),
                                   ),
                                   const SizedBox(width: 6),
@@ -426,6 +455,7 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
                           style: TextStyle(
                             fontSize: 12.5,
                             fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
                             color: capitalFlowColor(b.flowHkdYi, context),
                           ),
                         ),
@@ -456,6 +486,7 @@ class _CapitalHKTabState extends State<CapitalHKTab> {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: t.wSemiBold,
+              fontVariations: t.varSemiBold,
               color: capitalFlowColor(val, context),
             ),
           ),

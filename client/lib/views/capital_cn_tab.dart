@@ -153,22 +153,21 @@ class _CapitalCNTabState extends State<CapitalCNTab> {
               Expanded(
                 child: Text(
                   'A股 ETF 逐日净申赎 & 累计趋势',
-                  style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
                 ),
               ),
-              SegmentedButton<bool>(
-                showSelectedIcon: false,
-                style: ButtonStyle(
-                  visualDensity: VisualDensity.compact,
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 11.5, fontWeight: t.wMedium)),
-                ),
-                segments: const [
-                  ButtonSegment(value: false, label: Text('全部池')),
-                  ButtonSegment(value: true, label: Text('核心宽基')),
+              CapitalSegmentedToggle<bool>(
+                options: const [
+                  (false, '全部池'),
+                  (true, '核心宽基'),
                 ],
-                selected: {_coreIndexOnly},
-                onSelectionChanged: (s) => setState(() => _coreIndexOnly = s.first),
+                value: _coreIndexOnly,
+                onChanged: (v) => setState(() => _coreIndexOnly = v),
               ),
             ],
           ),
@@ -323,7 +322,12 @@ class _CapitalCNTabState extends State<CapitalCNTab> {
                         item.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: t.wSemiBold,
+                          fontVariations: t.varSemiBold,
+                          color: t.textPrimary,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 6),
@@ -340,6 +344,7 @@ class _CapitalCNTabState extends State<CapitalCNTab> {
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
                   color: capitalFlowColor(item.flow1DYi, context),
                 ),
               ),
@@ -401,7 +406,12 @@ class _CapitalCNTabState extends State<CapitalCNTab> {
                   children: [
                     Text(
                       '${summary.name} (${summary.code}.${summary.exchange})',
-                      style: TextStyle(fontSize: 15, fontWeight: t.wSemiBold, color: t.textPrimary),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: t.textPrimary,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -435,7 +445,12 @@ class _CapitalCNTabState extends State<CapitalCNTab> {
           const SizedBox(height: 12),
           Text(
             '官方定期报告 · 国家队/核心机构持仓',
-            style: TextStyle(fontSize: 13, fontWeight: t.wSemiBold, color: t.textPrimary),
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: t.wSemiBold,
+              fontVariations: t.varSemiBold,
+              color: t.textPrimary,
+            ),
           ),
           const SizedBox(height: 6),
           if (holders.isEmpty)
@@ -454,7 +469,12 @@ class _CapitalCNTabState extends State<CapitalCNTab> {
                             h.holderName,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 12.5, fontWeight: t.wMedium, color: t.textPrimary),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: t.wMedium,
+                              fontVariations: t.varMedium,
+                              color: t.textPrimary,
+                            ),
                           ),
                           Text(
                             '${h.reportDate} · ${h.reportType} · ${fmtSharesCN(h.sharesHeld)}',
@@ -468,7 +488,12 @@ class _CapitalCNTabState extends State<CapitalCNTab> {
                       children: [
                         Text(
                           '${h.holdRatioPct.toStringAsFixed(2)}%',
-                          style: TextStyle(fontSize: 12.5, fontWeight: t.wSemiBold, color: t.amber),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
+                            color: t.amber,
+                          ),
                         ),
                         if (h.filingValueYi > 0)
                           Text(
