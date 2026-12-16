@@ -469,7 +469,8 @@ class _WinComboBoxState<T> extends State<WinComboBox<T>> {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12.5,
-                      fontWeight: item.value == widget.value ? FontWeight.w600 : FontWeight.w400,
+                      fontWeight: item.value == widget.value ? t.wSemiBold : t.wRegular,
+                      fontVariations: item.value == widget.value ? t.varSemiBold : t.varRegular,
                       color: t.textPrimary,
                     ),
                   ),
@@ -863,6 +864,7 @@ class _WinOptionRowState extends State<_WinOptionRow> {
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: t.wSemiBold,
+                      fontVariations: t.varSemiBold,
                       color: widget.selected ? t.accent : t.neutralBadgeFg,
                     ),
                   ),
@@ -1043,7 +1045,12 @@ Future<T?> showWinContentDialog<T>({
                     children: [
                       Text(
                         title,
-                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: t.textPrimary),
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: t.wSemiBold,
+                          fontVariations: t.varSemiBold,
+                          color: t.textPrimary,
+                        ),
                       ),
                       const SizedBox(height: 12),
                       content,

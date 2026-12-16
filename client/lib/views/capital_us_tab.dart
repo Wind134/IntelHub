@@ -87,19 +87,17 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                   children: [
                     Text('分析视角', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
                     const SizedBox(height: 6),
-                    SegmentedButton<bool>(
-                      showSelectedIcon: false,
-                      style: ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        textStyle: WidgetStatePropertyAll(TextStyle(fontSize: 11.5, fontWeight: t.wSemiBold)),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: CapitalSegmentedToggle<bool>(
+                        options: const [
+                          (false, '顶级机构'),
+                          (true, '共识重仓'),
+                        ],
+                        value: _consensusMode,
+                        onChanged: (v) => setState(() => _consensusMode = v),
                       ),
-                      segments: const [
-                        ButtonSegment(value: false, label: Text('顶级机构')),
-                        ButtonSegment(value: true, label: Text('共识重仓')),
-                      ],
-                      selected: {_consensusMode},
-                      onSelectionChanged: (s) => setState(() => _consensusMode = s.first),
                     ),
                   ],
                 ),
@@ -373,7 +371,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                   inst.institutionName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 Wrap(
@@ -393,7 +396,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
           const SizedBox(width: 8),
           Text(
             fmtUSD(inst.totalValueUsd),
-            style: TextStyle(fontSize: 14, fontWeight: t.wSemiBold, color: t.accent),
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: t.wSemiBold,
+              fontVariations: t.varSemiBold,
+              color: t.accent,
+            ),
           ),
         ],
       ),
@@ -419,7 +427,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                   children: [
                     Text(
                       inst.institutionName,
-                      style: TextStyle(fontSize: 15, fontWeight: t.wSemiBold, color: t.textPrimary),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: t.textPrimary,
+                      ),
                     ),
                     const SizedBox(height: 2),
                     Text(
@@ -444,35 +457,27 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final act in const [
-                  ('ALL', '全部持仓'),
-                  ('NEW', '新进'),
-                  ('ADD', '加仓'),
-                  ('REDUCE', '减仓'),
-                  ('SOLD_OUT', '清仓'),
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(act.$2),
-                      selected: _actionFilter == act.$1,
-                      onSelected: (_) => setState(() => _actionFilter = act.$1),
-                      visualDensity: VisualDensity.compact,
-                      labelStyle: TextStyle(fontSize: 11.5, fontWeight: t.wMedium),
-                    ),
-                  ),
+                CapitalSegmentedToggle<String>(
+                  options: const [
+                    ('ALL', '全部持仓'),
+                    ('NEW', '新进'),
+                    ('ADD', '加仓'),
+                    ('REDUCE', '减仓'),
+                    ('SOLD_OUT', '清仓'),
+                  ],
+                  value: _actionFilter,
+                  onChanged: (v) => setState(() => _actionFilter = v),
+                ),
                 const SizedBox(width: 8),
-                for (final cls in const ['EQUITY', 'CALL', 'PUT'])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(cls == 'EQUITY' ? '正股' : cls),
-                      selected: cap.selectedUSAssetClass == cls,
-                      onSelected: (_) => cap.selectUSInstitution(inst.cik, assetClass: cls),
-                      visualDensity: VisualDensity.compact,
-                      labelStyle: TextStyle(fontSize: 11.5, fontWeight: t.wMedium),
-                    ),
-                  ),
+                CapitalSegmentedToggle<String>(
+                  options: const [
+                    ('EQUITY', '正股'),
+                    ('CALL', 'CALL'),
+                    ('PUT', 'PUT'),
+                  ],
+                  value: cap.selectedUSAssetClass,
+                  onChanged: (cls) => cap.selectUSInstitution(inst.cik, assetClass: cls),
+                ),
               ],
             ),
           ),
@@ -501,7 +506,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                             children: [
                               Text(
                                 h.ticker.isNotEmpty ? h.ticker : h.cusip,
-                                style: TextStyle(fontSize: 13, fontWeight: t.wSemiBold, color: t.textPrimary),
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: t.wSemiBold,
+                                  fontVariations: t.varSemiBold,
+                                  color: t.textPrimary,
+                                ),
                               ),
                               const SizedBox(width: 6),
                               _actionBadge(context, h.action),
@@ -529,7 +539,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                       children: [
                         Text(
                           fmtUSD(h.filingValueUsd),
-                          style: TextStyle(fontSize: 12.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
+                            color: t.textPrimary,
+                          ),
                         ),
                         if (h.estFlowUsd.abs() >= 1000)
                           Text(
@@ -570,7 +585,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                   children: [
                     Text(
                       s.ticker.isNotEmpty ? s.ticker : s.cusip,
-                      style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: t.textPrimary,
+                      ),
                     ),
                     const SizedBox(width: 6),
                     Flexible(
@@ -610,7 +630,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
             children: [
               Text(
                 fmtUSD(s.totalFilingUsd),
-                style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
+                  color: t.textPrimary,
+                ),
               ),
               Text(
                 fmtUSD(s.aggregateFlowUsd, signed: true),
@@ -648,7 +673,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
               Expanded(
                 child: Text(
                   '${cap.selectedUSSymbol} · 顶级机构持仓反查',
-                  style: TextStyle(fontSize: 15, fontWeight: t.wSemiBold, color: t.textPrimary),
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
                 ),
               ),
               if (cap.loadingUSStock)
@@ -675,7 +705,12 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                                   h.institutionName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(fontSize: 13, fontWeight: t.wMedium, color: t.textPrimary),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: t.wMedium,
+                                    fontVariations: t.varMedium,
+                                    color: t.textPrimary,
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 6),
@@ -692,7 +727,15 @@ class _CapitalUSTabState extends State<CapitalUSTab> {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text(fmtUSD(h.filingValueUsd), style: TextStyle(fontSize: 12.5, fontWeight: t.wSemiBold, color: t.textPrimary)),
+                        Text(
+                          fmtUSD(h.filingValueUsd),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
+                            color: t.textPrimary,
+                          ),
+                        ),
                         Text(
                           fmtUSD(h.estFlowUsd, signed: true),
                           style: TextStyle(fontSize: 11, color: capitalFlowColor(h.estFlowUsd, context)),

@@ -5,6 +5,7 @@ import '../core/fluid_motion.dart';
 import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../mobile/m3_sheets.dart';
 import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import 'capital_cn_tab.dart';
@@ -38,6 +39,34 @@ class _CapitalViewState extends State<CapitalView> {
     super.initState();
     if (!widget.capital.loadedOnce && !widget.capital.loading) {
       WidgetsBinding.instance.addPostFrameCallback((_) => widget.capital.ensureLoaded());
+    }
+  }
+
+  Future<void> _openSyncPicker() async {
+    const options = <({String value, String label, String? badge})>[
+      (value: 'cn', label: '同步 A 股 ETF (官方份额/申赎)', badge: 'A股'),
+      (value: 'hk', label: '同步港股南向 + CCASS', badge: '港股'),
+      (value: 'us', label: '同步美股 SEC 13F', badge: '美股'),
+      (value: 'all', label: '三地全量官方同步', badge: '全量'),
+    ];
+    final cur = widget.capital.activeTab.syncMarketKey;
+    final picked = widget.isDesktop
+        ? await showWinOptionPickerDialog<String>(
+            context: context,
+            title: '同步三地官方资金数据',
+            subtitle: '从交易所 / 港交所 / SEC 官方通道拉取最新数据',
+            currentValue: cur,
+            options: options,
+          )
+        : await showM3OptionPickerSheet<String>(
+            context: context,
+            title: '同步三地官方资金数据',
+            subtitle: '从交易所 / 港交所 / SEC 官方通道拉取最新数据',
+            currentValue: cur,
+            options: options,
+          );
+    if (picked != null && mounted) {
+      await _handleSync(picked);
     }
   }
 
@@ -218,73 +247,49 @@ class _CapitalViewState extends State<CapitalView> {
             .join(' · ')
         : '';
 
-    final syncActionBtn = PopupMenuButton<String>(
-      tooltip: '同步三地官方资金数据',
-      enabled: !syncing,
-      onSelected: _handleSync,
-      itemBuilder: (_) => const [
-        PopupMenuItem(value: 'cn', child: Text('同步 A 股 ETF (官方份额/申赎)')),
-        PopupMenuItem(value: 'hk', child: Text('同步港股南向 + CCASS')),
-        PopupMenuItem(value: 'us', child: Text('同步美股 SEC 13F')),
-        PopupMenuDivider(),
-        PopupMenuItem(value: 'all', child: Text('三地全量官方同步')),
-      ],
-      child: widget.isDesktop
-          ? Container(
-              height: 28,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: t.cardBg,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(color: t.borderSubtle),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    syncing ? Icons.hourglass_top_rounded : Icons.cloud_sync_outlined,
-                    size: 14,
-                    color: syncing ? t.accent : t.textSecondary,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    syncing ? '同步中' : '同步',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: t.wMedium,
-                      color: syncing ? t.textFaint : t.textPrimary,
+    final Widget syncActionBtn = widget.isDesktop
+        ? WinButton(
+            variant: WinButtonVariant.standard,
+            height: 28,
+            icon: syncing ? Icons.hourglass_top_rounded : Icons.cloud_sync_outlined,
+            label: syncing ? '同步中' : '同步',
+            tooltip: '同步三地官方资金数据',
+            onPressed: syncing ? null : _openSyncPicker,
+          )
+        : Material(
+            color: t.cardBg,
+            shape: StadiumBorder(side: BorderSide(color: t.borderSubtle)),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: syncing ? null : _openSyncPicker,
+              child: Container(
+                height: 32,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      syncing ? Icons.hourglass_top_rounded : Icons.cloud_sync_outlined,
+                      size: 14,
+                      color: syncing ? t.accent : t.textSecondary,
                     ),
-                  ),
-                  const SizedBox(width: 3),
-                  Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: t.textFaint),
-                ],
-              ),
-            )
-          : Container(
-              height: 32,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              decoration: BoxDecoration(
-                color: t.cardBg,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: t.borderSubtle),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    syncing ? Icons.hourglass_top_rounded : Icons.cloud_sync_outlined,
-                    size: 14,
-                    color: syncing ? t.accent : t.textSecondary,
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    syncing ? '同步中' : '同步',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.textPrimary),
-                  ),
-                ],
+                    const SizedBox(width: 5),
+                    Text(
+                      syncing ? '同步中' : '同步',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: syncing ? t.textFaint : t.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(Icons.keyboard_arrow_down_rounded, size: 15, color: t.textFaint),
+                  ],
+                ),
               ),
             ),
-    );
+          );
 
     if (widget.isDesktop) {
       return Padding(
@@ -353,7 +358,8 @@ class _CapitalViewState extends State<CapitalView> {
                 '资金看板',
                 style: TextStyle(
                   fontSize: 21,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
                   color: t.textPrimary,
                   letterSpacing: -0.3,
                 ),
@@ -514,7 +520,111 @@ class CapitalBadge extends StatelessWidget {
         style: TextStyle(
           fontSize: 11,
           fontWeight: t.wSemiBold,
+          fontVariations: t.varSemiBold,
           color: fg ?? t.textSecondary,
+        ),
+      ),
+    );
+  }
+}
+
+/// Platform-unified segmented toggle matching WinUI 3 Fluent 2 on Desktop and Material 3 on Mobile.
+class CapitalSegmentedToggle<T> extends StatelessWidget {
+  const CapitalSegmentedToggle({
+    super.key,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final List<(T value, String label)> options;
+  final T value;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return Container(
+      height: t.isDesktop ? 28 : 32,
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: t.isDesktop ? t.surfaceSubtle : t.chipBg,
+        borderRadius: BorderRadius.circular(t.isDesktop ? 6 : 999),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final opt in options)
+            _SegmentItem(
+              label: opt.$2,
+              selected: opt.$1 == value,
+              isDesktop: t.isDesktop,
+              onTap: () => onChanged(opt.$1),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SegmentItem extends StatefulWidget {
+  const _SegmentItem({
+    required this.label,
+    required this.selected,
+    required this.isDesktop,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool isDesktop;
+  final VoidCallback onTap;
+
+  @override
+  State<_SegmentItem> createState() => _SegmentItemState();
+}
+
+class _SegmentItemState extends State<_SegmentItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final bg = widget.selected
+        ? (widget.isDesktop ? t.cardBg : t.accentSoft)
+        : (_hovered && widget.isDesktop ? t.hoverBg : Colors.transparent);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.center,
+          padding: EdgeInsets.symmetric(horizontal: widget.isDesktop ? 10 : 9),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(widget.isDesktop ? 4 : 999),
+            border: widget.selected
+                ? Border.all(color: widget.isDesktop ? t.borderControl : t.accent.withValues(alpha: 0.25))
+                : null,
+          ),
+          child: Text(
+            widget.label,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: widget.selected ? t.wSemiBold : t.wMedium,
+              fontVariations: widget.selected ? t.varSemiBold : t.varMedium,
+              color: widget.selected
+                  ? (widget.isDesktop ? t.textPrimary : t.accentOnContainer)
+                  : t.textSecondary,
+            ),
+          ),
         ),
       ),
     );
@@ -580,24 +690,10 @@ class CapitalFilterToolbar extends StatelessWidget {
           const SizedBox(height: 8),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final opt in sortOptions)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(opt.$2),
-                      selected: activeSort == opt.$1,
-                      onSelected: (_) => onSortChanged(opt.$1),
-                      visualDensity: VisualDensity.compact,
-                      labelStyle: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: activeSort == opt.$1 ? t.wSemiBold : t.wMedium,
-                        color: activeSort == opt.$1 ? t.accent : t.textSecondary,
-                      ),
-                    ),
-                  ),
-              ],
+            child: CapitalSegmentedToggle<String>(
+              options: sortOptions,
+              value: activeSort,
+              onChanged: onSortChanged,
             ),
           ),
         ],
@@ -680,7 +776,12 @@ Future<void> showCapitalDetailBottomSheet({
                         title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 16, fontWeight: t.wSemiBold, color: t.textPrimary),
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: t.wSemiBold,
+                          fontVariations: t.varSemiBold,
+                          color: t.textPrimary,
+                        ),
                       ),
                       if (subtitle != null && subtitle.isNotEmpty) ...[
                         const SizedBox(height: 2),

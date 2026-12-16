@@ -206,6 +206,30 @@ class AppTheme {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
         ),
       ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: tokens.surfaceCard,
+        surfaceTintColor: Colors.transparent,
+        elevation: tokens.isDesktopWinUI ? 8 : 4,
+        menuPadding: const EdgeInsets.symmetric(vertical: 4),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.isDesktopWinUI ? 8 : 16),
+          side: BorderSide(color: tokens.borderControl),
+        ),
+        textStyle: textTheme.bodyMedium?.copyWith(fontSize: 13),
+        labelTextStyle: WidgetStatePropertyAll(
+          textTheme.bodyMedium?.copyWith(fontSize: 13),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: tokens.surfaceLayer,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(tokens.isDesktopWinUI ? 8 : tokens.sheetRadius),
+          side: BorderSide(color: tokens.borderControl),
+        ),
+        titleTextStyle: textTheme.titleMedium?.copyWith(fontSize: 16.5),
+        contentTextStyle: textTheme.bodyMedium?.copyWith(color: tokens.textSecondary),
+      ),
     );
   }
 
