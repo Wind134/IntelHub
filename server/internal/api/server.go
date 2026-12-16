@@ -200,8 +200,7 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 		SeqID: ev.ID,
 		Event: ev,
 	})
-
-	if shouldSuppressPush(ev.PushStatus) {
+	if s.cfg.IsStandby() || shouldSuppressPush(ev.PushStatus) {
 		return
 	}
 
@@ -323,7 +322,7 @@ func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, u
 		SeqID: ev.ID,
 		Event: ev,
 	})
-	if shouldSuppressPush(ev.PushStatus) {
+	if s.cfg.IsStandby() || shouldSuppressPush(ev.PushStatus) {
 		return
 	}
 	policy := s.GetNotificationPolicy()
@@ -357,6 +356,9 @@ func (s *Server) OnEventVerified(ctx context.Context, ev *model.IntelEvent) {
 		SeqID: ev.ID,
 		Event: ev,
 	})
+	if s.cfg.IsStandby() {
+		return
+	}
 	if ev.PushStatus == "cooled_down" || ev.PushStatus == "archived" || ev.PushStatus == "silent_baseline" {
 		return
 	}

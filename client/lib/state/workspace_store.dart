@@ -360,7 +360,25 @@ class IntelWorkspaceStore extends ChangeNotifier {
   /// Optional hook invoked when auth expires or logs out to surface a toast/snackbar.
   void Function(String message)? onSystemMessage;
 
-  bool get _androidFcmPrimary => Platform.isAndroid && FcmService.instance.isAvailable;
+  @visibleForTesting
+  bool? androidPlatformOverride;
+
+  bool get _isAndroidPlatform => androidPlatformOverride ?? Platform.isAndroid;
+
+  bool get _androidFcmPrimary =>
+      _isAndroidPlatform && (FcmService.instance.isAvailable || fcmToken.trim().isNotEmpty);
+
+  @visibleForTesting
+  bool get isAndroidFcmPrimary => _androidFcmPrimary;
+
+  Future<void> _persistFcmToken(String tok) async {
+    final trimmed = tok.trim();
+    if (trimmed.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(kPersistedFcmTokenKey, trimmed);
+    } catch (_) {}
+  }
 
   int dataRevision = 0;
 
@@ -570,6 +588,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     quietHoursRange = prefs.getString('quiet_hours_range') ?? '00:30-07:30';
     criticalBypassQuiet = prefs.getBool('critical_bypass_quiet') ?? true;
     _lastEventId = prefs.getInt('last_seen_event_id') ?? 0;
+    fcmToken = prefs.getString(kPersistedFcmTokenKey) ?? '';
 
     for (final s in prefs.getStringList(kNotifiedEventIdsKey) ?? const <String>[]) {
       final id = int.tryParse(s);
@@ -614,6 +633,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
       await FcmService.instance.init(
         onToken: (tok) {
           fcmToken = tok;
+          unawaited(_persistFcmToken(tok));
           syncDeviceToServer();
           _safeNotify();
         },
@@ -645,8 +665,12 @@ class IntelWorkspaceStore extends ChangeNotifier {
             ));
             return;
           }
+          final evId = int.tryParse(msg.data['event_id']?.toString() ?? '') ?? 0;
+          if (evId > 0) {
+            _markNotified(evId);
+          }
           if (!wsConnected) {
-            pollMissedAlerts(allowLocalAlert: true);
+            pollMissedAlerts(allowLocalAlert: false);
           }
         },
       );
@@ -2193,11 +2217,13 @@ class IntelWorkspaceStore extends ChangeNotifier {
       final tok = await FcmService.instance.fetchOrRefreshToken(
         onToken: (t) {
           fcmToken = t;
+          unawaited(_persistFcmToken(t));
           _safeNotify();
         },
       );
       if (tok != null && tok.isNotEmpty) {
         fcmToken = tok;
+        await _persistFcmToken(tok);
         await syncDeviceToServer();
         return 'Android FCM 设备 Token 已获取并同步至服务端！';
       }

@@ -167,12 +167,18 @@ func runServe(args []string) {
 		}
 	}
 	enricher := pipeline.NewEnricher(cfg.Search, st)
-	feishu := notifier.NewFeishuNotifier(cfg.Notify)
-	fcm, err := notifier.NewFCMNotifier(cfg.Notify.FCMServiceAccountPath, cfg.Notify.FCMProjectID)
-	if err != nil {
-		log.Printf("[fcm] disabled due to init error: %v", err)
-	} else if fcm.Enabled() {
-		log.Printf("[fcm] HTTP v1 high-priority push enabled (project=%s)", fcm.ProjectID())
+	var feishu *notifier.FeishuNotifier
+	var fcm *notifier.FCMNotifier
+	if cfg.IsStandby() {
+		log.Printf("[intel-hub] standby mode: external push notifications disabled")
+	} else {
+		feishu = notifier.NewFeishuNotifier(cfg.Notify)
+		fcm, err = notifier.NewFCMNotifier(cfg.Notify.FCMServiceAccountPath, cfg.Notify.FCMProjectID)
+		if err != nil {
+			log.Printf("[fcm] disabled due to init error: %v", err)
+		} else if fcm.Enabled() {
+			log.Printf("[fcm] HTTP v1 high-priority push enabled (project=%s)", fcm.ProjectID())
+		}
 	}
 
 	srv := api.NewServer(cfg, st, hub, llm, enricher, feishu, fcm)
