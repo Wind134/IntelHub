@@ -212,6 +212,12 @@ class NativeNotifier {
     await showBreakingAlert(summaryEv);
   }
 
+  /// Matches Android FCM SDK's `(tag = eventCode, id = 0)` slot so local & FCM alerts collapse cleanly.
+  static int androidNotificationIdFor(IntelEvent ev) {
+    if (ev.eventCode.trim().isNotEmpty) return 0;
+    return 20000 + (ev.id.abs() % 80000);
+  }
+
   Future<void> showBreakingAlert(IntelEvent ev) async {
     if (!_initialized) {
       await init(onTap: onNotificationTap);
@@ -246,7 +252,7 @@ class NativeNotifier {
           ),
         );
         await _androidPlugin.show(
-          20000 + (ev.id.abs() % 80000),
+          androidNotificationIdFor(ev),
           title,
           body,
           details,

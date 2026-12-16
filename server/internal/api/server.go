@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"intel-hub/internal/capital"
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
 	"intel-hub/internal/model"
@@ -52,6 +53,12 @@ type Server struct {
 	imageSignKey     []byte
 	articleFetchMu   sync.Mutex
 	articleFetchWait map[int64]*articleFetchCall
+	capEngine        *capital.Engine
+}
+
+// SetCapitalEngine attaches the shared Capital Flow engine so /api/v1/capital/* routes can reuse it.
+func (s *Server) SetCapitalEngine(e *capital.Engine) {
+	s.capEngine = e
 }
 
 func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client, en *pipeline.Enricher, feishu *notifier.FeishuNotifier, fcm *notifier.FCMNotifier) *Server {
@@ -193,8 +200,7 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 		SeqID: ev.ID,
 		Event: ev,
 	})
-
-	if shouldSuppressPush(ev.PushStatus) {
+	if s.cfg.IsStandby() || shouldSuppressPush(ev.PushStatus) {
 		return
 	}
 
@@ -316,7 +322,7 @@ func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, u
 		SeqID: ev.ID,
 		Event: ev,
 	})
-	if shouldSuppressPush(ev.PushStatus) {
+	if s.cfg.IsStandby() || shouldSuppressPush(ev.PushStatus) {
 		return
 	}
 	policy := s.GetNotificationPolicy()
@@ -350,6 +356,9 @@ func (s *Server) OnEventVerified(ctx context.Context, ev *model.IntelEvent) {
 		SeqID: ev.ID,
 		Event: ev,
 	})
+	if s.cfg.IsStandby() {
+		return
+	}
 	if ev.PushStatus == "cooled_down" || ev.PushStatus == "archived" || ev.PushStatus == "silent_baseline" {
 		return
 	}
@@ -401,6 +410,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/settings/notifications", s.auth(s.handleUpdateNotificationPolicy))
 	mux.HandleFunc("POST /api/v1/stream/ticket", s.auth(s.handleCreateStreamTicket))
 	mux.HandleFunc("GET /api/v1/stream", s.authStream(s.handleStream))
+
+	if s.capEngine != nil {
+		capWeb := capital.NewWebServer(s.cfg, s.store, s.capEngine)
+		capWeb.RegisterAPIRoutes(mux, "/api/v1/capital", s.auth, s.auth, s.auth)
+	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
 }

@@ -21,12 +21,10 @@ class M3LivePage extends StatefulWidget {
     super.key,
     required this.store,
     required this.scrollController,
-    this.firsthandOnly = false,
   });
 
   final IntelWorkspaceStore store;
   final ScrollController scrollController;
-  final bool firsthandOnly;
 
   @override
   State<M3LivePage> createState() => _M3LivePageState();
@@ -40,7 +38,9 @@ class _M3LivePageState extends State<M3LivePage> {
   bool _headerVisible = true;
   double _lastScrollOffset = 0;
 
-  int get _activeTabIndex => widget.firsthandOnly
+  bool get _isFirsthand => widget.store.intelFeedMode == IntelFeedMode.firsthand;
+
+  int get _activeTabIndex => _isFirsthand
       ? widget.store.firsthandTab.index
       : widget.store.liveTab.index;
 
@@ -59,6 +59,23 @@ class _M3LivePageState extends State<M3LivePage> {
     }
   }
 
+  void _switchIntelMode(IntelFeedMode mode) {
+    if (widget.store.intelFeedMode == mode) return;
+    IntelHaptics.selection();
+    widget.store.setIntelFeedMode(mode);
+    final nextQuery = mode == IntelFeedMode.firsthand
+        ? widget.store.firsthandSearchQuery
+        : widget.store.liveSearchQuery;
+    if (_searchCtrl.text != nextQuery) {
+      _searchCtrl.text = nextQuery;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pageCtrl.hasClients) {
+        _pageCtrl.jumpToPage(_activeTabIndex);
+      }
+    });
+  }
+
   @override
   void dispose() {
     widget.scrollController.removeListener(_handleScroll);
@@ -71,7 +88,7 @@ class _M3LivePageState extends State<M3LivePage> {
     if (!widget.scrollController.hasClients) return;
     final pos = widget.scrollController.position;
     final cur = pos.pixels;
-    if (widget.firsthandOnly) {
+    if (_isFirsthand) {
       widget.store.setFirsthandScrolledDown(cur > 56);
     } else {
       widget.store.setLiveScrolledDown(cur > 56);
@@ -87,7 +104,7 @@ class _M3LivePageState extends State<M3LivePage> {
     }
     _lastScrollOffset = cur;
 
-    if (widget.firsthandOnly) {
+    if (_isFirsthand) {
       if (cur >= pos.maxScrollExtent - 280 &&
           widget.store.hasMoreFirsthand &&
           !widget.store.loadingMoreFirsthand) {
@@ -153,7 +170,7 @@ class _M3LivePageState extends State<M3LivePage> {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final store = widget.store;
-    final isFirsthand = widget.firsthandOnly;
+    final isFirsthand = _isFirsthand;
     final pendingCount = isFirsthand ? store.pendingFirsthandMatchingCount : store.pendingMatchingCount;
     final unreadOnly = isFirsthand ? store.firsthandUnreadOnly : store.liveUnreadOnly;
     final headerDuration = MotionPhysics.resolve(
@@ -165,14 +182,14 @@ class _M3LivePageState extends State<M3LivePage> {
       bottom: false,
       child: Column(
         children: [
-          // Collapsing TopAppBar (52px -> 0)
+          // Collapsing TopAppBar (54px -> 0)
           AnimatedContainer(
             duration: headerDuration,
             curve: MotionPhysics.m3Emphasized,
             height: _headerVisible ? 54 : 0,
             clipBehavior: Clip.hardEdge,
             decoration: BoxDecoration(color: t.micaBg),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 14),
             child: _searchExpanded
                 ? Row(
                     children: [
@@ -212,62 +229,66 @@ class _M3LivePageState extends State<M3LivePage> {
                   )
                 : Row(
                     children: [
+                      // Material 3 Segmented Mode Capsule (`全部` | `一手源`)
+                      Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: t.cardBg,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: t.borderSubtle),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _M3ModePill(
+                              label: '全部实时',
+                              selected: !isFirsthand,
+                              showDot: store.unreadLiveNavDot && isFirsthand,
+                              onTap: () => _switchIntelMode(IntelFeedMode.all),
+                            ),
+                            _M3ModePill(
+                              label: '一手源',
+                              selected: isFirsthand,
+                              showDot: store.unreadFirsthandNavDot && !isFirsthand,
+                              onTap: () => _switchIntelMode(IntelFeedMode.firsthand),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
                       GestureDetector(
                         onTap: () {
                           IntelHaptics.light();
                           showM3StatusSheet(context, store);
                         },
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              isFirsthand ? '一手源' : '实时突发',
-                              style: TextStyle(
-                                fontSize: 21,
-                                fontWeight: FontWeight.w800,
-                                color: t.textPrimary,
-                                letterSpacing: -0.3,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: store.wsConnected ? t.greenSoft : t.amberSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: store.wsConnected ? t.green : t.amber,
+                                  shape: BoxShape.circle,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: isFirsthand
-                                    ? t.accentContainer
-                                    : (store.wsConnected ? t.greenSoft : t.amberSoft),
-                                borderRadius: BorderRadius.circular(999),
+                              const SizedBox(width: 4),
+                              Text(
+                                store.wsConnected ? '在线' : '重连',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: store.wsConnected ? t.green : t.amber,
+                                ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 6.5,
-                                    height: 6.5,
-                                    decoration: BoxDecoration(
-                                      color: isFirsthand
-                                          ? t.accent
-                                          : (store.wsConnected ? t.green : t.amber),
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    isFirsthand
-                                        ? '官方直通'
-                                        : (store.wsConnected ? '在线' : '重连'),
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: isFirsthand
-                                          ? t.accentOnContainer
-                                          : (store.wsConnected ? t.green : t.amber),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                       const Spacer(),
@@ -282,7 +303,7 @@ class _M3LivePageState extends State<M3LivePage> {
                           }
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5.5),
                           decoration: BoxDecoration(
                             color: unreadOnly ? t.accentContainer : t.cardBg,
                             borderRadius: BorderRadius.circular(999),
@@ -300,11 +321,11 @@ class _M3LivePageState extends State<M3LivePage> {
                                 size: 14,
                                 color: unreadOnly ? t.accentOnContainer : t.textSecondary,
                               ),
-                              const SizedBox(width: 4),
+                              const SizedBox(width: 3),
                               Text(
-                                unreadOnly ? '仅未读' : '未读筛选',
+                                unreadOnly ? '未读' : '筛选',
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 11.5,
                                   fontWeight: FontWeight.w600,
                                   color: unreadOnly ? t.accentOnContainer : t.textSecondary,
                                 ),
@@ -313,10 +334,10 @@ class _M3LivePageState extends State<M3LivePage> {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 6),
                       IconButton(
                         tooltip: isFirsthand ? '搜索一手源' : '搜索实时流',
-                        icon: Icon(Icons.search_rounded, color: t.textPrimary),
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.search_rounded, size: 21, color: t.textPrimary),
                         onPressed: () => setState(() => _searchExpanded = true),
                       ),
                     ],
@@ -444,7 +465,7 @@ class _M3LivePageState extends State<M3LivePage> {
   }) {
     final t = context.intelTokens;
     final store = widget.store;
-    final isFirsthand = widget.firsthandOnly;
+    final isFirsthand = _isFirsthand;
     final events = isFirsthand ? store.visibleFirsthandEvents : store.visibleLiveEvents;
     final isLoading = isFirsthand ? store.loadingFirsthand : store.loadingLive;
     final isLoadingMore = isFirsthand ? store.loadingMoreFirsthand : store.loadingMoreLive;
@@ -542,6 +563,58 @@ class _M3LivePageState extends State<M3LivePage> {
                 );
               },
             ),
+    );
+  }
+}
+
+class _M3ModePill extends StatelessWidget {
+  const _M3ModePill({
+    required this.label,
+    required this.selected,
+    required this.showDot,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool showDot;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? t.accentContainer : Colors.transparent,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected ? t.accentOnContainer : t.textSecondary,
+              ),
+            ),
+            if (showDot) ...[
+              const SizedBox(width: 4),
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: t.amber, shape: BoxShape.circle),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

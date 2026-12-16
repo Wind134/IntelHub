@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'capital_models.dart';
 import 'models.dart';
 import 'url_safety.dart';
 
@@ -592,5 +593,137 @@ class IntelApiClient {
       headers: headers.isEmpty ? null : headers,
       pingInterval: const Duration(seconds: 25),
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Capital Flow API (/api/v1/capital/* mounted on main server)
+  // ---------------------------------------------------------------------------
+
+  Future<Map<String, dynamic>> _capitalGet(
+    String path, {
+    Map<String, String>? query,
+  }) async {
+    final uri = Uri.parse('$_cleanBase$path').replace(
+      queryParameters: (query != null && query.isNotEmpty) ? query : null,
+    );
+    final resp = await _http.get(uri, headers: _headers).timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return _decodeJsonObject(resp);
+  }
+
+  Future<CapitalOverview> fetchCapitalOverview() async {
+    return CapitalOverview.fromJson(await _capitalGet('/api/v1/capital/overview'));
+  }
+
+  Future<CNETFsPayload> fetchCapitalCNETFs() async {
+    return CNETFsPayload.fromJson(await _capitalGet('/api/v1/capital/cn/etfs'));
+  }
+
+  Future<CNETFDetailPayload> fetchCapitalCNETFDetail(String code) async {
+    final safeCode = Uri.encodeComponent(code.trim());
+    return CNETFDetailPayload.fromJson(await _capitalGet('/api/v1/capital/cn/etfs/$safeCode'));
+  }
+
+  Future<HKSouthboundPayload> fetchCapitalHKSouthbound() async {
+    return HKSouthboundPayload.fromJson(await _capitalGet('/api/v1/capital/hk/southbound'));
+  }
+
+  Future<HKStockDetailPayload> fetchCapitalHKStockDetail(String code) async {
+    final safeCode = Uri.encodeComponent(code.trim());
+    return HKStockDetailPayload.fromJson(await _capitalGet('/api/v1/capital/hk/stocks/$safeCode'));
+  }
+
+  Future<USOverviewPayload> fetchCapitalUSOverview() async {
+    return USOverviewPayload.fromJson(await _capitalGet('/api/v1/capital/us/overview'));
+  }
+
+  Future<USInstitutionDetailPayload> fetchCapitalUSInstitution(
+    String cik, {
+    String? reportDate,
+    String assetClass = 'EQUITY',
+  }) async {
+    final safeCik = Uri.encodeComponent(cik.trim());
+    final query = <String, String>{
+      'asset_class': assetClass,
+      if (reportDate != null && reportDate.trim().isNotEmpty) 'report_date': reportDate.trim(),
+    };
+    return USInstitutionDetailPayload.fromJson(
+      await _capitalGet('/api/v1/capital/us/institutions/$safeCik', query: query),
+    );
+  }
+
+  Future<List<US13FHolding>> fetchCapitalUSStock(String symbol) async {
+    final safeSym = Uri.encodeComponent(symbol.trim());
+    final data = await _capitalGet('/api/v1/capital/us/stocks/$safeSym');
+    return ((data['holdings'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => US13FHolding.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<List<CapitalWatchItem>> fetchCapitalWatchlist({String? market}) async {
+    final query = <String, String>{
+      if (market != null && market.trim().isNotEmpty) 'market': market.trim(),
+    };
+    final data = await _capitalGet('/api/v1/capital/watchlist', query: query);
+    return ((data['items'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => CapitalWatchItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<void> addCapitalWatchItem({
+    required String market,
+    required String code,
+    required String name,
+    String category = '',
+  }) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/capital/watchlist'),
+          headers: _headers,
+          body: jsonEncode({
+            'market': market.trim(),
+            'code': code.trim(),
+            'name': name.trim(),
+            'category': category.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
+  Future<void> deleteCapitalWatchItem({
+    required String market,
+    required String code,
+  }) async {
+    final safeMarket = Uri.encodeComponent(market.trim());
+    final safeCode = Uri.encodeComponent(code.trim());
+    final resp = await _http
+        .delete(
+          Uri.parse('$_cleanBase/api/v1/capital/watchlist/$safeMarket/$safeCode'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
+  Future<void> triggerCapitalSync(String market) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/capital/sync'),
+          headers: _headers,
+          body: jsonEncode({'market': market.trim().isEmpty ? 'all' : market.trim()}),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200 && resp.statusCode != 202) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
   }
 }

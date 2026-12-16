@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const String kNotifiedEventIdsKey = 'notified_event_ids_v1';
+const String kPersistedFcmTokenKey = 'persisted_fcm_token_v1';
 
 /// Persists notified event IDs (bounded to latest 200) across background/foreground isolates.
 Future<void> recordPersistedNotifiedEventId(int eventId) async {

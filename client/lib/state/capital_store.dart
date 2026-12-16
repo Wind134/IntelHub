@@ -1,0 +1,355 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../core/api_client.dart';
+import '../core/capital_models.dart';
+
+enum CapitalMarketTab {
+  cn('A股 ETF'),
+  hk('港股 CCASS'),
+  us('美股 13F'),
+  watchlist('监控池');
+
+  const CapitalMarketTab(this.label);
+  final String label;
+
+  String get syncMarketKey => switch (this) {
+        CapitalMarketTab.cn => 'cn',
+        CapitalMarketTab.hk => 'hk',
+        CapitalMarketTab.us => 'us',
+        CapitalMarketTab.watchlist => 'all',
+      };
+}
+
+/// Isolated reactive store for the Capital Flow dashboard so high-frequency sync progress polls
+/// and heavy market tables never trigger rebuilds in the live news feed.
+class CapitalStore extends ChangeNotifier {
+  CapitalStore(this.api);
+
+  final IntelApiClient api;
+
+  CapitalMarketTab activeTab = CapitalMarketTab.cn;
+  CapitalOverview? overview;
+  CNETFsPayload? cnData;
+  HKSouthboundPayload? hkData;
+  USOverviewPayload? usData;
+  List<CapitalWatchItem> watchlist = [];
+
+  // Selection & detail state
+  String selectedCNCode = '';
+  CNETFDetailPayload? cnDetail;
+  bool loadingCNDetail = false;
+
+  String selectedHKCode = '';
+  HKStockDetailPayload? hkDetail;
+  bool loadingHKDetail = false;
+
+  String selectedUSCIK = '';
+  String selectedUSReportDate = '';
+  String selectedUSAssetClass = 'EQUITY';
+  USInstitutionDetailPayload? usInstDetail;
+  bool loadingUSInstDetail = false;
+
+  String selectedUSSymbol = '';
+  List<US13FHolding> usStockHoldings = [];
+  bool loadingUSStock = false;
+
+  bool loadedOnce = false;
+  bool loading = false;
+  bool triggeringSync = false;
+  String? error;
+
+  Timer? _progressTimer;
+  bool _disposed = false;
+
+  void _safeNotify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> ensureLoaded() async {
+    if (loadedOnce || loading) return;
+    await refreshActive(includeOverview: true);
+  }
+
+  Future<void> setTab(CapitalMarketTab tab) async {
+    if (activeTab == tab) return;
+    activeTab = tab;
+    _safeNotify();
+    final needsLoad = switch (tab) {
+      CapitalMarketTab.cn => cnData == null,
+      CapitalMarketTab.hk => hkData == null,
+      CapitalMarketTab.us => usData == null,
+      CapitalMarketTab.watchlist => watchlist.isEmpty,
+    };
+    if (needsLoad) {
+      await refreshActive(includeOverview: overview == null);
+    }
+  }
+
+  Future<void> refreshActive({bool includeOverview = true}) async {
+    if (_disposed) return;
+    loading = true;
+    error = null;
+    _safeNotify();
+    try {
+      if (includeOverview) {
+        overview = await api.fetchCapitalOverview();
+        if (_disposed) return;
+        if (overview?.anySyncRunning == true) {
+          _startProgressPolling();
+        }
+      }
+      await _loadMarketData(activeTab);
+      loadedOnce = true;
+    } catch (e) {
+      if (!_disposed) error = '加载资金数据失败：$e';
+    } finally {
+      if (!_disposed) {
+        loading = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> _loadMarketData(CapitalMarketTab tab) async {
+    switch (tab) {
+      case CapitalMarketTab.cn:
+        final res = await api.fetchCapitalCNETFs();
+        if (_disposed) return;
+        cnData = res;
+        if (selectedCNCode.isEmpty && res.items.isNotEmpty) {
+          unawaited(selectCNETF(res.items.first.code));
+        } else if (selectedCNCode.isNotEmpty) {
+          unawaited(selectCNETF(selectedCNCode, force: true));
+        }
+      case CapitalMarketTab.hk:
+        final res = await api.fetchCapitalHKSouthbound();
+        if (_disposed) return;
+        hkData = res;
+        if (selectedHKCode.isEmpty && res.items.isNotEmpty) {
+          unawaited(selectHKStock(res.items.first.code));
+        } else if (selectedHKCode.isNotEmpty) {
+          unawaited(selectHKStock(selectedHKCode, force: true));
+        }
+      case CapitalMarketTab.us:
+        final res = await api.fetchCapitalUSOverview();
+        if (_disposed) return;
+        usData = res;
+        if (selectedUSCIK.isEmpty && res.institutions.isNotEmpty) {
+          unawaited(selectUSInstitution(res.institutions.first.cik));
+        } else if (selectedUSCIK.isNotEmpty) {
+          unawaited(selectUSInstitution(selectedUSCIK, force: true));
+        }
+      case CapitalMarketTab.watchlist:
+        final list = await api.fetchCapitalWatchlist();
+        if (_disposed) return;
+        watchlist = list;
+    }
+  }
+
+  Future<void> selectCNETF(String code, {bool force = false}) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return;
+    if (!force && selectedCNCode == trimmed && cnDetail?.code == trimmed) return;
+    selectedCNCode = trimmed;
+    loadingCNDetail = true;
+    _safeNotify();
+    try {
+      final detail = await api.fetchCapitalCNETFDetail(trimmed);
+      if (_disposed || selectedCNCode != trimmed) return;
+      cnDetail = detail;
+    } catch (_) {
+    } finally {
+      if (!_disposed && selectedCNCode == trimmed) {
+        loadingCNDetail = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> selectHKStock(String code, {bool force = false}) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return;
+    if (!force && selectedHKCode == trimmed && hkDetail?.code == trimmed) return;
+    selectedHKCode = trimmed;
+    loadingHKDetail = true;
+    _safeNotify();
+    try {
+      final detail = await api.fetchCapitalHKStockDetail(trimmed);
+      if (_disposed || selectedHKCode != trimmed) return;
+      hkDetail = detail;
+    } catch (_) {
+    } finally {
+      if (!_disposed && selectedHKCode == trimmed) {
+        loadingHKDetail = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> selectUSInstitution(
+    String cik, {
+    String? reportDate,
+    String? assetClass,
+    bool force = false,
+  }) async {
+    final trimmed = cik.trim();
+    if (trimmed.isEmpty) return;
+    final nextDate = reportDate ?? (trimmed == selectedUSCIK ? selectedUSReportDate : '');
+    final nextClass = assetClass ?? selectedUSAssetClass;
+    if (!force &&
+        trimmed == selectedUSCIK &&
+        nextDate == selectedUSReportDate &&
+        nextClass == selectedUSAssetClass &&
+        usInstDetail?.cik == trimmed) {
+      return;
+    }
+    selectedUSCIK = trimmed;
+    selectedUSReportDate = nextDate;
+    selectedUSAssetClass = nextClass;
+    loadingUSInstDetail = true;
+    _safeNotify();
+    try {
+      final detail = await api.fetchCapitalUSInstitution(
+        trimmed,
+        reportDate: nextDate.isEmpty ? null : nextDate,
+        assetClass: nextClass,
+      );
+      if (_disposed || selectedUSCIK != trimmed) return;
+      usInstDetail = detail;
+      if (selectedUSReportDate.isEmpty && detail.reportDates.isNotEmpty) {
+        selectedUSReportDate = detail.reportDates.first;
+      }
+    } catch (_) {
+    } finally {
+      if (!_disposed && selectedUSCIK == trimmed) {
+        loadingUSInstDetail = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> selectUSStock(String symbol) async {
+    final sym = symbol.trim().toUpperCase();
+    if (sym.isEmpty) return;
+    selectedUSSymbol = sym;
+    loadingUSStock = true;
+    usStockHoldings = [];
+    _safeNotify();
+    try {
+      final list = await api.fetchCapitalUSStock(sym);
+      if (_disposed || selectedUSSymbol != sym) return;
+      usStockHoldings = list;
+    } catch (_) {
+    } finally {
+      if (!_disposed && selectedUSSymbol == sym) {
+        loadingUSStock = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> addWatchItem({
+    required String market,
+    required String code,
+    required String name,
+    String category = '',
+  }) async {
+    await api.addCapitalWatchItem(
+      market: market,
+      code: code,
+      name: name,
+      category: category,
+    );
+    watchlist = await api.fetchCapitalWatchlist();
+    // Invalidate corresponding market list so newly added target appears on switch
+    if (market == 'cn_etf') cnData = null;
+    if (market == 'hk_stock') hkData = null;
+    if (market == 'us_inst') usData = null;
+    _safeNotify();
+  }
+
+  Future<void> deleteWatchItem({required String market, required String code}) async {
+    await api.deleteCapitalWatchItem(market: market, code: code);
+    watchlist = await api.fetchCapitalWatchlist();
+    if (market == 'cn_etf') cnData = null;
+    if (market == 'hk_stock') hkData = null;
+    if (market == 'us_inst') usData = null;
+    _safeNotify();
+  }
+
+  Future<void> triggerSync(String market) async {
+    if (triggeringSync) return;
+    triggeringSync = true;
+    _safeNotify();
+    try {
+      await api.triggerCapitalSync(market);
+      overview = await api.fetchCapitalOverview();
+      _startProgressPolling();
+    } finally {
+      if (!_disposed) {
+        triggeringSync = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  void _startProgressPolling() {
+    if (_progressTimer != null && _progressTimer!.isActive) return;
+    _progressTimer = Timer.periodic(const Duration(milliseconds: 2500), (_) async {
+      if (_disposed) {
+        _progressTimer?.cancel();
+        return;
+      }
+      try {
+        final ov = await api.fetchCapitalOverview();
+        if (_disposed) return;
+        overview = ov;
+        _safeNotify();
+        if (!ov.anySyncRunning) {
+          _progressTimer?.cancel();
+          _progressTimer = null;
+          // Clear stale cached market payloads and reload current tab
+          cnData = null;
+          hkData = null;
+          usData = null;
+          await _loadMarketData(activeTab);
+          _safeNotify();
+        }
+      } catch (_) {}
+    });
+  }
+
+  void reset() {
+    _progressTimer?.cancel();
+    _progressTimer = null;
+    activeTab = CapitalMarketTab.cn;
+    overview = null;
+    cnData = null;
+    hkData = null;
+    usData = null;
+    watchlist = [];
+    selectedCNCode = '';
+    cnDetail = null;
+    selectedHKCode = '';
+    hkDetail = null;
+    selectedUSCIK = '';
+    selectedUSReportDate = '';
+    selectedUSAssetClass = 'EQUITY';
+    usInstDetail = null;
+    selectedUSSymbol = '';
+    usStockHoldings = [];
+    loadedOnce = false;
+    loading = false;
+    triggeringSync = false;
+    error = null;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _progressTimer?.cancel();
+    super.dispose();
+  }
+}
