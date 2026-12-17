@@ -19,6 +19,8 @@ import (
 
 const settingKeyRiskPolicy = "quant_risk_policy"
 
+var shanghaiTZ = time.FixedZone("Asia/Shanghai", 8*3600)
+
 type RiskPolicy struct {
 	DryRunOnly       bool    `json:"dry_run_only"`
 	KillSwitchActive bool    `json:"kill_switch_active"`
@@ -66,6 +68,28 @@ type ProfitSummary struct {
 	CurrentBalanceU float64 `json:"current_balance_usd"`
 }
 
+type ClosedTrade struct {
+	TradeID     int64   `json:"trade_id"`
+	Pair        string  `json:"pair"`
+	Side        string  `json:"side"`
+	OpenRate    float64 `json:"open_rate"`
+	CloseRate   float64 `json:"close_rate"`
+	StakeUSD    float64 `json:"stake_usd"`
+	ProfitRatio float64 `json:"profit_ratio"`
+	ProfitUSD   float64 `json:"profit_usd"`
+	OpenDate    string  `json:"open_date"`
+	CloseDate   string  `json:"close_date"`
+	ExitReason  string  `json:"exit_reason"`
+	IsOpen      bool    `json:"is_open"`
+}
+
+type LogEntry struct {
+	Time    string `json:"time"`
+	Level   string `json:"level"`
+	Logger  string `json:"logger"`
+	Message string `json:"message"`
+}
+
 type SignalCandidate struct {
 	Symbol        string  `json:"symbol"`
 	Action        string  `json:"action"` // long_bias | short_squeeze_watch | overheat_caution
@@ -82,9 +106,15 @@ type OverviewPayload struct {
 	SidecarConnected  bool               `json:"sidecar_connected"`
 	SidecarState      string             `json:"sidecar_state"` // running | stopped | offline
 	SidecarError      string             `json:"sidecar_error,omitempty"`
+	StrategyRunning   string             `json:"strategy_running,omitempty"`
+	Timeframe         string             `json:"timeframe,omitempty"`
+	LastHeartbeat     string             `json:"last_heartbeat,omitempty"`
 	Policy            RiskPolicy         `json:"policy"`
 	Profit            ProfitSummary      `json:"profit"`
 	OpenTrades        []OpenTrade        `json:"open_trades"`
+	RecentTrades      []ClosedTrade      `json:"recent_trades"`
+	RecentLogs        []LogEntry         `json:"recent_logs"`
+	Whitelist         []string           `json:"whitelist"`
 	Signals           []SignalCandidate  `json:"signals"`
 	Strategies        []StrategyTemplate `json:"strategies"`
 	UpdatedAt         int64              `json:"updated_at"`
@@ -327,6 +357,9 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 		SidecarState:      "offline",
 		Policy:            policy,
 		OpenTrades:        []OpenTrade{},
+		RecentTrades:      []ClosedTrade{},
+		RecentLogs:        []LogEntry{},
+		Whitelist:         []string{},
 		Signals:           []SignalCandidate{},
 		Strategies:        Catalog(),
 		UpdatedAt:         time.Now().Unix(),
@@ -345,10 +378,14 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 	// Fetch live Freqtrade config, status (open trades), and profit summary
 	if rawCfg, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/show_config", nil); err == nil {
 		var cfg struct {
-			State string `json:"state"`
+			State     string `json:"state"`
+			Strategy  string `json:"strategy"`
+			Timeframe string `json:"timeframe"`
 		}
 		_ = json.Unmarshal(rawCfg, &cfg)
 		ov.SidecarConnected = true
+		ov.StrategyRunning = strings.TrimSpace(cfg.Strategy)
+		ov.Timeframe = strings.TrimSpace(cfg.Timeframe)
 		if strings.TrimSpace(cfg.State) != "" {
 			ov.SidecarState = strings.ToLower(strings.TrimSpace(cfg.State))
 		} else {
@@ -421,6 +458,90 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 		}
 		if json.Unmarshal(rawBal, &bal) == nil {
 			ov.Profit.CurrentBalanceU = bal.Total
+		}
+	}
+
+	if rawWL, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/whitelist", nil); err == nil {
+		var wl struct {
+			Whitelist []string `json:"whitelist"`
+		}
+		if json.Unmarshal(rawWL, &wl) == nil && wl.Whitelist != nil {
+			ov.Whitelist = wl.Whitelist
+		}
+	}
+
+	if rawTrades, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/trades?limit=20", nil); err == nil {
+		var resp struct {
+			Trades []struct {
+				TradeID     int64   `json:"trade_id"`
+				Pair        string  `json:"pair"`
+				IsShort     bool    `json:"is_short"`
+				IsOpen      bool    `json:"is_open"`
+				OpenRate    float64 `json:"open_rate"`
+				CloseRate   float64 `json:"close_rate"`
+				StakeAmount float64 `json:"stake_amount"`
+				ProfitRatio float64 `json:"profit_ratio"`
+				ProfitAbs   float64 `json:"profit_abs"`
+				OpenDate    string  `json:"open_date"`
+				CloseDate   string  `json:"close_date"`
+				ExitReason  string  `json:"exit_reason"`
+			} `json:"trades"`
+		}
+		if json.Unmarshal(rawTrades, &resp) == nil {
+			for i := len(resp.Trades) - 1; i >= 0; i-- {
+				tr := resp.Trades[i]
+				if tr.IsOpen {
+					continue
+				}
+				side := "LONG"
+				if tr.IsShort {
+					side = "SHORT"
+				}
+				ov.RecentTrades = append(ov.RecentTrades, ClosedTrade{
+					TradeID:     tr.TradeID,
+					Pair:        tr.Pair,
+					Side:        side,
+					OpenRate:    tr.OpenRate,
+					CloseRate:   tr.CloseRate,
+					StakeUSD:    tr.StakeAmount,
+					ProfitRatio: tr.ProfitRatio,
+					ProfitUSD:   tr.ProfitAbs,
+					OpenDate:    tr.OpenDate,
+					CloseDate:   tr.CloseDate,
+					ExitReason:  tr.ExitReason,
+					IsOpen:      false,
+				})
+			}
+		}
+	}
+
+	if rawLogs, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/logs?limit=20", nil); err == nil {
+		var resp struct {
+			Logs [][]any `json:"logs"`
+		}
+		if json.Unmarshal(rawLogs, &resp) == nil {
+			for i := len(resp.Logs) - 1; i >= 0; i-- {
+				row := resp.Logs[i]
+				if len(row) < 5 {
+					continue
+				}
+				tStr := fmt.Sprint(row[0])
+				if ms, ok := row[1].(float64); ok && ms > 1e12 {
+					tStr = time.UnixMilli(int64(ms)).In(shanghaiTZ).Format("15:04:05")
+				}
+				logger := fmt.Sprint(row[2])
+				level := fmt.Sprint(row[3])
+				msg := fmt.Sprint(row[4])
+				if ov.LastHeartbeat == "" && strings.Contains(msg, "Bot heartbeat") {
+					ov.LastHeartbeat = tStr
+				}
+				ov.RecentLogs = append(ov.RecentLogs, LogEntry{
+					Time:    tStr,
+					Level:   level,
+					Logger:  logger,
+					Message: msg,
+				})
+			}
 		}
 	}
 

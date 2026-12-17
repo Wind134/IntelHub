@@ -229,6 +229,7 @@ func (e *Engine) Start(ctx context.Context) {
 				if _, intraday := ElapsedCNTradingMinutes(now); intraday {
 					if now.After(intradayCooldownUntil) && e.syncMu.TryLock() {
 						err := e.CN.SyncAll(ctx, true)
+						e.finishProgress("cn_etf", err)
 						e.syncMu.Unlock()
 						if err != nil {
 							intradayFails++
@@ -275,7 +276,10 @@ func (e *Engine) Start(ctx context.Context) {
 						defer e.cryptoBusy.Store(false)
 						cctx, ccancel := context.WithTimeout(ctx, 2*time.Minute)
 						defer ccancel()
-						if err := e.Crypto.SyncAll(cctx); err != nil {
+						var err error
+						defer func() { e.finishProgress("crypto_flow", err) }()
+						err = e.Crypto.SyncAll(cctx)
+						if err != nil {
 							log.Printf("[capital:crypto] scheduled sync error: %v", err)
 						}
 					}()

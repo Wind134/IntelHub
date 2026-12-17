@@ -1100,3 +1100,27 @@ Color capitalFlowColor(double val, BuildContext context, {Color? neutral}) {
   if (val < -0.0001) return capitalOutflowColor(context);
   return neutral ?? Theme.of(context).textTheme.bodySmall?.color ?? const Color(0xFF64748B);
 }
+
+String capitalMarketDisplayName(String market) => switch (market.trim().toLowerCase()) {
+      'cn' || 'cn_etf' => 'A股 ETF 资金',
+      'hk' || 'hk_flow' || 'hk_stock' => '港股南向与 CCASS',
+      'us' || 'us_13f' || 'us_inst' => '美股 SEC 13F',
+      'crypto' || 'crypto_flow' => '加密市场资金',
+      _ => market.toUpperCase(),
+    };
+
+String capitalMarketShortLabel(String market) => switch (market.trim().toLowerCase()) {
+      'cn' || 'cn_etf' => 'A股',
+      'hk' || 'hk_flow' || 'hk_stock' => '港股',
+      'us' || 'us_13f' || 'us_inst' => '美股',
+      'crypto' || 'crypto_flow' => '加密',
+      _ => market.toUpperCase(),
+    };
+
+String capitalMarketEtaHint(String market) => switch (market.trim().toLowerCase()) {
+      'crypto' || 'crypto_flow' => '约 10–15 秒',
+      'cn' || 'cn_etf' => '约 15–30 秒',
+      'hk' || 'hk_flow' || 'hk_stock' => '约 30–60 秒',
+      'us' || 'us_13f' || 'us_inst' => '约 1–2 分钟',
+      _ => '约 30 秒内',
+    };

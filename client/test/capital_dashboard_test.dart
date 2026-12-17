@@ -405,9 +405,35 @@ void main() {
         history: cap.cryptoData!.trend,
       );
       cap.quantData = QuantOverviewPayload.fromJson({
-        'sidecar_configured': false,
-        'sidecar_connected': false,
-        'sidecar_state': 'offline',
+        'sidecar_configured': true,
+        'sidecar_connected': true,
+        'sidecar_state': 'running',
+        'strategy_running': 'MultiTimeframeTrendBreakout',
+        'timeframe': '1h',
+        'last_heartbeat': '23:44:27',
+        'whitelist': ['BTC/USDT:USDT', 'ETH/USDT:USDT'],
+        'recent_trades': [
+          {
+            'trade_id': 3,
+            'pair': 'ETH/USDT:USDT',
+            'side': 'LONG',
+            'open_rate': 1400.0,
+            'close_rate': 1445.0,
+            'stake_usd': 300.0,
+            'profit_ratio': 0.032,
+            'profit_usd': 9.6,
+            'close_date': '2026-12-17 14:00:00',
+            'exit_reason': 'trailing_stop_loss',
+          },
+        ],
+        'recent_logs': [
+          {
+            'time': '23:44:27',
+            'level': 'INFO',
+            'logger': 'freqtrade.worker',
+            'message': "Bot heartbeat. PID=618184, version='2026.11', state='RUNNING'",
+          },
+        ],
         'policy': {
           'dry_run_only': true,
           'kill_switch_active': false,

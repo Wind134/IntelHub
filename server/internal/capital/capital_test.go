@@ -671,4 +671,15 @@ func TestCryptoParsersStoreAndHTTPEndpoints(t *testing.T) {
 	if err := json.Unmarshal(rrDet.Body.Bytes(), &detPayload); err != nil || detPayload.Item.Symbol != "BTC" || len(detPayload.History) != 1 {
 		t.Fatalf("unexpected detail payload: %+v err=%v", detPayload, err)
 	}
+
+	// Verify progress finishes cleanly without staying stuck at running=true
+	eng.updateProgress("crypto_flow", 97, 100, "采集 HYPE")
+	if !eng.SnapshotProgress()["crypto_flow"].Running {
+		t.Fatalf("expected crypto_flow progress running=true before finishProgress")
+	}
+	eng.finishProgress("crypto_flow", nil)
+	snapProg := eng.SnapshotProgress()["crypto_flow"]
+	if snapProg.Running || snapProg.Percent != 100 {
+		t.Fatalf("expected crypto_flow progress cleared after finishProgress, got %+v", snapProg)
+	}
 }

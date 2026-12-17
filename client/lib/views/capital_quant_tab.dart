@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/capital_models.dart';
@@ -27,9 +29,21 @@ class CapitalQuantTab extends StatefulWidget {
 class _CapitalQuantTabState extends State<CapitalQuantTab> {
   final ScrollController _leftCtrl = ScrollController();
   final ScrollController _rightCtrl = ScrollController();
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.capital.api.baseUrl.trim().isNotEmpty) {
+      _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+        if (mounted) widget.capital.refreshQuantSilent();
+      });
+    }
+  }
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     _leftCtrl.dispose();
     _rightCtrl.dispose();
     super.dispose();
@@ -261,6 +275,8 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
 
     final signalsCard = _buildSignalsCard(context, data.signals);
     final tradesCard = _buildTradesAndSidecarCard(context, data);
+    final closedTradesCard = _buildRecentTradesCard(context, data);
+    final logsCard = _buildLiveLogsCard(context, data);
     final strategiesCard = _buildStrategiesCard(context, data.strategies, pol);
 
     if (widget.isDesktop) {
@@ -283,9 +299,11 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _leftCtrl,
                         children: [
-                          signalsCard,
-                          const SizedBox(height: 10),
                           tradesCard,
+                          const SizedBox(height: 10),
+                          logsCard,
+                          const SizedBox(height: 10),
+                          closedTradesCard,
                         ],
                       ),
                     ),
@@ -298,6 +316,8 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _rightCtrl,
                         children: [
+                          signalsCard,
+                          const SizedBox(height: 10),
                           strategiesCard,
                         ],
                       ),
@@ -322,9 +342,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           const SizedBox(height: 8),
           kpiRow,
           const SizedBox(height: 10),
-          signalsCard,
-          const SizedBox(height: 10),
           tradesCard,
+          const SizedBox(height: 10),
+          logsCard,
+          const SizedBox(height: 10),
+          closedTradesCard,
+          const SizedBox(height: 10),
+          signalsCard,
           const SizedBox(height: 10),
           strategiesCard,
         ],
@@ -332,28 +356,80 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     );
   }
 
+  String _fmtSyncClock(DateTime? dt) {
+    if (dt == null) return '-';
+    final hh = dt.hour.toString().padLeft(2, '0');
+    final mm = dt.minute.toString().padLeft(2, '0');
+    final ss = dt.second.toString().padLeft(2, '0');
+    return '$hh:$mm:$ss';
+  }
+
   Widget _buildSafetyBanner(BuildContext context, QuantRiskPolicy pol, QuantOverviewPayload data) {
     final t = context.intelTokens;
     final busy = widget.capital.mutatingQuant;
+    final isRunning = data.sidecarConnected && data.sidecarState == 'running';
+    final isStopped = data.sidecarConnected && data.sidecarState == 'stopped';
     final dangerBg = pol.killSwitchActive
         ? t.danger.withValues(alpha: 0.12)
         : (pol.dryRunOnly ? t.accentSoft : t.amberSoft);
     final statusColor = pol.killSwitchActive ? t.danger : (pol.dryRunOnly ? t.accent : t.amber);
+
+    final Color engineColor = pol.killSwitchActive
+        ? t.danger
+        : (isRunning ? t.green : (isStopped ? t.amber : t.textTertiary));
+    final String engineLabel = pol.killSwitchActive
+        ? '已熔断 (Kill-Switch)'
+        : (isRunning
+            ? 'RUNNING 运行中'
+            : (isStopped ? 'STOPPED 已暂停' : 'OFFLINE 未连接'));
+
+    final activeStratLabel = data.strategyRunning.isNotEmpty ? data.strategyRunning : pol.activeStrategy;
+    final tfPart = data.timeframe.isNotEmpty ? ' · ${data.timeframe}' : '';
+    final hbPart = data.lastHeartbeat.isNotEmpty ? ' · 心跳 ${data.lastHeartbeat}' : '';
+    final pollPart = widget.capital.lastQuantSyncAt != null ? ' · 刷新 ${_fmtSyncClock(widget.capital.lastQuantSyncAt)}' : '';
 
     return CapitalPanelCard(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: engineColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(color: engineColor, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      engineLabel,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: engineColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(color: dangerBg, borderRadius: BorderRadius.circular(6)),
                 child: Text(
-                  pol.killSwitchActive
-                      ? 'KILL-SWITCH 已激活'
-                      : (pol.dryRunOnly ? 'Paper 模拟盘默认模式' : '实盘模式（严密风控）'),
+                  pol.dryRunOnly ? 'Paper 模拟盘默认模式' : '实盘模式（严密风控）',
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: t.wSemiBold,
@@ -362,18 +438,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '当前策略：${pol.activeStrategy} · 交易所 ${pol.exchange.toUpperCase()}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: t.wMedium,
-                    fontVariations: t.varMedium,
-                    color: t.textSecondary,
-                  ),
+              Text(
+                '策略 $activeStratLabel$tfPart · ${pol.exchange.toUpperCase()}$hbPart$pollPart',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: t.wMedium,
+                  fontVariations: t.varMedium,
+                  color: t.textSecondary,
                 ),
               ),
             ],
@@ -399,18 +470,18 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
               ),
               if (data.sidecarConfigured) ...[
                 WinButton(
-                  variant: WinButtonVariant.accent,
+                  variant: isRunning ? WinButtonVariant.subtle : WinButtonVariant.accent,
                   height: 28,
                   icon: Icons.play_arrow_rounded,
-                  label: '启动',
-                  onPressed: (busy || pol.killSwitchActive) ? null : () => _sendControl('start'),
+                  label: isRunning ? '运行中' : '启动',
+                  onPressed: (busy || pol.killSwitchActive || isRunning) ? null : () => _sendControl('start'),
                 ),
                 WinButton(
-                  variant: WinButtonVariant.subtle,
+                  variant: isRunning ? WinButtonVariant.standard : WinButtonVariant.subtle,
                   height: 28,
                   icon: Icons.stop_rounded,
-                  label: '暂停',
-                  onPressed: busy ? null : () => _sendControl('stop'),
+                  label: isStopped ? '已暂停' : '暂停',
+                  onPressed: (busy || isStopped) ? null : () => _sendControl('stop'),
                 ),
               ],
             ],
@@ -516,14 +587,21 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'Freqtrade Sidecar 持仓与运行状态',
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: t.wSemiBold,
-              fontVariations: t.varSemiBold,
-              color: t.textPrimary,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Freqtrade Sidecar 实时持仓与扫描池',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+              ),
+              if (data.whitelist.isNotEmpty) CapitalBadge(text: '${data.whitelist.length} 个永续对'),
+            ],
           ),
           const SizedBox(height: 8),
           if (!data.sidecarConfigured || !data.sidecarConnected)
@@ -542,7 +620,12 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
               ),
             )
           else if (data.openTrades.isEmpty)
-            Text('Sidecar 运行中（${data.sidecarState}），当前空仓等待信号。', style: TextStyle(fontSize: 12.5, color: t.textSecondary))
+            Text(
+              data.sidecarState == 'stopped'
+                  ? 'Sidecar 已暂停交易（stopped），不再扫描新开仓信号。'
+                  : 'Sidecar 运行中（每 ${data.timeframe.isNotEmpty ? data.timeframe : '1h'} 整点扫描突破信号），当前空仓严格观望中。',
+              style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+            )
           else
             for (final tr in data.openTrades)
               Padding(
@@ -581,6 +664,172 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                   ],
                 ),
               ),
+          if (data.whitelist.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                for (final pair in data.whitelist)
+                  CapitalBadge(text: pair.replaceAll(':USDT', '')),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecentTradesCard(BuildContext context, QuantOverviewPayload data) {
+    final t = context.intelTokens;
+    return CapitalPanelCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '历史模拟成交明细',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+              ),
+              CapitalBadge(text: '${data.recentTrades.length} 笔已平仓'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (data.recentTrades.isEmpty)
+            Text(
+              '暂无已平仓模拟订单。当前策略为低频稳健趋势突破（90 天约 16 次出手），触发开平仓后会在此实时记录收益与退出原因。',
+              style: TextStyle(fontSize: 12, height: 1.45, color: t.textSecondary),
+            )
+          else
+            for (final tr in data.recentTrades.take(10))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${tr.pair.replaceAll(':USDT', '')} (${tr.side}) · ${tr.exitReason.isNotEmpty ? tr.exitReason : 'closed'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: t.wSemiBold,
+                              fontVariations: t.varSemiBold,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            '${fmtCryptoPrice(tr.openRate)} → ${fmtCryptoPrice(tr.closeRate)} · ${tr.closeDate}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${tr.profitUsd >= 0 ? '+' : ''}${tr.profitUsd.toStringAsFixed(2)}U (${(tr.profitRatio * 100).toStringAsFixed(2)}%)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: capitalFlowColor(tr.profitUsd, context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiveLogsCard(BuildContext context, QuantOverviewPayload data) {
+    final t = context.intelTokens;
+    return CapitalPanelCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '后台实时运行日志 (每15秒自动刷新)',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+              ),
+              if (data.lastHeartbeat.isNotEmpty)
+                CapitalBadge(text: '心跳 ${data.lastHeartbeat}'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (data.recentLogs.isEmpty)
+            Text(
+              '暂无 Sidecar 运行日志（连接 Freqtrade 后每分钟写入一次 Worker 心跳与交易扫描记录）。',
+              style: TextStyle(fontSize: 12, color: t.textSecondary),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: t.surfaceLow,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final log in data.recentLogs.take(8))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2.5),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            log.time,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: t.textTertiary,
+                              fontFeatures: const [FontFeature.tabularFigures()],
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              log.message,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: log.level == 'ERROR' || log.level == 'WARNING'
+                                    ? t.amber
+                                    : t.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
         ],
       ),
     );

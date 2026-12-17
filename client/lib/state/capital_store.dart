@@ -70,6 +70,7 @@ class CapitalStore extends ChangeNotifier {
   bool loading = false;
   bool mutatingQuant = false;
   bool triggeringSync = false;
+  DateTime? lastQuantSyncAt;
   String? error;
 
   Timer? _progressTimer;
@@ -168,6 +169,7 @@ class CapitalStore extends ChangeNotifier {
         final res = await api.fetchQuantOverview();
         if (_disposed) return;
         quantData = res;
+        lastQuantSyncAt = DateTime.now();
       case CapitalMarketTab.watchlist:
         final list = await api.fetchCapitalWatchlist();
         if (_disposed) return;
@@ -275,6 +277,17 @@ class CapitalStore extends ChangeNotifier {
         _safeNotify();
       }
     }
+  }
+
+  Future<void> refreshQuantSilent() async {
+    if (_disposed || mutatingQuant || api.baseUrl.trim().isEmpty) return;
+    try {
+      final res = await api.fetchQuantOverview();
+      if (_disposed) return;
+      quantData = res;
+      lastQuantSyncAt = DateTime.now();
+      _safeNotify();
+    } catch (_) {}
   }
 
   Future<void> saveQuantRisk(QuantRiskPolicy next) async {

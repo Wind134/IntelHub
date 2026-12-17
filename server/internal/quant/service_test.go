@@ -57,7 +57,11 @@ func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/api/v1/show_config":
-			_ = json.NewEncoder(w).Encode(map[string]any{"state": "running"})
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state":     "running",
+				"strategy":  "MultiTimeframeTrendBreakout",
+				"timeframe": "1h",
+			})
 		case "/api/v1/status":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{
@@ -85,6 +89,33 @@ func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
 			})
 		case "/api/v1/balance":
 			_ = json.NewEncoder(w).Encode(map[string]any{"total": 10124.5})
+		case "/api/v1/whitelist":
+			_ = json.NewEncoder(w).Encode(map[string]any{"whitelist": []string{"BTC/USDT:USDT", "ETH/USDT:USDT"}})
+		case "/api/v1/trades":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"trades": []map[string]any{
+					{
+						"trade_id":     3,
+						"pair":         "ETH/USDT:USDT",
+						"is_short":     false,
+						"is_open":      false,
+						"open_rate":    1400.0,
+						"close_rate":   1445.0,
+						"stake_amount": 300.0,
+						"profit_ratio": 0.032,
+						"profit_abs":   9.6,
+						"open_date":    "2026-12-17 10:00:00",
+						"close_date":   "2026-12-17 14:00:00",
+						"exit_reason":  "trailing_stop_loss",
+					},
+				},
+			})
+		case "/api/v1/logs":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"logs": [][]any{
+					{"2026-12-17 15:44:27", float64(1797522267883), "freqtrade.worker", "INFO", "Bot heartbeat. PID=1, state='RUNNING'"},
+				},
+			})
 		default:
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
 		}
@@ -100,6 +131,12 @@ func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
 	}
 	if len(ov.OpenTrades) != 1 || ov.OpenTrades[0].Pair != "BTC/USDT:USDT" || ov.Profit.WinRatePct != 70.0 {
 		t.Fatalf("unexpected trades/profit: trades=%+v profit=%+v", ov.OpenTrades, ov.Profit)
+	}
+	if ov.StrategyRunning != "MultiTimeframeTrendBreakout" || ov.Timeframe != "1h" || ov.LastHeartbeat == "" {
+		t.Fatalf("expected strategy/timeframe/heartbeat populated, got %+v", ov)
+	}
+	if len(ov.Whitelist) != 2 || len(ov.RecentTrades) != 1 || len(ov.RecentLogs) != 1 {
+		t.Fatalf("expected whitelist/recentTrades/recentLogs, got wl=%d rt=%d rl=%d", len(ov.Whitelist), len(ov.RecentTrades), len(ov.RecentLogs))
 	}
 	if len(ov.Signals) != 2 {
 		t.Fatalf("expected 2 live signal candidates (BTC long_bias + SOL short_squeeze_watch), got %+v", ov.Signals)

@@ -136,6 +136,69 @@ class QuantOpenTrade {
       );
 }
 
+class QuantClosedTrade {
+  final int tradeId;
+  final String pair;
+  final String side;
+  final double openRate;
+  final double closeRate;
+  final double stakeUsd;
+  final double profitRatio;
+  final double profitUsd;
+  final String openDate;
+  final String closeDate;
+  final String exitReason;
+
+  const QuantClosedTrade({
+    required this.tradeId,
+    required this.pair,
+    required this.side,
+    required this.openRate,
+    required this.closeRate,
+    required this.stakeUsd,
+    required this.profitRatio,
+    required this.profitUsd,
+    required this.openDate,
+    required this.closeDate,
+    required this.exitReason,
+  });
+
+  factory QuantClosedTrade.fromJson(Map<String, dynamic> j) => QuantClosedTrade(
+        tradeId: (j['trade_id'] as num?)?.toInt() ?? 0,
+        pair: (j['pair'] as String?) ?? '',
+        side: (j['side'] as String?) ?? 'LONG',
+        openRate: (j['open_rate'] as num?)?.toDouble() ?? 0,
+        closeRate: (j['close_rate'] as num?)?.toDouble() ?? 0,
+        stakeUsd: (j['stake_usd'] as num?)?.toDouble() ?? 0,
+        profitRatio: (j['profit_ratio'] as num?)?.toDouble() ?? 0,
+        profitUsd: (j['profit_usd'] as num?)?.toDouble() ?? 0,
+        openDate: (j['open_date'] as String?) ?? '',
+        closeDate: (j['close_date'] as String?) ?? '',
+        exitReason: (j['exit_reason'] as String?) ?? '',
+      );
+}
+
+class QuantLogEntry {
+  final String time;
+  final String level;
+  final String logger;
+  final String message;
+
+  const QuantLogEntry({
+    required this.time,
+    required this.level,
+    required this.logger,
+    required this.message,
+  });
+
+  factory QuantLogEntry.fromJson(Map<String, dynamic> j) => QuantLogEntry(
+        time: (j['time'] as String?) ?? '',
+        level: (j['level'] as String?) ?? 'INFO',
+        logger: (j['logger'] as String?) ?? '',
+        message: (j['message'] as String?) ?? '',
+      );
+}
+
 class QuantProfitSummary {
   final double totalClosedUsd;
   final double totalClosedPct;
@@ -217,9 +280,15 @@ class QuantOverviewPayload {
   final bool sidecarConnected;
   final String sidecarState;
   final String sidecarError;
+  final String strategyRunning;
+  final String timeframe;
+  final String lastHeartbeat;
   final QuantRiskPolicy policy;
   final QuantProfitSummary profit;
   final List<QuantOpenTrade> openTrades;
+  final List<QuantClosedTrade> recentTrades;
+  final List<QuantLogEntry> recentLogs;
+  final List<String> whitelist;
   final List<QuantSignalCandidate> signals;
   final List<QuantStrategyTemplate> strategies;
   final int updatedAt;
@@ -229,9 +298,15 @@ class QuantOverviewPayload {
     required this.sidecarConnected,
     required this.sidecarState,
     required this.sidecarError,
+    this.strategyRunning = '',
+    this.timeframe = '',
+    this.lastHeartbeat = '',
     required this.policy,
     required this.profit,
     required this.openTrades,
+    this.recentTrades = const [],
+    this.recentLogs = const [],
+    this.whitelist = const [],
     required this.signals,
     required this.strategies,
     required this.updatedAt,
@@ -242,6 +317,9 @@ class QuantOverviewPayload {
         sidecarConnected: (j['sidecar_connected'] as bool?) ?? false,
         sidecarState: (j['sidecar_state'] as String?) ?? 'offline',
         sidecarError: (j['sidecar_error'] as String?) ?? '',
+        strategyRunning: (j['strategy_running'] as String?) ?? '',
+        timeframe: (j['timeframe'] as String?) ?? '',
+        lastHeartbeat: (j['last_heartbeat'] as String?) ?? '',
         policy: QuantRiskPolicy.fromJson(
           j['policy'] is Map ? Map<String, dynamic>.from(j['policy'] as Map) : const {},
         ),
@@ -252,6 +330,15 @@ class QuantOverviewPayload {
             .whereType<Map>()
             .map((e) => QuantOpenTrade.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
+        recentTrades: ((j['recent_trades'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantClosedTrade.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        recentLogs: ((j['recent_logs'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantLogEntry.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        whitelist: ((j['whitelist'] as List?) ?? const []).map((e) => e.toString()).toList(),
         signals: ((j['signals'] as List?) ?? const [])
             .whereType<Map>()
             .map((e) => QuantSignalCandidate.fromJson(Map<String, dynamic>.from(e)))
