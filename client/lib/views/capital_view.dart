@@ -11,6 +11,7 @@ import '../state/workspace_store.dart';
 import 'capital_cn_tab.dart';
 import 'capital_crypto_tab.dart';
 import 'capital_hk_tab.dart';
+import 'capital_quant_tab.dart';
 import 'capital_us_tab.dart';
 import 'capital_watchlist_tab.dart';
 import '../widgets/sliding_category_bar.dart';
@@ -141,13 +142,13 @@ class _CapitalViewState extends State<CapitalView> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  '正在同步 ${activeProg.market.toUpperCase()} · ${activeProg.stage}'
-                                  '${activeProg.total > 0 ? ' (${activeProg.current}/${activeProg.total})' : ''}',
+                                  _formatProgressText(activeProg),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: t.wSemiBold,
+                                    fontVariations: t.varSemiBold,
                                     color: t.accent,
                                   ),
                                 ),
@@ -224,6 +225,11 @@ class _CapitalViewState extends State<CapitalView> {
                         isDesktop: widget.isDesktop,
                         onShowToast: widget.onShowToast,
                       ),
+                    CapitalMarketTab.quant => CapitalQuantTab(
+                        capital: cap,
+                        isDesktop: widget.isDesktop,
+                        onShowToast: widget.onShowToast,
+                      ),
                     CapitalMarketTab.watchlist => CapitalWatchlistTab(
                         capital: cap,
                         isDesktop: widget.isDesktop,
@@ -239,6 +245,25 @@ class _CapitalViewState extends State<CapitalView> {
     );
   }
 
+  String _formatProgressText(CapitalSyncProgress p) {
+    final name = capitalMarketDisplayName(p.market);
+    final stage = p.stage.trim();
+    final stepPart = p.total > 0 ? ' (${p.current}/${p.total})' : '';
+    var etaPart = ' · 预计耗时 ${capitalMarketEtaHint(p.market)}';
+    if (p.startedAt > 0) {
+      final elapsed = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - p.startedAt;
+      if (elapsed >= 2) {
+        if (p.percent >= 12 && p.percent < 99) {
+          final rem = ((elapsed * (100 - p.percent)) / p.percent).round().clamp(1, 300);
+          etaPart = ' · 已耗时 ${elapsed}s / 预计剩余 ~${rem}s';
+        } else {
+          etaPart = ' · 已耗时 ${elapsed}s（${capitalMarketEtaHint(p.market)}）';
+        }
+      }
+    }
+    return '正在更新$name · $stage$stepPart$etaPart';
+  }
+
   Widget _buildHeader(
     BuildContext context,
     IntelDesignTokens t,
@@ -250,8 +275,8 @@ class _CapitalViewState extends State<CapitalView> {
     final statusBadge = ov != null && ov.statuses.isNotEmpty
         ? ov.statuses
             .where((s) => s.dataAsOf.isNotEmpty)
-            .map((s) => '${s.market.toUpperCase()} ${s.dataAsOf}')
-            .take(2)
+            .map((s) => '${capitalMarketShortLabel(s.market)} ${s.dataAsOf}')
+            .take(3)
             .join(' · ')
         : '';
 
