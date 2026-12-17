@@ -132,8 +132,8 @@ func isSafePublicIP(ip net.IP) bool {
 func shouldFetchArticleExcerpt(sourceType, rawURL, summary string) bool {
 	switch sourceType {
 	case "twitter_api", "finnhub_ws", "status_atom", "cisa_kev",
-		"nasdaq_halt", "sec_efts_8k", "hkex_filings", "cninfo_filings",
-		"polymarket_mover", "hf_models":
+		"nasdaq_halt", "sec_efts_8k", "sec_form4", "hkex_filings", "cninfo_filings",
+		"okx_announcements", "polymarket_mover", "hf_models":
 		return false
 	}
 	u := strings.ToLower(strings.TrimSpace(rawURL))

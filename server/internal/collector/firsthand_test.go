@@ -370,3 +370,187 @@ func formatInt64(v int64) string {
 	}
 	return string(buf[i:])
 }
+
+func TestParseOKXAnnouncementsJSON(t *testing.T) {
+	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	recentMS := formatInt64(now.Add(-30 * time.Minute).UnixMilli())
+	oldMS := formatInt64(now.Add(-72 * time.Hour).UnixMilli())
+
+	raw := `{
+		"code": "0",
+		"data": [{
+			"details": [
+				{
+					"annType": "announcements-new-listings",
+					"title": "OKX to list BTCXYZ perpetual futures",
+					"url": "https://www.okx.com/help/okx-to-list-btcxyz",
+					"pTime": "` + recentMS + `"
+				},
+				{
+					"annType": "announcements-activity",
+					"title": "Weekend trading carnival bonus",
+					"url": "https://www.okx.com/help/weekend-promo",
+					"pTime": "` + recentMS + `"
+				},
+				{
+					"annType": "announcements-delistings",
+					"title": "Delisting of OLDUSDT spot pair",
+					"url": "https://www.okx.com/help/delisting-oldusdt",
+					"pTime": "` + oldMS + `"
+				}
+			]
+		}]
+	}`
+
+	feed := config.FeedConfig{Name: "okx-announcements", Label: "OKX 公告", Type: "okx_announcements", Tier: "primary", Category: "finance"}
+	items, err := parseOKXAnnouncementsJSON([]byte(raw), feed, now)
+	if err != nil {
+		t.Fatalf("parseOKXAnnouncementsJSON failed: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("expected 1 recent high-signal OKX item (promo + stale dropped), got %d: %+v", len(items), items)
+	}
+	if !strings.Contains(items[0].Title, "新币上线") || items[0].SourceType != "okx_announcements" {
+		t.Fatalf("unexpected OKX item: %+v", items[0])
+	}
+}
+
+func TestParseSECForm4JSONWithWatch(t *testing.T) {
+	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	raw := `{
+		"hits": {
+			"hits": [
+				{
+					"_id": "0001045810-26-000101:form4.xml",
+					"_source": {
+						"ciks": ["0001045810"],
+						"display_names": ["Jensen Huang (CIK 0001197649)", "NVIDIA CORP  (NVDA)  (CIK 0001045810)"],
+						"form": "4",
+						"adsh": "0001045810-26-000101",
+						"file_date": "2026-12-17"
+					}
+				},
+				{
+					"_id": "0000320193-26-000202:form4.xml",
+					"_source": {
+						"ciks": ["0000320193"],
+						"display_names": ["Tim Cook (CIK 0001214156)", "Apple Inc.  (AAPL)  (CIK 0000320193)"],
+						"form": "4",
+						"adsh": "0000320193-26-000202",
+						"file_date": "2026-12-17"
+					}
+				}
+			]
+		}
+	}`
+	feed := config.FeedConfig{Name: "sec-form4", Label: "SEC Form 4", Type: "sec_form4", Tier: "primary", Category: "finance"}
+	items, err := parseSECForm4JSONWithWatch([]byte(raw), feed, map[string]bool{"NVDA": true}, now)
+	if err != nil {
+		t.Fatalf("parseSECForm4JSONWithWatch failed: %v", err)
+	}
+	if len(items) != 1 || items[0].ExternalID != "secf4:0001045810-26-000101" {
+		t.Fatalf("expected only custom-watched NVDA Form 4, got %+v", items)
+	}
+	if !strings.Contains(items[0].Title, "Jensen Huang") {
+		t.Fatalf("expected reporter name in Form 4 title, got %s", items[0].Title)
+	}
+}
+
+func TestCustomStockWatchFiltering(t *testing.T) {
+	now := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+
+	// 1. SEC 8-K strictly respects non-empty custom watch set (even if another major ticker has high-signal Item)
+	raw8k := `{
+		"hits": {
+			"hits": [
+				{
+					"_id": "0000320193-26-000012:aapl.htm",
+					"_source": {
+						"ciks": ["0000320193"],
+						"display_names": ["Apple Inc. (AAPL) (CIK 0000320193)"],
+						"form": "8-K",
+						"adsh": "0000320193-26-000012",
+						"file_date": "2026-12-17",
+						"items": ["2.02"]
+					}
+				},
+				{
+					"_id": "0001045810-26-000012:nvda.htm",
+					"_source": {
+						"ciks": ["0001045810"],
+						"display_names": ["NVIDIA CORP (NVDA) (CIK 0001045810)"],
+						"form": "8-K",
+						"adsh": "0001045810-26-000012",
+						"file_date": "2026-12-17",
+						"items": ["2.02"]
+					}
+				}
+			]
+		}
+	}`
+	feed8k := config.FeedConfig{Name: "sec-8k", Label: "SEC 8-K", Type: "sec_efts_8k", Tier: "primary", Category: "finance"}
+	got8k, err := parseSECEFTS8KJSONWithWatch([]byte(raw8k), feed8k, map[string]bool{"NVDA": true}, now)
+	if err != nil || len(got8k) != 1 || !strings.Contains(got8k[0].Title, "NVDA") {
+		t.Fatalf("expected strict custom watch filtering to NVDA on SEC 8-K, got %+v (err=%v)", got8k, err)
+	}
+
+	// 2. NASDAQ Halts strictly filters to custom watch when non-empty
+	rawHalt := `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:ndaq="http://www.nasdaqtrader.com/">
+  <channel>
+    <item>
+      <title>NVDA</title>
+      <ndaq:HaltDate>12/17/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:35:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>NVDA</ndaq:IssueSymbol>
+      <ndaq:IssueName>NVIDIA Corporation</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T1</ndaq:ReasonCode>
+    </item>
+    <item>
+      <title>TSLA</title>
+      <ndaq:HaltDate>12/17/2026</ndaq:HaltDate>
+      <ndaq:HaltTime>09:40:00.000</ndaq:HaltTime>
+      <ndaq:IssueSymbol>TSLA</ndaq:IssueSymbol>
+      <ndaq:IssueName>Tesla Inc</ndaq:IssueName>
+      <ndaq:Market>NASDAQ</ndaq:Market>
+      <ndaq:ReasonCode>T1</ndaq:ReasonCode>
+    </item>
+  </channel>
+</rss>`
+	feedHalt := config.FeedConfig{Name: "nasdaq-halts", Label: "NASDAQ 停牌", Type: "nasdaq_halt", Tier: "primary", Category: "finance"}
+	gotHalt, err := parseNASDAQHaltsXMLWithWatch([]byte(rawHalt), feedHalt, map[string]bool{"TSLA": true}, now)
+	if err != nil || len(gotHalt) != 1 || !strings.Contains(gotHalt[0].Title, "TSLA") {
+		t.Fatalf("expected strict custom watch filtering to TSLA on NASDAQ halts, got %+v (err=%v)", gotHalt, err)
+	}
+
+	// 3. CNINFO strictly filters to custom A-share watch when non-empty
+	recentMS := formatInt64(now.Add(-1 * time.Hour).UnixMilli())
+	rawCN := `{
+		"announcements": [
+			{
+				"secCode": "002475",
+				"secName": "立讯精密",
+				"announcementId": "1225645381",
+				"announcementTitle": "2026年年度业绩预告",
+				"announcementTime": ` + recentMS + `,
+				"adjunctUrl": "finalpage/2026-12-17/1225645381.PDF",
+				"pageColumn": "SZZB"
+			},
+			{
+				"secCode": "600519",
+				"secName": "贵州茅台",
+				"announcementId": "1225645382",
+				"announcementTitle": "2026年年度业绩预告",
+				"announcementTime": ` + recentMS + `,
+				"adjunctUrl": "finalpage/2026-12-17/1225645382.PDF",
+				"pageColumn": "SHZB"
+			}
+		]
+	}`
+	feedCN := config.FeedConfig{Name: "cninfo-filings", Label: "巨潮A股公告", Type: "cninfo_filings", Tier: "primary", Category: "finance"}
+	gotCN, err := parseCNINFOJSONWithWatch([]byte(rawCN), feedCN, map[string]bool{"600519": true}, now)
+	if err != nil || len(gotCN) != 1 || gotCN[0].ExternalID != "cninfo:1225645382" {
+		t.Fatalf("expected strict custom watch filtering to 600519 on CNINFO, got %+v (err=%v)", gotCN, err)
+	}
+}

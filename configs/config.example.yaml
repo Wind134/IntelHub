@@ -235,6 +235,46 @@ feeds:
     enabled: true
     bypass_rules: true
 
+  - name: "sec-form4"
+    label: "SEC Form 4 内幕交易"
+    type: "sec_form4"
+    tier: "primary"
+    category: "finance"
+    url: "https://efts.sec.gov/LATEST/search-index"
+    interval_sec: 120
+    enabled: true
+    bypass_rules: true
+
+  - name: "okx-announcements"
+    label: "OKX 官方公告"
+    type: "okx_announcements"
+    tier: "primary"
+    category: "finance"
+    url: "https://www.okx.com/api/v5/support/announcements?page=1"
+    interval_sec: 90
+    enabled: true
+    bypass_rules: true
+
+  - name: "ecb-press"
+    label: "欧洲央行官方"
+    type: "rss"
+    tier: "primary"
+    category: "finance"
+    url: "https://www.ecb.europa.eu/rss/press.html"
+    interval_sec: 180
+    enabled: true
+    bypass_rules: true
+
+  - name: "boj-whatsnew"
+    label: "日本央行官方"
+    type: "rss"
+    tier: "primary"
+    category: "finance"
+    url: "https://www.boj.or.jp/en/rss/whatsnew.xml"
+    interval_sec: 180
+    enabled: true
+    bypass_rules: true
+
   - name: "hkex-filings"
     label: "港交所披露易"
     type: "hkex_filings"

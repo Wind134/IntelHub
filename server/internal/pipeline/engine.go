@@ -555,7 +555,7 @@ func extractFirstToken(s string) string {
 
 func isSelfAuthoritativeSource(sourceType, sourceTier string) bool {
 	switch sourceType {
-	case "status_atom", "cisa_kev", "sec_atom", "nasdaq_halt", "sec_efts_8k", "hkex_filings", "cninfo_filings", "hf_models":
+	case "status_atom", "cisa_kev", "sec_atom", "nasdaq_halt", "sec_efts_8k", "sec_form4", "hkex_filings", "cninfo_filings", "okx_announcements", "hf_models":
 		return true
 	case "polymarket_mover", "hn_velocity":
 		return false

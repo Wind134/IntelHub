@@ -32,10 +32,71 @@ type FinnhubCollector struct {
 	handler    Handler
 	httpClient *http.Client
 
-	mu           sync.Mutex
-	history      map[string][]pricePoint
-	lastAlertTS  map[string]int64
-	etfSet       map[string]bool
+	mu            sync.Mutex
+	history       map[string][]pricePoint
+	lastAlertTS   map[string]int64
+	etfSet        map[string]bool
+	customSymbols []string
+	activeCancel  context.CancelFunc
+}
+
+// SetCustomSymbols overrides the subscribed US ticker list and triggers an immediate WS reconnect.
+func (f *FinnhubCollector) SetCustomSymbols(symbols []string) {
+	seen := make(map[string]bool, len(symbols))
+	norm := make([]string, 0, len(symbols))
+	for _, s := range symbols {
+		u := strings.ToUpper(strings.TrimSpace(s))
+		if u != "" && !seen[u] {
+			seen[u] = true
+			norm = append(norm, u)
+		}
+	}
+	f.mu.Lock()
+	changed := len(norm) != len(f.customSymbols)
+	if !changed {
+		for i := range norm {
+			if norm[i] != f.customSymbols[i] {
+				changed = true
+				break
+			}
+		}
+	}
+	f.customSymbols = norm
+	cancel := f.activeCancel
+	f.mu.Unlock()
+	if changed && cancel != nil {
+		cancel()
+	}
+}
+
+func (f *FinnhubCollector) activeSymbols() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.customSymbols) > 0 {
+		out := make([]string, len(f.customSymbols))
+		copy(out, f.customSymbols)
+		return out
+	}
+	out := make([]string, 0, len(f.cfg.Symbols))
+	for _, s := range f.cfg.Symbols {
+		if u := strings.ToUpper(strings.TrimSpace(s)); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (f *FinnhubCollector) customSymbolSet() map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.customSymbols) == 0 {
+		return nil
+	}
+	m := make(map[string]bool, len(f.customSymbols))
+	for _, s := range f.customSymbols {
+		m[s] = true
+	}
+	return m
 }
 
 func NewFinnhubCollector(cfg config.FinnhubConfig, st *store.Store, handler Handler) *FinnhubCollector {
@@ -58,7 +119,7 @@ func (f *FinnhubCollector) Start(ctx context.Context) {
 	if !f.cfg.Enabled || strings.TrimSpace(f.cfg.APIKey) == "" {
 		return
 	}
-	if len(f.cfg.Symbols) > 0 {
+	if len(f.activeSymbols()) > 0 {
 		go f.runWebSocketLoop(ctx)
 	}
 	go f.runNewsLoop(ctx)
@@ -73,13 +134,29 @@ func (f *FinnhubCollector) runWebSocketLoop(ctx context.Context) {
 		default:
 		}
 
+		wsCtx, wsCancel := context.WithCancel(ctx)
+		f.mu.Lock()
+		f.activeCancel = wsCancel
+		f.mu.Unlock()
+
 		connStart := time.Now()
-		connected, err := f.connectAndStream(ctx)
-		if connected && time.Since(connStart) >= 30*time.Second {
-			backoff = 3 * time.Second
-		}
+		connected, err := f.connectAndStream(wsCtx)
+
+		f.mu.Lock()
+		f.activeCancel = nil
+		f.mu.Unlock()
+		wsCancel()
+
 		if ctx.Err() != nil {
 			return
+		}
+		// Custom watchlist reload intentionally canceled wsCtx; reconnect immediately.
+		if wsCtx.Err() != nil {
+			backoff = 3 * time.Second
+			continue
+		}
+		if connected && time.Since(connStart) >= 30*time.Second {
+			backoff = 3 * time.Second
 		}
 		msg := redactSecret(fmt.Sprintf("%v", err), f.cfg.APIKey)
 		log.Printf("[collector:finnhub_ws] disconnected: %s (reconnecting in %v)", msg, backoff)
@@ -133,18 +210,15 @@ func (f *FinnhubCollector) connectAndStream(ctx context.Context) (bool, error) {
 		}
 	}()
 
-	for _, sym := range f.cfg.Symbols {
-		sym = strings.ToUpper(strings.TrimSpace(sym))
-		if sym == "" {
-			continue
-		}
+	symbols := f.activeSymbols()
+	for _, sym := range symbols {
 		sub, _ := json.Marshal(map[string]string{"type": "subscribe", "symbol": sym})
 		if err := conn.Write(ctx, websocket.MessageText, sub); err != nil {
 			return false, err
 		}
 	}
 	_ = f.store.UpsertSourceSuccess(ctx, "finnhub_ws", "finnhub_ws", "", "", "")
-	log.Printf("[collector:finnhub_ws] connected and subscribed to %d symbols", len(f.cfg.Symbols))
+	log.Printf("[collector:finnhub_ws] connected and subscribed to %d symbols", len(symbols))
 
 	for {
 		_, data, err := conn.Read(ctx)
@@ -312,8 +386,21 @@ func (f *FinnhubCollector) pollNews(ctx context.Context) {
 	if len(news) < limit {
 		limit = len(news)
 	}
+	watchSet := f.customSymbolSet()
 	items := make([]model.RawItem, 0, limit)
 	for _, n := range news[:limit] {
+		if len(watchSet) > 0 && strings.TrimSpace(n.Related) != "" {
+			matched := false
+			for _, tok := range strings.Split(n.Related, ",") {
+				if watchSet[strings.ToUpper(strings.TrimSpace(tok))] {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
 		items = append(items, model.RawItem{
 			SourceName:   "finnhub:news",
 			SourceType:   "json",

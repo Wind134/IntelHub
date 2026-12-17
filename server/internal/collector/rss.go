@@ -40,6 +40,11 @@ type FeedPoller struct {
 	hkWatchMu    sync.Mutex
 	hkWatchCache map[string]bool
 	hkWatchAt    time.Time
+	stockWatchMu sync.Mutex
+	stockWatchAt time.Time
+	stockWatchUS map[string]bool
+	stockWatchHK map[string]bool
+	stockWatchCN map[string]bool
 }
 
 func NewFeedPoller(feeds []config.FeedConfig, st *store.Store, handler Handler) *FeedPoller {
@@ -62,7 +67,7 @@ func (p *FeedPoller) SetSECUserAgent(ua string) {
 }
 
 func (p *FeedPoller) effectiveUserAgent(feed config.FeedConfig) string {
-	if feed.IsPrimary() || feed.Type == "sec_efts_8k" || feed.Type == "sec_atom" || feed.Type == "nasdaq_halt" {
+	if feed.IsPrimary() || feed.Type == "sec_efts_8k" || feed.Type == "sec_form4" || feed.Type == "sec_atom" || feed.Type == "nasdaq_halt" {
 		if strings.TrimSpace(p.secUserAgent) != "" {
 			return p.secUserAgent
 		}
@@ -150,10 +155,14 @@ func (p *FeedPoller) pollOnce(ctx context.Context, feed config.FeedConfig) {
 		items, err = p.fetchNASDAQHalts(ctx, feed)
 	case "sec_efts_8k":
 		items, err = p.fetchSECEFTS8K(ctx, feed)
+	case "sec_form4":
+		items, err = p.fetchSECForm4(ctx, feed)
 	case "hkex_filings":
 		items, err = p.fetchHKEXFilings(ctx, feed)
 	case "cninfo_filings":
 		items, err = p.fetchCNINFOFilings(ctx, feed)
+	case "okx_announcements":
+		items, err = p.fetchOKXAnnouncements(ctx, feed)
 	case "polymarket_mover":
 		items, err = p.fetchPolymarketMovers(ctx, feed)
 	case "hn_velocity":

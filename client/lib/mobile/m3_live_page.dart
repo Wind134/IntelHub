@@ -6,6 +6,7 @@ import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 import '../state/workspace_store.dart';
 import '../widgets/sliding_category_bar.dart';
+import '../widgets/stock_watchlist_dialog.dart';
 import 'm3_detail_page.dart';
 import 'm3_sheets.dart';
 import 'm3_swipe_card.dart';
@@ -229,31 +230,13 @@ class _M3LivePageState extends State<M3LivePage> {
                   )
                 : Row(
                     children: [
-                      // Material 3 Segmented Mode Capsule (`全部` | `一手源`)
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: t.cardBg,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: t.borderSubtle),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _M3ModePill(
-                              label: '全部实时',
-                              selected: !isFirsthand,
-                              showDot: store.unreadLiveNavDot && isFirsthand,
-                              onTap: () => _switchIntelMode(IntelFeedMode.all),
-                            ),
-                            _M3ModePill(
-                              label: '一手源',
-                              selected: isFirsthand,
-                              showDot: store.unreadFirsthandNavDot && !isFirsthand,
-                              onTap: () => _switchIntelMode(IntelFeedMode.firsthand),
-                            ),
-                          ],
-                        ),
+                      // Material 3 Sliding Mode Capsule (`全部实时` ↔ `一手源`)
+                      _M3SlidingModeSwitcher(
+                        isFirsthand: isFirsthand,
+                        hasLiveUnread: store.unreadLiveNavDot && isFirsthand,
+                        hasFirsthandUnread: store.unreadFirsthandNavDot && !isFirsthand,
+                        reducedMotion: store.reducedMotion,
+                        onSelect: _switchIntelMode,
                       ),
                       const SizedBox(width: 6),
                       GestureDetector(
@@ -292,6 +275,22 @@ class _M3LivePageState extends State<M3LivePage> {
                         ),
                       ),
                       const Spacer(),
+                      if (isFirsthand)
+                        IconButton(
+                          tooltip: '管理自选关注股票 (${store.stockWatchlist.length})',
+                          visualDensity: VisualDensity.compact,
+                          icon: Badge(
+                            isLabelVisible: store.stockWatchlist.isNotEmpty,
+                            label: Text('${store.stockWatchlist.length}'),
+                            child: Icon(Icons.candlestick_chart_outlined, size: 20, color: t.accent),
+                          ),
+                          onPressed: () => showStockWatchlistManager(
+                            context,
+                            store,
+                            isDesktop: false,
+                            onShowToast: _showSnack,
+                          ),
+                        ),
                       InkWell(
                         borderRadius: BorderRadius.circular(999),
                         onTap: () {
@@ -344,30 +343,55 @@ class _M3LivePageState extends State<M3LivePage> {
                   ),
           ),
 
-          // Sticky Sliding Category Bar
-          Container(
-            color: t.micaBg,
-            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-            child: isFirsthand
-                ? SlidingPillTabBar<FirsthandFilterTab>(
-                    values: FirsthandFilterTab.values,
-                    activeValue: store.firsthandTab,
-                    labelOf: (tab) => tab.label,
-                    reducedMotion: store.reducedMotion,
-                    isDesktop: false,
-                    onSelect: _selectFirsthandCategory,
-                  )
-                : SlidingCategoryBar(
-                    activeTab: store.liveTab,
-                    reducedMotion: store.reducedMotion,
-                    isDesktop: false,
-                    onSelect: _selectCategory,
-                  ),
-          ),
-
-          // Feed body with floating pending pill
+          // Animated Switcher between `全部实时` and `一手源`
           Expanded(
-            child: Stack(
+            child: ClipRect(
+              child: AnimatedSwitcher(
+                duration: store.reducedMotion ? Duration.zero : const Duration(milliseconds: 220),
+                switchInCurve: MotionPhysics.m3Emphasized,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, anim) {
+                  if (store.reducedMotion) return child;
+                  final entering = child.key == ValueKey<IntelFeedMode>(store.intelFeedMode);
+                  final fromRight = store.intelFeedMode == IntelFeedMode.firsthand;
+                  final beginOffset = entering
+                      ? Offset(fromRight ? 0.06 : -0.06, 0)
+                      : Offset(fromRight ? -0.06 : 0.06, 0);
+                  return FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(begin: beginOffset, end: Offset.zero).animate(anim),
+                      child: child,
+                    ),
+                  );
+                },
+                child: Column(
+                  key: ValueKey<IntelFeedMode>(store.intelFeedMode),
+                  children: [
+                    // Sticky Sliding Category Bar
+                    Container(
+                      color: t.micaBg,
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                      child: isFirsthand
+                          ? SlidingPillTabBar<FirsthandFilterTab>(
+                              values: FirsthandFilterTab.values,
+                              activeValue: store.firsthandTab,
+                              labelOf: (tab) => tab.label,
+                              reducedMotion: store.reducedMotion,
+                              isDesktop: false,
+                              onSelect: _selectFirsthandCategory,
+                            )
+                          : SlidingCategoryBar(
+                              activeTab: store.liveTab,
+                              reducedMotion: store.reducedMotion,
+                              isDesktop: false,
+                              onSelect: _selectCategory,
+                            ),
+                    ),
+
+                    // Feed body with floating pending pill
+                    Expanded(
+                      child: Stack(
               children: [
                 if (store.androidGestureMode == AndroidGestureMode.categoryPager)
                   PageView.builder(
@@ -452,6 +476,11 @@ class _M3LivePageState extends State<M3LivePage> {
                     ),
                   ),
               ],
+            ),
+          ),
+                  ],
+                ),
+              ),
             ),
           ),
         ],
@@ -567,14 +596,86 @@ class _M3LivePageState extends State<M3LivePage> {
   }
 }
 
-class _M3ModePill extends StatelessWidget {
-  const _M3ModePill({
+class _M3SlidingModeSwitcher extends StatelessWidget {
+  const _M3SlidingModeSwitcher({
+    required this.isFirsthand,
+    required this.hasLiveUnread,
+    required this.hasFirsthandUnread,
+    required this.reducedMotion,
+    required this.onSelect,
+  });
+
+  final bool isFirsthand;
+  final bool hasLiveUnread;
+  final bool hasFirsthandUnread;
+  final bool reducedMotion;
+  final ValueChanged<IntelFeedMode> onSelect;
+
+  static const double _slotW = 72.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final dur = reducedMotion ? Duration.zero : const Duration(milliseconds: 180);
+
+    return Container(
+      height: 32,
+      width: _slotW * 2 + 8,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: t.cardBg,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Stack(
+        children: [
+          AnimatedAlign(
+            duration: dur,
+            curve: MotionPhysics.m3Emphasized,
+            alignment: isFirsthand ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: _slotW,
+              height: double.infinity,
+              decoration: BoxDecoration(
+                color: t.accentContainer,
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              _M3ModeSlot(
+                width: _slotW,
+                label: '全部实时',
+                selected: !isFirsthand,
+                showDot: hasLiveUnread,
+                onTap: () => onSelect(IntelFeedMode.all),
+              ),
+              _M3ModeSlot(
+                width: _slotW,
+                label: '一手源',
+                selected: isFirsthand,
+                showDot: hasFirsthandUnread,
+                onTap: () => onSelect(IntelFeedMode.firsthand),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _M3ModeSlot extends StatelessWidget {
+  const _M3ModeSlot({
+    required this.width,
     required this.label,
     required this.selected,
     required this.showDot,
     required this.onTap,
   });
 
+  final double width;
   final String label;
   final bool selected;
   final bool showDot;
@@ -586,21 +687,18 @@ class _M3ModePill extends StatelessWidget {
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? t.accentContainer : Colors.transparent,
-          borderRadius: BorderRadius.circular(999),
-        ),
+      child: SizedBox(
+        width: width,
+        height: double.infinity,
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Text(
               label,
               style: TextStyle(
                 fontSize: 12.5,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                fontWeight: selected ? t.wSemiBold : t.wMedium,
+                fontVariations: selected ? t.varSemiBold : t.varMedium,
                 color: selected ? t.accentOnContainer : t.textSecondary,
               ),
             ),

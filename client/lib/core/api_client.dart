@@ -514,6 +514,53 @@ class IntelApiClient {
     return _decodeJsonObject(resp);
   }
 
+  Future<List<StockWatchItem>> fetchStockWatchlist() async {
+    final resp = await _http
+        .get(Uri.parse('$_cleanBase/api/v1/watchlist/stocks'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    final data = _decodeJsonObject(resp);
+    return ((data['items'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => StockWatchItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<StockWatchItem> addStockWatchItem({
+    required String symbol,
+    String market = '',
+    String name = '',
+  }) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/watchlist/stocks'),
+          headers: _headers,
+          body: jsonEncode({
+            'symbol': symbol.trim(),
+            if (market.trim().isNotEmpty) 'market': market.trim(),
+            if (name.trim().isNotEmpty) 'name': name.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return StockWatchItem.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<void> deleteStockWatchItem({required String market, required String symbol}) async {
+    final m = Uri.encodeComponent(market.trim());
+    final s = Uri.encodeComponent(symbol.trim());
+    final resp = await _http
+        .delete(Uri.parse('$_cleanBase/api/v1/watchlist/stocks/$m/$s'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
   /// Streams SSE token deltas using a dedicated fresh HTTP client per request (eliminates
   /// stale keep-alive socket drops after sleep / Wi-Fi↔5G switch) with automatic 1-time retry.
   Stream<String> streamAsk({
