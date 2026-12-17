@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/freqtrade
+EnvironmentFile=-%h/.hermes/.env
+EnvironmentFile=-%h/.hermes/intel/.env
 Environment=CRYPTO_PROXY_URL=
 ExecStart=%h/freqtrade/.venv/bin/freqtrade trade \
   --config %h/freqtrade/config.json \

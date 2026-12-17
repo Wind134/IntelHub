@@ -52,21 +52,29 @@ class IntelHubFirsthandSignal(IStrategy):
         dataframe["ema_20"] = ta.EMA(dataframe, timeperiod=20)
         dataframe["ema_50"] = ta.EMA(dataframe, timeperiod=50)
         dataframe["rsi"] = ta.RSI(dataframe, timeperiod=14)
+        dataframe["vol_ma20"] = dataframe["volume"].rolling(window=20).mean()
         return dataframe
 
     def populate_entry_trend(self, dataframe: DataFrame, metadata: dict) -> DataFrame:
-        base_coin = metadata["pair"].split("/")[0].upper()
-        snap = self._fetch_capital_bias().get(base_coin, {})
-        taker_net = float(snap.get("okx_taker_net_usd", 0.0) or 0.0)
-        funding_ann = float(snap.get("okx_funding_annual", 0.0) or 0.0)
-
-        flow_bullish = (taker_net > 0 and funding_ann < 35.0) or (funding_ann <= -10.0)
-        if not flow_bullish:
-            return dataframe
+        is_backtest = bool(self.dp and self.dp.runmode.value in ("backtest", "hyperopt"))
+        if is_backtest:
+            # Backtesting proxy: strong positive taker candle + volume surge + EMA uptrend
+            flow_cond = (dataframe["close"] > dataframe["open"]) & (
+                dataframe["volume"] > dataframe["vol_ma20"] * 1.2
+            )
+        else:
+            base_coin = metadata["pair"].split("/")[0].upper()
+            snap = self._fetch_capital_bias().get(base_coin, {})
+            taker_net = float(snap.get("okx_taker_net_usd", 0.0) or 0.0)
+            funding_ann = float(snap.get("okx_funding_annual", 0.0) or 0.0)
+            if not ((taker_net > 0 and funding_ann < 35.0) or (funding_ann <= -10.0)):
+                return dataframe
+            flow_cond = dataframe["volume"] > 0
 
         dataframe.loc[
             (
-                (dataframe["close"] > dataframe["ema_20"])
+                flow_cond
+                & (dataframe["close"] > dataframe["ema_20"])
                 & (dataframe["ema_20"] > dataframe["ema_50"])
                 & (dataframe["rsi"] > 45)
                 & (dataframe["rsi"] < 68)
