@@ -24,6 +24,7 @@ import (
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
+	"intel-hub/internal/quant"
 	"intel-hub/internal/scorer"
 	"intel-hub/internal/store"
 )
@@ -51,14 +52,24 @@ type Server struct {
 	imageProxyClient *http.Client
 	imageProxySem    chan struct{}
 	imageSignKey     []byte
-	articleFetchMu   sync.Mutex
-	articleFetchWait map[int64]*articleFetchCall
-	capEngine        *capital.Engine
+	articleFetchMu       sync.Mutex
+	articleFetchWait     map[int64]*articleFetchCall
+	capEngine            *capital.Engine
+	quantSvc             *quant.Service
+	onStockWatchChanged  func(context.Context)
 }
 
 // SetCapitalEngine attaches the shared Capital Flow engine so /api/v1/capital/* routes can reuse it.
 func (s *Server) SetCapitalEngine(e *capital.Engine) {
 	s.capEngine = e
+	if s.quantSvc != nil && e != nil {
+		s.quantSvc.SetCapitalRepo(e.Repo)
+	}
+}
+
+// SetOnStockWatchlistChanged registers a callback to refresh collectors when user stock watchlist mutates.
+func (s *Server) SetOnStockWatchlistChanged(fn func(context.Context)) {
+	s.onStockWatchChanged = fn
 }
 
 func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client, en *pipeline.Enricher, feishu *notifier.FeishuNotifier, fcm *notifier.FCMNotifier) *Server {
@@ -82,12 +93,14 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 		imageProxyClient: pipeline.NewSafeHTTPClient(12 * time.Second),
 		imageProxySem:    make(chan struct{}, 12),
 		articleFetchWait: make(map[int64]*articleFetchCall),
+		quantSvc:         quant.NewService(st, nil),
 		policy: model.NotificationPolicy{
 			MinPushScore:           minScore,
 			Categories:             []string{"finance", "ai", "bigtech", "world"},
 			EnableFeishu:           true,
 			EnableVerificationPush: true,
 			EnableDailyDigest:      true,
+			PushSourceScope:        "firsthand_plus_p1",
 		},
 	}
 	s.imageSignKey = s.initArticleImageSignKey()
@@ -119,6 +132,7 @@ func (s *Server) SetNotificationPolicy(p model.NotificationPolicy) {
 	if len(p.Categories) == 0 {
 		p.Categories = []string{"finance", "ai", "bigtech", "world"}
 	}
+	p.PushSourceScope = model.NormalizePushSourceScope(p.PushSourceScope)
 	s.policyMu.Lock()
 	s.policy = p
 	s.policyMu.Unlock()
@@ -205,6 +219,9 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 	}
 
 	policy := s.GetNotificationPolicy()
+	if !model.ShouldPushBySourceScope(policy, ev) {
+		return
+	}
 
 	// Feishu notification governed by live NotificationPolicy
 	if policy.EnableFeishu && ev.Score >= policy.MinPushScore && categoryAllowed(policy.Categories, ev.Category) && s.feishu != nil && s.feishu.Enabled() {
@@ -326,6 +343,9 @@ func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, u
 		return
 	}
 	policy := s.GetNotificationPolicy()
+	if !model.ShouldPushBySourceScope(policy, ev) {
+		return
+	}
 	if policy.EnableFeishu && ev.Score >= policy.MinPushScore && categoryAllowed(policy.Categories, ev.Category) && s.feishu != nil && s.feishu.Enabled() {
 		go func(e model.IntelEvent, summary string) {
 			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -363,6 +383,9 @@ func (s *Server) OnEventVerified(ctx context.Context, ev *model.IntelEvent) {
 		return
 	}
 	policy := s.GetNotificationPolicy()
+	if !model.ShouldPushBySourceScope(policy, ev) {
+		return
+	}
 	if !categoryAllowed(policy.Categories, ev.Category) {
 		return
 	}
@@ -408,12 +431,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/settings/models", s.auth(s.handleUpdateModels))
 	mux.HandleFunc("GET /api/v1/settings/notifications", s.auth(s.handleGetNotificationPolicy))
 	mux.HandleFunc("PATCH /api/v1/settings/notifications", s.auth(s.handleUpdateNotificationPolicy))
+	mux.HandleFunc("GET /api/v1/watchlist/stocks", s.auth(s.handleListStockWatchlist))
+	mux.HandleFunc("POST /api/v1/watchlist/stocks", s.auth(s.handleAddStockWatchItem))
+	mux.HandleFunc("DELETE /api/v1/watchlist/stocks/{market}/{symbol}", s.auth(s.handleDeleteStockWatchItem))
 	mux.HandleFunc("POST /api/v1/stream/ticket", s.auth(s.handleCreateStreamTicket))
 	mux.HandleFunc("GET /api/v1/stream", s.authStream(s.handleStream))
 
 	if s.capEngine != nil {
 		capWeb := capital.NewWebServer(s.cfg, s.store, s.capEngine)
 		capWeb.RegisterAPIRoutes(mux, "/api/v1/capital", s.auth, s.auth, s.auth)
+	}
+	if s.quantSvc != nil {
+		mux.HandleFunc("GET /api/v1/quant/overview", s.auth(s.handleQuantOverview))
+		mux.HandleFunc("PATCH /api/v1/quant/risk", s.auth(s.handleUpdateQuantRisk))
+		mux.HandleFunc("POST /api/v1/quant/kill-switch", s.auth(s.handleQuantKillSwitch))
+		mux.HandleFunc("POST /api/v1/quant/control", s.auth(s.handleQuantControl))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -711,9 +743,51 @@ func (s *Server) handleUpdateNotificationPolicy(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	log.Printf("[settings] updated notification policy: min_score=%d categories=%v feishu=%v verify=%v daily_digest=%v",
-		active.MinPushScore, active.Categories, active.EnableFeishu, active.EnableVerificationPush, active.EnableDailyDigest)
+	log.Printf("[settings] updated notification policy: min_score=%d scope=%s categories=%v feishu=%v verify=%v daily_digest=%v",
+		active.MinPushScore, active.PushSourceScope, active.Categories, active.EnableFeishu, active.EnableVerificationPush, active.EnableDailyDigest)
 	writeJSON(w, http.StatusOK, active)
+}
+
+func (s *Server) handleListStockWatchlist(w http.ResponseWriter, r *http.Request) {
+	items, err := s.store.ListStockWatchlist(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if items == nil {
+		items = []model.StockWatchItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handleAddStockWatchItem(w http.ResponseWriter, r *http.Request) {
+	var req model.StockWatchItem
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	item, err := s.store.UpsertStockWatchItem(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.onStockWatchChanged != nil {
+		s.onStockWatchChanged(r.Context())
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleDeleteStockWatchItem(w http.ResponseWriter, r *http.Request) {
+	market := r.PathValue("market")
+	symbol := r.PathValue("symbol")
+	if err := s.store.DeleteStockWatchItem(r.Context(), market, symbol); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.onStockWatchChanged != nil {
+		s.onStockWatchChanged(r.Context())
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) handleSyncDevice(w http.ResponseWriter, r *http.Request) {
@@ -1412,4 +1486,53 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) handleQuantOverview(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.quantSvc.Overview(r.Context()))
+}
+
+func (s *Server) handleUpdateQuantRisk(w http.ResponseWriter, r *http.Request) {
+	var req quant.RiskPolicy
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	saved, err := s.quantSvc.SavePolicy(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (s *Server) handleQuantKillSwitch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Active bool `json:"active"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	saved, err := s.quantSvc.SetKillSwitch(r.Context(), req.Active)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"policy": saved, "warning": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
+}
+
+func (s *Server) handleQuantControl(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Action string `json:"action"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if err := s.quantSvc.Control(r.Context(), req.Action); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

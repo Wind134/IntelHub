@@ -195,3 +195,67 @@ type SyncStatus struct {
 	ErrorMsg    string `json:"error_msg"`
 	SourceLabel string `json:"source_label"`
 }
+
+// CryptoMarketSnapshot stores multi-exchange live funding, OI, taker flow, and spot cross-check for a crypto asset.
+type CryptoMarketSnapshot struct {
+	Symbol           string  `json:"symbol"`
+	Name             string  `json:"name"`
+	Category         string  `json:"category"`
+	SpotPriceUSD     float64 `json:"spot_price_usd"`
+	Change24hPct     float64 `json:"change_24h_pct"`
+	SpotVol24hUSD    float64 `json:"spot_vol_24h_usd"`
+	BinancePriceUSD  float64 `json:"binance_price_usd"`
+	BinanceVol24hUSD float64 `json:"binance_vol_24h_usd"`
+	OKXOIUSD         float64 `json:"okx_oi_usd"`
+	OKXFundingRate   float64 `json:"okx_funding_rate"`      // 8h raw rate (e.g. 0.0001 = 0.01%)
+	OKXFundingAnnual float64 `json:"okx_funding_annual"`    // annualized % (e.g. 10.95)
+	OKXLongShort     float64 `json:"okx_long_short_ratio"`  // account L/S ratio
+	OKXTakerBuyUSD   float64 `json:"okx_taker_buy_usd"`     // 1H taker buy volume
+	OKXTakerSellUSD  float64 `json:"okx_taker_sell_usd"`    // 1H taker sell volume
+	OKXTakerNetUSD   float64 `json:"okx_taker_net_usd"`     // buy - sell
+	HLOIUSD          float64 `json:"hl_oi_usd"`             // Hyperliquid on-chain perp OI
+	HLFundingAnnual  float64 `json:"hl_funding_annual"`     // Hyperliquid annualized %
+	TotalOIUSD       float64 `json:"total_oi_usd"`          // OKX OI + Hyperliquid OI
+	SignalTag        string  `json:"signal_tag"`            // funding_overheated | funding_negative_squeeze | taker_inflow | normal
+	UpdatedAt        int64   `json:"updated_at"`
+}
+
+type StablecoinItem struct {
+	Symbol       string  `json:"symbol"`
+	Name         string  `json:"name"`
+	CirculatingM float64 `json:"circulating_usd_m"`
+	Change1DM    float64 `json:"change_1d_usd_m"`
+	Change7DM    float64 `json:"change_7d_usd_m"`
+	SharePct     float64 `json:"share_pct"`
+}
+
+type CryptoStablecoinOverview struct {
+	TotalMcapUSD    float64          `json:"total_mcap_usd"`
+	Change1DUSD     float64          `json:"change_1d_usd"`
+	Change7DUSD     float64          `json:"change_7d_usd"`
+	Change30DUSD    float64          `json:"change_30d_usd"`
+	TopStablecoins  []StablecoinItem `json:"top_stablecoins"`
+	UpdatedAt       int64            `json:"updated_at"`
+}
+
+type CryptoHistoryPoint struct {
+	BucketTime       string  `json:"bucket_time"` // YYYY-MM-DD HH:00 (UTC+8)
+	Symbol           string  `json:"symbol"`
+	SpotPriceUSD     float64 `json:"spot_price_usd"`
+	TotalOIUSD       float64 `json:"total_oi_usd"`
+	OKXFundingAnnual float64 `json:"okx_funding_annual"`
+	OKXTakerNetUSD   float64 `json:"okx_taker_net_usd"`
+}
+
+type CryptoOverviewPayload struct {
+	Currency    string                   `json:"currency"`
+	AsOf        string                   `json:"as_of"`
+	Stablecoins CryptoStablecoinOverview `json:"stablecoins"`
+	Items       []CryptoMarketSnapshot   `json:"items"`
+	Trend       []CryptoHistoryPoint     `json:"trend"`
+}
+
+type CryptoSymbolDetailPayload struct {
+	Item    CryptoMarketSnapshot `json:"item"`
+	History []CryptoHistoryPoint `json:"history"`
+}

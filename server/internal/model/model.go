@@ -1,9 +1,11 @@
 package model
 
+import "strings"
+
 // RawItem represents a normalized incoming item from any collector before dedup and scoring.
 type RawItem struct {
 	SourceName       string `json:"source_name"`
-	SourceType       string `json:"source_type"` // rss | json | twitter_api | finnhub_ws | status_atom | sec_atom | nasdaq_halt | sec_efts_8k | hkex_filings | cninfo_filings | polymarket_mover | hn_velocity | hf_models
+	SourceType       string `json:"source_type"` // rss | json | twitter_api | finnhub_ws | status_atom | sec_atom | nasdaq_halt | sec_efts_8k | sec_form4 | hkex_filings | cninfo_filings | okx_announcements | polymarket_mover | hn_velocity | hf_models
 	SourceTier       string `json:"source_tier,omitempty"` // primary | secondary
 	ExternalID       string `json:"external_id"`
 	Title            string `json:"title"`
@@ -279,6 +281,146 @@ type NotificationPolicy struct {
 	EnableFeishu           bool     `json:"enable_feishu"`             // push cards to Feishu
 	EnableVerificationPush bool     `json:"enable_verification_push"`  // attach 9+ fact-check updates
 	EnableDailyDigest      bool     `json:"enable_daily_digest"`       // auto-generate 21:00 UTC+8 digest
+	PushSourceScope        string   `json:"push_source_scope"`         // firsthand_plus_p1 | firsthand_only | all
+}
+
+// NormalizePushSourceScope normalizes policy push_source_scope with default "firsthand_plus_p1".
+func NormalizePushSourceScope(scope string) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "firsthand_only":
+		return "firsthand_only"
+	case "all":
+		return "all"
+	default:
+		return "firsthand_plus_p1"
+	}
+}
+
+// IsFirsthandEvent reports whether an event originates from an authoritative firsthand channel or intraday capital alert.
+func IsFirsthandEvent(ev *IntelEvent) bool {
+	if ev == nil {
+		return false
+	}
+	if strings.HasPrefix(ev.EventCode, "CAP-") {
+		return true
+	}
+	src := strings.TrimSpace(ev.SourceName)
+	lower := strings.ToLower(src)
+	if strings.HasPrefix(src, "一手") ||
+		lower == "finnhub:ws" ||
+		lower == "finnhub:news" ||
+		strings.Contains(lower, "sec ") ||
+		strings.Contains(lower, "hkex") ||
+		strings.Contains(lower, "港交所") ||
+		strings.Contains(lower, "巨潮") ||
+		strings.Contains(lower, "nasdaq") ||
+		strings.Contains(lower, "okx") ||
+		strings.Contains(lower, "美联储") ||
+		strings.Contains(lower, "劳工统计") ||
+		strings.Contains(lower, "欧洲央行") ||
+		strings.Contains(lower, "日本央行") ||
+		strings.Contains(lower, "白宫") ||
+		strings.Contains(lower, "cisa") ||
+		strings.Contains(lower, "usgs") ||
+		strings.Contains(lower, "polymarket") ||
+		strings.Contains(lower, "hacker news") ||
+		strings.Contains(lower, "huggingface") ||
+		strings.Contains(lower, "status") {
+		return true
+	}
+	return false
+}
+
+// ShouldPushBySourceScope decides whether an event passes NotificationPolicy.PushSourceScope for external alerts.
+func ShouldPushBySourceScope(policy NotificationPolicy, ev *IntelEvent) bool {
+	if ev == nil {
+		return false
+	}
+	switch NormalizePushSourceScope(policy.PushSourceScope) {
+	case "firsthand_only":
+		return IsFirsthandEvent(ev)
+	case "all":
+		return true
+	default: // "firsthand_plus_p1"
+		return IsFirsthandEvent(ev) || ev.Score >= 9
+	}
+}
+
+// StockWatchItem represents a user-selected equity ticker watched across US/HK/CN firsthand feeds.
+type StockWatchItem struct {
+	Market    string `json:"market"` // us | hk | cn
+	Symbol    string `json:"symbol"`
+	Name      string `json:"name"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeStockSymbol canonicalizes an equity ticker into (market, symbol).
+// Auto-detects "cn" (6 digits / .SH/.SZ/.BJ), "hk" (<=5 digits / .HK), or "us" otherwise.
+func NormalizeStockSymbol(market, raw string) (string, string) {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if s == "" {
+		return "", ""
+	}
+	m := strings.ToLower(strings.TrimSpace(market))
+
+	if strings.HasSuffix(s, ".HK") {
+		m = "hk"
+		s = strings.TrimSuffix(s, ".HK")
+	} else if strings.HasSuffix(s, ".SH") || strings.HasSuffix(s, ".SZ") || strings.HasSuffix(s, ".BJ") {
+		m = "cn"
+		if dot := strings.IndexByte(s, '.'); dot > 0 {
+			s = s[:dot]
+		}
+	} else if strings.HasPrefix(s, "HK") && len(s) >= 4 && isAllDigits(s[2:]) {
+		m = "hk"
+		s = s[2:]
+	} else if (strings.HasPrefix(s, "SH") || strings.HasPrefix(s, "SZ")) && len(s) == 8 && isAllDigits(s[2:]) {
+		m = "cn"
+		s = s[2:]
+	}
+
+	if m == "" {
+		if isAllDigits(s) {
+			if len(s) == 6 {
+				m = "cn"
+			} else if len(s) <= 5 {
+				m = "hk"
+			}
+		} else {
+			m = "us"
+		}
+	}
+
+	switch m {
+	case "hk", "hk_stock":
+		if isAllDigits(s) {
+			for len(s) < 5 {
+				s = "0" + s
+			}
+		}
+		return "hk", s
+	case "cn", "cn_stock":
+		if isAllDigits(s) {
+			for len(s) < 6 {
+				s = "0" + s
+			}
+		}
+		return "cn", s
+	default:
+		return "us", s
+	}
 }
 
 // TierFromScore maps 1-10 score to severity tier.

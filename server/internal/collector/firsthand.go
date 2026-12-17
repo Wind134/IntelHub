@@ -18,20 +18,74 @@ import (
 )
 
 const (
-	defaultNASDAQHaltURL = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"
-	defaultSECEFTSURL    = "https://efts.sec.gov/LATEST/search-index"
-	defaultHKEXURL       = "https://www1.hkexnews.hk/ncms/json/eds/lcisehk1relsdc_1.json"
-	defaultCNINFOURL     = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
-	defaultHNAlgoliaURL  = "https://hn.algolia.com/api/v1/search_by_date"
-	defaultHFModelsURL   = "https://huggingface.co/api/models"
+	defaultNASDAQHaltURL   = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts"
+	defaultSECEFTSURL      = "https://efts.sec.gov/LATEST/search-index"
+	defaultHKEXURL         = "https://www1.hkexnews.hk/ncms/json/eds/lcisehk1relsdc_1.json"
+	defaultCNINFOURL       = "https://www.cninfo.com.cn/new/hisAnnouncement/query"
+	defaultOKXAnnounceURL  = "https://www.okx.com/api/v5/support/announcements?page=1"
+	defaultHNAlgoliaURL    = "https://hn.algolia.com/api/v1/search_by_date"
+	defaultHFModelsURL     = "https://huggingface.co/api/models"
 )
 
 func hasDefaultFeedURL(feedType string) bool {
 	switch feedType {
-	case "nasdaq_halt", "sec_efts_8k", "hkex_filings", "cninfo_filings", "polymarket_mover", "hn_velocity", "hf_models":
+	case "nasdaq_halt", "sec_efts_8k", "sec_form4", "hkex_filings", "cninfo_filings", "okx_announcements", "polymarket_mover", "hn_velocity", "hf_models":
 		return true
 	}
 	return false
+}
+
+// InvalidateStockWatchCache forces the next stock-specific collector poll to reload user_stock_watchlist.
+func (p *FeedPoller) InvalidateStockWatchCache() {
+	p.stockWatchMu.Lock()
+	p.stockWatchAt = time.Time{}
+	p.stockWatchMu.Unlock()
+	p.hkWatchMu.Lock()
+	p.hkWatchAt = time.Time{}
+	p.hkWatchMu.Unlock()
+}
+
+func (p *FeedPoller) loadCustomStockWatch(ctx context.Context) (usSet, hkSet, cnSet map[string]bool) {
+	if p == nil || p.store == nil || p.store.ReadDB() == nil {
+		return nil, nil, nil
+	}
+	p.stockWatchMu.Lock()
+	if !p.stockWatchAt.IsZero() && time.Since(p.stockWatchAt) < 2*time.Minute {
+		us, hk, cn := p.stockWatchUS, p.stockWatchHK, p.stockWatchCN
+		p.stockWatchMu.Unlock()
+		return us, hk, cn
+	}
+	p.stockWatchMu.Unlock()
+
+	items, err := p.store.ListStockWatchlist(ctx)
+	if err != nil {
+		return nil, nil, nil
+	}
+	us := make(map[string]bool)
+	hk := make(map[string]bool)
+	cn := make(map[string]bool)
+	for _, it := range items {
+		m, sym := model.NormalizeStockSymbol(it.Market, it.Symbol)
+		if sym == "" {
+			continue
+		}
+		switch m {
+		case "us":
+			us[sym] = true
+		case "hk":
+			hk[sym] = true
+		case "cn":
+			cn[sym] = true
+		}
+	}
+
+	p.stockWatchMu.Lock()
+	p.stockWatchUS = us
+	p.stockWatchHK = hk
+	p.stockWatchCN = cn
+	p.stockWatchAt = time.Now()
+	p.stockWatchMu.Unlock()
+	return us, hk, cn
 }
 
 // =============================================================================
@@ -91,17 +145,25 @@ func (p *FeedPoller) fetchNASDAQHalts(ctx context.Context, feed config.FeedConfi
 	if err != nil {
 		return nil, err
 	}
-	return parseNASDAQHaltsXML(body, feed, time.Now())
+	usWatch, _, _ := p.loadCustomStockWatch(ctx)
+	return parseNASDAQHaltsXMLWithWatch(body, feed, usWatch, time.Now())
 }
 
 func parseNASDAQHaltsXML(body []byte, feed config.FeedConfig, now time.Time) ([]model.RawItem, error) {
+	return parseNASDAQHaltsXMLWithWatch(body, feed, nil, now)
+}
+
+func parseNASDAQHaltsXMLWithWatch(body []byte, feed config.FeedConfig, customWatch map[string]bool, now time.Time) ([]model.RawItem, error) {
 	body = bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
 	var doc nasdaqHaltRSS
 	if err := xml.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("parse nasdaq halt xml: %w", err)
 	}
 
-	symbolFilter := buildUpperSet(feed.Symbols)
+	symbolFilter := customWatch
+	if len(symbolFilter) == 0 {
+		symbolFilter = buildUpperSet(feed.Symbols)
+	}
 	nyLoc, err := time.LoadLocation("America/New_York")
 	if err != nil {
 		nyLoc = time.FixedZone("EST", -5*3600)
@@ -256,19 +318,27 @@ func (p *FeedPoller) fetchSECEFTS8K(ctx context.Context, feed config.FeedConfig)
 	if err != nil {
 		return nil, err
 	}
-	return parseSECEFTS8KJSON(body, feed, time.Now())
+	usWatch, _, _ := p.loadCustomStockWatch(ctx)
+	return parseSECEFTS8KJSONWithWatch(body, feed, usWatch, time.Now())
 }
 
 func parseSECEFTS8KJSON(body []byte, feed config.FeedConfig, now time.Time) ([]model.RawItem, error) {
+	return parseSECEFTS8KJSONWithWatch(body, feed, nil, now)
+}
+
+func parseSECEFTS8KJSONWithWatch(body []byte, feed config.FeedConfig, customWatch map[string]bool, now time.Time) ([]model.RawItem, error) {
 	var payload secEFTSResponse
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("parse sec efts json: %w", err)
 	}
 
-	watch := buildUpperSet(defaultSECWatchSymbols)
-	for _, s := range feed.Symbols {
-		if t := strings.ToUpper(strings.TrimSpace(s)); t != "" {
-			watch[t] = true
+	watch := customWatch
+	if len(watch) == 0 {
+		watch = buildUpperSet(defaultSECWatchSymbols)
+		for _, s := range feed.Symbols {
+			if t := strings.ToUpper(strings.TrimSpace(s)); t != "" {
+				watch[t] = true
+			}
 		}
 	}
 
@@ -375,6 +445,132 @@ func buildSECFilingURL(hitID string, ciks []string, adsh string) string {
 }
 
 // =============================================================================
+// 2B. SEC EDGAR EFTS Form 4 Insider Filings
+// =============================================================================
+
+func (p *FeedPoller) fetchSECForm4(ctx context.Context, feed config.FeedConfig) ([]model.RawItem, error) {
+	base := strings.TrimSpace(feed.URL)
+	if base == "" {
+		base = defaultSECEFTSURL
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	q := u.Query()
+	q.Set("forms", "4")
+	if q.Get("dateRange") == "" {
+		now := time.Now().UTC()
+		q.Set("dateRange", "custom")
+		q.Set("startdt", now.AddDate(0, 0, -1).Format("2006-01-02"))
+		q.Set("enddt", now.Format("2006-01-02"))
+	}
+	if q.Get("size") == "" {
+		q.Set("size", "60")
+	}
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", p.effectiveUserAgent(feed))
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("sec form4 efts http %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	usWatch, _, _ := p.loadCustomStockWatch(ctx)
+	return parseSECForm4JSONWithWatch(body, feed, usWatch, time.Now())
+}
+
+func parseSECForm4JSONWithWatch(body []byte, feed config.FeedConfig, customWatch map[string]bool, now time.Time) ([]model.RawItem, error) {
+	var payload secEFTSResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("parse sec form4 json: %w", err)
+	}
+
+	watch := customWatch
+	if len(watch) == 0 {
+		watch = buildUpperSet(defaultSECWatchSymbols)
+		for _, s := range feed.Symbols {
+			if t := strings.ToUpper(strings.TrimSpace(s)); t != "" {
+				watch[t] = true
+			}
+		}
+	}
+
+	cat := defaultCategory(feed.Category, "finance")
+	out := make([]model.RawItem, 0, 12)
+	for _, h := range payload.Hits.Hits {
+		src := h.Source
+		if len(src.DisplayNames) == 0 {
+			continue
+		}
+		matchedTicker := matchSECTicker(src.DisplayNames, watch)
+		if matchedTicker == "" {
+			continue
+		}
+
+		// Form 4 DisplayNames contains both reporting person(s) and issuer (with ticker).
+		issuerName := ""
+		var reporters []string
+		for _, dn := range src.DisplayNames {
+			cleaned := cleanSECDisplayName(dn)
+			if strings.Contains(dn, "("+matchedTicker+")") {
+				if issuerName == "" {
+					issuerName = cleaned
+				}
+			} else if cleaned != "" {
+				reporters = append(reporters, cleaned)
+			}
+		}
+		if issuerName == "" {
+			issuerName = cleanSECDisplayName(src.DisplayNames[0])
+		}
+		reporterSummary := "核心内部人"
+		if len(reporters) > 0 {
+			reporterSummary = strings.Join(reporters, " / ")
+		}
+
+		filingURL := buildSECFilingURL(h.ID, src.CIKs, src.ADSH)
+		extID := strings.TrimSpace(src.ADSH)
+		if extID == "" {
+			extID = strings.TrimSpace(h.ID)
+		}
+		pubTS := now.Unix()
+		if t, err := time.Parse("2006-01-02", strings.TrimSpace(src.FileDate)); err == nil {
+			if now.UTC().Format("2006-01-02") != strings.TrimSpace(src.FileDate) {
+				pubTS = clampPublishedTS(t.Add(16*time.Hour).Unix(), now.Unix())
+			}
+		}
+
+		out = append(out, model.RawItem{
+			SourceName:       feedSourceName(feed),
+			SourceType:       "sec_form4",
+			SourceTier:       "primary",
+			ExternalID:       "secf4:" + extID,
+			Title:            fmt.Sprintf("[SEC Form 4 内幕交易] %s (%s) 高管/大股东申报股份变动: %s", matchedTicker, issuerName, reporterSummary),
+			Summary:          fmt.Sprintf("公司: %s (%s)\n申报人: %s\n表单: Form %s | 申报日期: %s\n档案编号: %s", issuerName, matchedTicker, reporterSummary, src.Form, src.FileDate, src.ADSH),
+			URL:              filingURL,
+			PublishedAt:      pubTS,
+			CategoryHint:     cat,
+			BypassRuleFilter: true,
+		})
+	}
+	return out, nil
+}
+
+// =============================================================================
 // 3. HKEXnews Live Filings (Synced with Capital Flow hk_stock watchlist)
 // =============================================================================
 
@@ -419,6 +615,11 @@ type hkexFeedResponse struct {
 }
 
 func (p *FeedPoller) loadHKWatchCodes(ctx context.Context, feedSymbols []string) map[string]bool {
+	_, customHK, _ := p.loadCustomStockWatch(ctx)
+	if len(customHK) > 0 {
+		return customHK
+	}
+
 	codes := make(map[string]bool, len(defaultHKWatchCodes)+len(feedSymbols)+32)
 	for _, c := range defaultHKWatchCodes {
 		codes[padHKStockCode(c)] = true
@@ -629,16 +830,24 @@ func (p *FeedPoller) fetchCNINFOFilings(ctx context.Context, feed config.FeedCon
 	if err != nil {
 		return nil, err
 	}
-	return parseCNINFOJSON(body, feed, time.Now())
+	_, _, cnWatch := p.loadCustomStockWatch(ctx)
+	return parseCNINFOJSONWithWatch(body, feed, cnWatch, time.Now())
 }
 
 func parseCNINFOJSON(body []byte, feed config.FeedConfig, now time.Time) ([]model.RawItem, error) {
+	return parseCNINFOJSONWithWatch(body, feed, nil, now)
+}
+
+func parseCNINFOJSONWithWatch(body []byte, feed config.FeedConfig, customWatch map[string]bool, now time.Time) ([]model.RawItem, error) {
 	var payload cninfoResponse
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return nil, fmt.Errorf("parse cninfo json: %w", err)
 	}
 
-	watch := buildUpperSet(feed.Symbols)
+	watch := customWatch
+	if len(watch) == 0 {
+		watch = buildUpperSet(feed.Symbols)
+	}
 	cat := defaultCategory(feed.Category, "finance")
 	out := make([]model.RawItem, 0, 16)
 	for _, a := range payload.Announcements {
@@ -961,6 +1170,134 @@ func parseHFModelsJSON(body []byte, feed config.FeedConfig, org string, now time
 		})
 	}
 	return out, nil
+}
+
+// =============================================================================
+// 7. OKX Official Exchange Announcements (New Listings / Delistings / Margin)
+// =============================================================================
+
+type okxAnnounceResponse struct {
+	Code string `json:"code"`
+	Data []struct {
+		Details []struct {
+			AnnType string `json:"annType"`
+			Title   string `json:"title"`
+			URL     string `json:"url"`
+			PTime   string `json:"pTime"`
+		} `json:"details"`
+	} `json:"data"`
+}
+
+var okxHighSignalKeywords = []string{
+	"list", "delist", "perpetual", "futures", "jumpstart", "margin",
+	"launch", "suspend", "resume", "上线", "下线", "永续合约", "暂停",
+}
+
+func (p *FeedPoller) fetchOKXAnnouncements(ctx context.Context, feed config.FeedConfig) ([]model.RawItem, error) {
+	endpoint := strings.TrimSpace(feed.URL)
+	if endpoint == "" {
+		endpoint = defaultOKXAnnounceURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", p.effectiveUserAgent(feed))
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("okx announcements http %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+	return parseOKXAnnouncementsJSON(body, feed, time.Now())
+}
+
+func parseOKXAnnouncementsJSON(body []byte, feed config.FeedConfig, now time.Time) ([]model.RawItem, error) {
+	var payload okxAnnounceResponse
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, fmt.Errorf("parse okx announcements json: %w", err)
+	}
+	if payload.Code != "" && payload.Code != "0" {
+		return nil, fmt.Errorf("okx api code=%s", payload.Code)
+	}
+
+	cat := defaultCategory(feed.Category, "finance")
+	var out []model.RawItem
+	for _, page := range payload.Data {
+		for _, it := range page.Details {
+			title := strings.TrimSpace(it.Title)
+			link := strings.TrimSpace(it.URL)
+			annType := strings.ToLower(strings.TrimSpace(it.AnnType))
+			if title == "" || link == "" {
+				continue
+			}
+			highSignalType := annType == "announcements-new-listings" ||
+				annType == "announcements-delistings" ||
+				annType == "announcements-jumpstart" ||
+				annType == "announcements-trading-updates"
+			if !highSignalType && !containsAny(strings.ToLower(title), okxHighSignalKeywords) {
+				continue
+			}
+
+			pubTS := now.Unix()
+			if ms := parseEpochMillisStr(it.PTime); ms > 0 {
+				pubTS = clampPublishedTS(ms/1000, now.Unix())
+			}
+			if now.Unix()-pubTS > 48*3600 {
+				continue
+			}
+
+			tag := "官方公告"
+			switch annType {
+			case "announcements-new-listings":
+				tag = "新币上线"
+			case "announcements-delistings":
+				tag = "下架通知"
+			case "announcements-jumpstart":
+				tag = "Jumpstart"
+			case "announcements-trading-updates":
+				tag = "交易规则"
+			}
+
+			out = append(out, model.RawItem{
+				SourceName:       feedSourceName(feed),
+				SourceType:       "okx_announcements",
+				SourceTier:       "primary",
+				ExternalID:       "okx:" + link,
+				Title:            fmt.Sprintf("[OKX %s] %s", tag, title),
+				Summary:          fmt.Sprintf("交易所: OKX 官方公告中心 (%s)\n公告标题: %s", tag, title),
+				URL:              link,
+				PublishedAt:      pubTS,
+				CategoryHint:     cat,
+				BypassRuleFilter: true,
+			})
+		}
+	}
+	return out, nil
+}
+
+func parseEpochMillisStr(s string) int64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	var v int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0
+		}
+		v = v*10 + int64(c-'0')
+	}
+	return v
 }
 
 // =============================================================================

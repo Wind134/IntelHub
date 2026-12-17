@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/capital_models.dart';
 import 'package:intel_hub_client/core/models.dart';
+import 'package:intel_hub_client/core/quant_models.dart';
 import 'package:intel_hub_client/state/capital_store.dart';
 import 'package:intel_hub_client/state/workspace_store.dart';
 import 'package:intel_hub_client/views/capital_view.dart';
@@ -84,6 +85,38 @@ void main() {
       });
       expect(us.institutions.first.cik, equals('0001067983'));
       expect(us.consensus.first.ticker, equals('AAPL'));
+
+      final crypto = CryptoOverviewPayload.fromJson({
+        'currency': 'USD',
+        'as_of': '2026-12-17 22:00',
+        'stablecoins': {
+          'total_mcap_usd': 170e9,
+          'change_1d_usd': 5e8,
+          'top_stablecoins': [
+            {'symbol': 'USDT', 'name': 'Tether', 'circulating_usd_m': 140000.0, 'share_pct': 82.3},
+          ],
+        },
+        'items': [
+          {'symbol': 'BTC', 'spot_price_usd': 45300.0, 'total_oi_usd': 3237e6, 'signal_tag': 'taker_inflow'},
+        ],
+      });
+      expect(crypto.items.first.signalLabel, equals('主动买盘净流入'));
+      expect(crypto.stablecoins.topStablecoins.first.symbol, equals('USDT'));
+
+      final quant = QuantOverviewPayload.fromJson({
+        'sidecar_configured': false,
+        'sidecar_connected': false,
+        'sidecar_state': 'offline',
+        'policy': {'dry_run_only': true, 'max_open_trades': 3, 'active_strategy': 'MultiTimeframeTrendBreakout'},
+        'signals': [
+          {'symbol': 'BTC', 'action': 'long_bias', 'strength_score': 8, 'price_usd': 45300.0},
+        ],
+        'strategies': [
+          {'id': 'MultiTimeframeTrendBreakout', 'name': '多周期趋势突破', 'timeframe': '1h'},
+        ],
+      });
+      expect(quant.policy.dryRunOnly, isTrue);
+      expect(quant.signals.first.actionLabel, equals('资金共振做多'));
     });
 
     test('formats native RMB, HKD, USD, and shares cleanly', () {
@@ -92,6 +125,8 @@ void main() {
       expect(fmtHKDYi(3.5, signed: true), equals('+HK\$3.50亿'));
       expect(fmtUSD(2.5e9), equals('\$2.50B'));
       expect(fmtUSD(-4.2e6, signed: true), equals('-\$4.20M'));
+      expect(fmtCryptoPrice(45300.25), equals('\$45300.3'));
+      expect(fmtCryptoPrice(0.4512), equals('\$0.4512'));
       expect(fmtSharesCN(1.25e8), equals('1.25亿份'));
       expect(fmtSharesStock(3.4e4), equals('3.4万股'));
     });
@@ -302,6 +337,146 @@ void main() {
           },
         ],
       });
+      cap.cryptoData = CryptoOverviewPayload.fromJson({
+        'currency': 'USD',
+        'as_of': '2026-12-17 22:00',
+        'stablecoins': {
+          'total_mcap_usd': 170e9,
+          'change_1d_usd': 5e8,
+          'change_7d_usd': 2e9,
+          'change_30d_usd': 5e9,
+          'top_stablecoins': [
+            {
+              'symbol': 'USDT',
+              'name': 'Tether',
+              'circulating_usd_m': 140000.0,
+              'change_1d_usd_m': 450.0,
+              'change_7d_usd_m': 1600.0,
+              'share_pct': 82.3,
+            },
+          ],
+        },
+        'items': [
+          {
+            'symbol': 'BTC',
+            'name': 'Bitcoin (BTC)',
+            'category': '核心主流',
+            'spot_price_usd': 45300.0,
+            'change_24h_pct': 2.95,
+            'spot_vol_24h_usd': 980e6,
+            'binance_price_usd': 45310.0,
+            'binance_vol_24h_usd': 1519e6,
+            'okx_oi_usd': 1437e6,
+            'okx_funding_rate': 0.0002,
+            'okx_funding_annual': 21.9,
+            'okx_long_short_ratio': 1.48,
+            'okx_taker_buy_usd': 65e6,
+            'okx_taker_sell_usd': 40e6,
+            'okx_taker_net_usd': 25e6,
+            'hl_oi_usd': 1800e6,
+            'hl_funding_annual': 8.76,
+            'total_oi_usd': 3237e6,
+            'signal_tag': 'taker_inflow',
+            'updated_at': 1797518000,
+          },
+        ],
+        'trend': [
+          {
+            'bucket_time': '2026-12-17 21:00',
+            'symbol': 'ALL',
+            'spot_price_usd': 45100.0,
+            'total_oi_usd': 3100e6,
+            'okx_funding_annual': 18.5,
+            'okx_taker_net_usd': 18e6,
+          },
+          {
+            'bucket_time': '2026-12-17 22:00',
+            'symbol': 'ALL',
+            'spot_price_usd': 45300.0,
+            'total_oi_usd': 3237e6,
+            'okx_funding_annual': 21.9,
+            'okx_taker_net_usd': 25e6,
+          },
+        ],
+      });
+      cap.selectedCryptoSymbol = 'BTC';
+      cap.cryptoDetail = CryptoSymbolDetailPayload(
+        item: cap.cryptoData!.items.first,
+        history: cap.cryptoData!.trend,
+      );
+      cap.quantData = QuantOverviewPayload.fromJson({
+        'sidecar_configured': true,
+        'sidecar_connected': true,
+        'sidecar_state': 'running',
+        'strategy_running': 'MultiTimeframeTrendBreakout',
+        'timeframe': '1h',
+        'last_heartbeat': '23:44:27',
+        'whitelist': ['BTC/USDT:USDT', 'ETH/USDT:USDT'],
+        'recent_trades': [
+          {
+            'trade_id': 3,
+            'pair': 'ETH/USDT:USDT',
+            'side': 'LONG',
+            'open_rate': 1400.0,
+            'close_rate': 1445.0,
+            'stake_usd': 300.0,
+            'profit_ratio': 0.032,
+            'profit_usd': 9.6,
+            'close_date': '2026-12-17 14:00:00',
+            'exit_reason': 'trailing_stop_loss',
+          },
+        ],
+        'recent_logs': [
+          {
+            'time': '23:44:27',
+            'level': 'INFO',
+            'logger': 'freqtrade.worker',
+            'message': "Bot heartbeat. PID=618184, version='2026.11', state='RUNNING'",
+          },
+        ],
+        'policy': {
+          'dry_run_only': true,
+          'kill_switch_active': false,
+          'max_open_trades': 3,
+          'max_stake_usd': 500.0,
+          'max_daily_loss_pct': 3.0,
+          'max_drawdown_pct': 10.0,
+          'active_strategy': 'MultiTimeframeTrendBreakout',
+          'exchange': 'okx',
+        },
+        'profit': {
+          'total_closed_usd': 124.5,
+          'total_closed_pct': 1.85,
+          'trade_count': 10,
+          'win_count': 7,
+          'loss_count': 3,
+          'win_rate_pct': 70.0,
+        },
+        'signals': [
+          {
+            'symbol': 'BTC',
+            'action': 'long_bias',
+            'strength_score': 8,
+            'price_usd': 45300.0,
+            'funding_annual': 12.0,
+            'taker_net_usd': 28e6,
+            'total_oi_usd': 3.5e9,
+            'rationale': '1H 主动净买入 \$28.0M 且年化费率未过热',
+          },
+        ],
+        'strategies': [
+          {
+            'id': 'MultiTimeframeTrendBreakout',
+            'name': '多周期趋势突破 (EMA + ADX)',
+            'source_repo': 'iterativv/NostalgiaForInfinity',
+            'repo_url': 'https://github.com/iterativv/NostalgiaForInfinity',
+            'timeframe': '1h',
+            'style': '趋势跟踪',
+            'risk_level': '中等 (-5% 硬止损)',
+            'description': 'EMA + ADX + Donchian 突破策略',
+          },
+        ],
+      });
       cap.watchlist = [
         CapitalWatchItem.fromJson({
           'id': 1,
@@ -340,14 +515,28 @@ void main() {
       expect(find.textContaining('510300'), findsWidgets);
       expect(tester.takeException(), isNull);
 
-      for (final tab in [CapitalMarketTab.hk, CapitalMarketTab.us, CapitalMarketTab.watchlist]) {
+      for (final tab in [
+        CapitalMarketTab.hk,
+        CapitalMarketTab.us,
+        CapitalMarketTab.crypto,
+        CapitalMarketTab.quant,
+        CapitalMarketTab.watchlist,
+      ]) {
         await store.capital.setTab(tab);
         await tester.pump();
+        if (tab == CapitalMarketTab.crypto) {
+          expect(find.textContaining('BTC'), findsWidgets);
+          expect(find.textContaining('USDT'), findsWidgets);
+        }
+        if (tab == CapitalMarketTab.quant) {
+          expect(find.textContaining('Paper'), findsWidgets);
+          expect(find.textContaining('MultiTimeframeTrendBreakout'), findsWidgets);
+        }
         expect(tester.takeException(), isNull);
       }
     });
 
-    testWidgets('CapitalView renders all 4 market tabs cleanly on narrow Mobile (360x780)', (tester) async {
+    testWidgets('CapitalView renders all 6 market tabs cleanly on narrow Mobile (360x780)', (tester) async {
       final store = makeSeededStore();
       addTearDown(store.dispose);
 
@@ -371,9 +560,21 @@ void main() {
       expect(find.textContaining('沪深300ETF'), findsWidgets);
       expect(tester.takeException(), isNull);
 
-      for (final tab in [CapitalMarketTab.hk, CapitalMarketTab.us, CapitalMarketTab.watchlist]) {
+      for (final tab in [
+        CapitalMarketTab.hk,
+        CapitalMarketTab.us,
+        CapitalMarketTab.crypto,
+        CapitalMarketTab.quant,
+        CapitalMarketTab.watchlist,
+      ]) {
         await store.capital.setTab(tab);
         await tester.pump();
+        if (tab == CapitalMarketTab.crypto) {
+          expect(find.textContaining('BTC'), findsWidgets);
+        }
+        if (tab == CapitalMarketTab.quant) {
+          expect(find.textContaining('Paper'), findsWidgets);
+        }
         expect(tester.takeException(), isNull);
       }
     });

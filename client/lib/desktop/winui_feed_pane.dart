@@ -4,9 +4,11 @@ import 'package:flutter/services.dart';
 import '../core/fluid_motion.dart';
 import '../core/models.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../state/workspace_store.dart';
 import '../widgets/score_tier_badge.dart';
 import '../widgets/sliding_category_bar.dart';
+import '../widgets/stock_watchlist_dialog.dart';
 import 'winui_controls.dart';
 
 /// WinUI 3 Desktop Live Feed Pane (380px elevated rounded layer panel).
@@ -191,9 +193,28 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                   mode: store.intelFeedMode,
                   hasLiveUnread: store.unreadLiveNavDot && isFirsthand,
                   hasFirsthandUnread: store.unreadFirsthandNavDot && !isFirsthand,
+                  reducedMotion: store.reducedMotion,
                   onSelect: store.setIntelFeedMode,
                 ),
                 const Spacer(),
+                if (isFirsthand) ...[
+                  WinButton(
+                    variant: WinButtonVariant.subtle,
+                    height: 28,
+                    icon: Icons.candlestick_chart_outlined,
+                    label: store.stockWatchlist.isNotEmpty
+                        ? '自选 ${store.stockWatchlist.length}'
+                        : '关注股票',
+                    tooltip: '管理一手源关注股票池（仅推自选股）',
+                    onPressed: () => showStockWatchlistManager(
+                      context,
+                      store,
+                      isDesktop: true,
+                      onShowToast: widget.onShowToast,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                ],
                 WinButton(
                   variant: WinButtonVariant.subtle,
                   height: 28,
@@ -218,46 +239,71 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
             ),
           ),
 
-          // 2. Dedicated 28px SelectorBar Row
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: t.borderSubtle)),
-            ),
-            child: isFirsthand
-                ? SlidingPillTabBar<FirsthandFilterTab>(
-                    values: FirsthandFilterTab.values,
-                    activeValue: store.firsthandTab,
-                    labelOf: (tab) => tab.label,
-                    reducedMotion: store.reducedMotion,
-                    isDesktop: true,
-                    onSelect: (tab) => store.setFirsthandTab(tab),
-                  )
-                : SlidingCategoryBar(
-                    activeTab: store.liveTab,
-                    reducedMotion: store.reducedMotion,
-                    isDesktop: true,
-                    onSelect: (tab) => store.setLiveTab(tab),
-                  ),
-          ),
-
-          if (!isFirsthand && store.loadError != null)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              color: t.danger.withValues(alpha: 0.08),
-              child: Text(
-                store.loadError!,
-                style: TextStyle(fontSize: 12, color: t.danger),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-
-          // 3. Feed List + Floating Anti-Jump Pill
+          // 2+3. Animated Mode Content (`全部实时` ↔ `一手源`)
           Expanded(
-            child: Stack(
+            child: ClipRect(
+              child: AnimatedSwitcher(
+                duration: store.reducedMotion ? Duration.zero : const Duration(milliseconds: 220),
+                switchInCurve: MotionPhysics.fluentStandard,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, anim) {
+                  if (store.reducedMotion) return child;
+                  final entering = child.key == ValueKey<IntelFeedMode>(store.intelFeedMode);
+                  final fromRight = store.intelFeedMode == IntelFeedMode.firsthand;
+                  final beginOffset = entering
+                      ? Offset(fromRight ? 0.05 : -0.05, 0)
+                      : Offset(fromRight ? -0.05 : 0.05, 0);
+                  return FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(
+                      position: Tween<Offset>(begin: beginOffset, end: Offset.zero).animate(anim),
+                      child: child,
+                    ),
+                  );
+                },
+                child: Column(
+                  key: ValueKey<IntelFeedMode>(store.intelFeedMode),
+                  children: [
+                    // 2. Dedicated 28px SelectorBar Row
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: t.borderSubtle)),
+                      ),
+                      child: isFirsthand
+                          ? SlidingPillTabBar<FirsthandFilterTab>(
+                              values: FirsthandFilterTab.values,
+                              activeValue: store.firsthandTab,
+                              labelOf: (tab) => tab.label,
+                              reducedMotion: store.reducedMotion,
+                              isDesktop: true,
+                              onSelect: (tab) => store.setFirsthandTab(tab),
+                            )
+                          : SlidingCategoryBar(
+                              activeTab: store.liveTab,
+                              reducedMotion: store.reducedMotion,
+                              isDesktop: true,
+                              onSelect: (tab) => store.setLiveTab(tab),
+                            ),
+                    ),
+
+                    if (!isFirsthand && store.loadError != null)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                        color: t.danger.withValues(alpha: 0.08),
+                        child: Text(
+                          store.loadError!,
+                          style: TextStyle(fontSize: 12, color: t.danger),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+
+                    // 3. Feed List + Floating Anti-Jump Pill
+                    Expanded(
+                      child: Stack(
               children: [
                 if (events.isEmpty)
                   Center(
@@ -391,6 +437,11 @@ class _WinUIFeedPaneState extends State<WinUIFeedPane> {
                     ),
                   ),
               ],
+            ),
+          ),
+                  ],
+                ),
+              ),
             ),
           ),
         ],
@@ -660,44 +711,74 @@ class _WinUIModeSwitcher extends StatelessWidget {
     required this.mode,
     required this.hasLiveUnread,
     required this.hasFirsthandUnread,
+    required this.reducedMotion,
     required this.onSelect,
   });
 
   final IntelFeedMode mode;
   final bool hasLiveUnread;
   final bool hasFirsthandUnread;
+  final bool reducedMotion;
   final ValueChanged<IntelFeedMode> onSelect;
+
+  static const double _slotW = 90.0;
 
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
+    final isFirsthand = mode == IntelFeedMode.firsthand;
+    final slideDur = reducedMotion ? Duration.zero : MotionPhysics.winuiSelectorSlide;
+
     return Container(
       height: 30,
+      width: _slotW * 2 + 7,
       padding: const EdgeInsets.all(2.5),
       decoration: BoxDecoration(
         color: t.surfaceLow,
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: t.borderSubtle),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
+      child: Stack(
         children: [
-          _buildSegment(
-            context,
-            label: '全部实时',
-            icon: Icons.bolt_rounded,
-            selected: mode == IntelFeedMode.all,
-            showDot: hasLiveUnread,
-            onTap: () => onSelect(IntelFeedMode.all),
+          AnimatedAlign(
+            duration: slideDur,
+            curve: MotionPhysics.fluentStandard,
+            alignment: isFirsthand ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: _slotW,
+              height: double.infinity,
+              decoration: BoxDecoration(
+                color: t.cardBg,
+                borderRadius: BorderRadius.circular(4),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 3,
+                    offset: const Offset(0, 1),
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(width: 2),
-          _buildSegment(
-            context,
-            label: '一手源',
-            icon: Icons.sensors_rounded,
-            selected: mode == IntelFeedMode.firsthand,
-            showDot: hasFirsthandUnread,
-            onTap: () => onSelect(IntelFeedMode.firsthand),
+          Row(
+            children: [
+              _buildSegment(
+                context,
+                label: '全部实时',
+                icon: Icons.bolt_rounded,
+                selected: !isFirsthand,
+                showDot: hasLiveUnread,
+                onTap: () => onSelect(IntelFeedMode.all),
+              ),
+              _buildSegment(
+                context,
+                label: '一手源',
+                icon: Icons.sensors_rounded,
+                selected: isFirsthand,
+                showDot: hasFirsthandUnread,
+                onTap: () => onSelect(IntelFeedMode.firsthand),
+              ),
+            ],
           ),
         ],
       ),
@@ -718,25 +799,11 @@ class _WinUIModeSwitcher extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          decoration: BoxDecoration(
-            color: selected ? t.cardBg : Colors.transparent,
-            borderRadius: BorderRadius.circular(4),
-            boxShadow: selected
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.06),
-                      blurRadius: 3,
-                      offset: const Offset(0, 1),
-                    ),
-                  ]
-                : null,
-          ),
-          alignment: Alignment.center,
+        child: SizedBox(
+          width: _slotW,
+          height: double.infinity,
           child: Row(
-            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon, size: 13.5, color: selected ? t.accent : t.textSecondary),
               const SizedBox(width: 4),
@@ -745,6 +812,7 @@ class _WinUIModeSwitcher extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: selected ? t.wSemiBold : t.wMedium,
+                  fontVariations: selected ? t.varSemiBold : t.varMedium,
                   color: selected ? t.textPrimary : t.textSecondary,
                 ),
               ),

@@ -9,7 +9,9 @@ import '../mobile/m3_sheets.dart';
 import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import 'capital_cn_tab.dart';
+import 'capital_crypto_tab.dart';
 import 'capital_hk_tab.dart';
+import 'capital_quant_tab.dart';
 import 'capital_us_tab.dart';
 import 'capital_watchlist_tab.dart';
 import '../widgets/sliding_category_bar.dart';
@@ -47,6 +49,7 @@ class _CapitalViewState extends State<CapitalView> {
       (value: 'cn', label: '同步 A 股 ETF (官方份额/申赎)', badge: 'A股'),
       (value: 'hk', label: '同步港股南向 + CCASS', badge: '港股'),
       (value: 'us', label: '同步美股 SEC 13F', badge: '美股'),
+      (value: 'crypto', label: '同步加密资金 (OKX / Hyperliquid / DeFiLlama)', badge: '加密'),
       (value: 'all', label: '三地全量官方同步', badge: '全量'),
     ];
     final cur = widget.capital.activeTab.syncMarketKey;
@@ -78,7 +81,8 @@ class _CapitalViewState extends State<CapitalView> {
           'cn' => '已触发 A 股 ETF 官方同步任务',
           'hk' => '已触发港股南向/CCASS 官方同步任务',
           'us' => '已触发美股 SEC 13F 同步任务',
-          _ => '已触发三地全量官方同步任务',
+          'crypto' => '已触发加密资金全网数据同步任务',
+          _ => '已触发全市场资金同步任务',
         },
       );
     } catch (e) {
@@ -138,13 +142,13 @@ class _CapitalViewState extends State<CapitalView> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
-                                  '正在同步 ${activeProg.market.toUpperCase()} · ${activeProg.stage}'
-                                  '${activeProg.total > 0 ? ' (${activeProg.current}/${activeProg.total})' : ''}',
+                                  _formatProgressText(activeProg),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: t.wSemiBold,
+                                    fontVariations: t.varSemiBold,
                                     color: t.accent,
                                   ),
                                 ),
@@ -216,6 +220,16 @@ class _CapitalViewState extends State<CapitalView> {
                         isDesktop: widget.isDesktop,
                         onShowToast: widget.onShowToast,
                       ),
+                    CapitalMarketTab.crypto => CapitalCryptoTab(
+                        capital: cap,
+                        isDesktop: widget.isDesktop,
+                        onShowToast: widget.onShowToast,
+                      ),
+                    CapitalMarketTab.quant => CapitalQuantTab(
+                        capital: cap,
+                        isDesktop: widget.isDesktop,
+                        onShowToast: widget.onShowToast,
+                      ),
                     CapitalMarketTab.watchlist => CapitalWatchlistTab(
                         capital: cap,
                         isDesktop: widget.isDesktop,
@@ -231,6 +245,25 @@ class _CapitalViewState extends State<CapitalView> {
     );
   }
 
+  String _formatProgressText(CapitalSyncProgress p) {
+    final name = capitalMarketDisplayName(p.market);
+    final stage = p.stage.trim();
+    final stepPart = p.total > 0 ? ' (${p.current}/${p.total})' : '';
+    var etaPart = ' · 预计耗时 ${capitalMarketEtaHint(p.market)}';
+    if (p.startedAt > 0) {
+      final elapsed = (DateTime.now().millisecondsSinceEpoch ~/ 1000) - p.startedAt;
+      if (elapsed >= 2) {
+        if (p.percent >= 12 && p.percent < 99) {
+          final rem = ((elapsed * (100 - p.percent)) / p.percent).round().clamp(1, 300);
+          etaPart = ' · 已耗时 ${elapsed}s / 预计剩余 ~${rem}s';
+        } else {
+          etaPart = ' · 已耗时 ${elapsed}s（${capitalMarketEtaHint(p.market)}）';
+        }
+      }
+    }
+    return '正在更新$name · $stage$stepPart$etaPart';
+  }
+
   Widget _buildHeader(
     BuildContext context,
     IntelDesignTokens t,
@@ -242,8 +275,8 @@ class _CapitalViewState extends State<CapitalView> {
     final statusBadge = ov != null && ov.statuses.isNotEmpty
         ? ov.statuses
             .where((s) => s.dataAsOf.isNotEmpty)
-            .map((s) => '${s.market.toUpperCase()} ${s.dataAsOf}')
-            .take(2)
+            .map((s) => '${capitalMarketShortLabel(s.market)} ${s.dataAsOf}')
+            .take(3)
             .join(' · ')
         : '';
 

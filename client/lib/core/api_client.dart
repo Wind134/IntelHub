@@ -8,6 +8,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'capital_models.dart';
 import 'models.dart';
+import 'quant_models.dart';
 import 'url_safety.dart';
 
 class IntelApiClient {
@@ -514,6 +515,53 @@ class IntelApiClient {
     return _decodeJsonObject(resp);
   }
 
+  Future<List<StockWatchItem>> fetchStockWatchlist() async {
+    final resp = await _http
+        .get(Uri.parse('$_cleanBase/api/v1/watchlist/stocks'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    final data = _decodeJsonObject(resp);
+    return ((data['items'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => StockWatchItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<StockWatchItem> addStockWatchItem({
+    required String symbol,
+    String market = '',
+    String name = '',
+  }) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/watchlist/stocks'),
+          headers: _headers,
+          body: jsonEncode({
+            'symbol': symbol.trim(),
+            if (market.trim().isNotEmpty) 'market': market.trim(),
+            if (name.trim().isNotEmpty) 'name': name.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return StockWatchItem.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<void> deleteStockWatchItem({required String market, required String symbol}) async {
+    final m = Uri.encodeComponent(market.trim());
+    final s = Uri.encodeComponent(symbol.trim());
+    final resp = await _http
+        .delete(Uri.parse('$_cleanBase/api/v1/watchlist/stocks/$m/$s'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
   /// Streams SSE token deltas using a dedicated fresh HTTP client per request (eliminates
   /// stale keep-alive socket drops after sleep / Wi-Fi↔5G switch) with automatic 1-time retry.
   Stream<String> streamAsk({
@@ -635,6 +683,15 @@ class IntelApiClient {
     return HKStockDetailPayload.fromJson(await _capitalGet('/api/v1/capital/hk/stocks/$safeCode'));
   }
 
+  Future<CryptoOverviewPayload> fetchCapitalCryptoOverview() async {
+    return CryptoOverviewPayload.fromJson(await _capitalGet('/api/v1/capital/crypto/overview'));
+  }
+
+  Future<CryptoSymbolDetailPayload> fetchCapitalCryptoDetail(String symbol) async {
+    final safeSym = Uri.encodeComponent(symbol.trim().toUpperCase());
+    return CryptoSymbolDetailPayload.fromJson(await _capitalGet('/api/v1/capital/crypto/$safeSym'));
+  }
+
   Future<USOverviewPayload> fetchCapitalUSOverview() async {
     return USOverviewPayload.fromJson(await _capitalGet('/api/v1/capital/us/overview'));
   }
@@ -723,6 +780,52 @@ class IntelApiClient {
         )
         .timeout(const Duration(seconds: 12));
     if (resp.statusCode != 200 && resp.statusCode != 202) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Quant Sidecar Control Plane (/api/v1/quant/*)
+  // ---------------------------------------------------------------------------
+
+  Future<QuantOverviewPayload> fetchQuantOverview() async {
+    return QuantOverviewPayload.fromJson(await _capitalGet('/api/v1/quant/overview'));
+  }
+
+  Future<QuantRiskPolicy> updateQuantRisk(QuantRiskPolicy policy) async {
+    final resp = await _http
+        .patch(
+          Uri.parse('$_cleanBase/api/v1/quant/risk'),
+          headers: _headers,
+          body: jsonEncode(policy.toJson()),
+        )
+        .timeout(const Duration(seconds: 12));
+    return QuantRiskPolicy.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<QuantRiskPolicy> setQuantKillSwitch(bool active) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/kill-switch'),
+          headers: _headers,
+          body: jsonEncode({'active': active}),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = _decodeJsonObject(resp);
+    return QuantRiskPolicy.fromJson(
+      data['policy'] is Map ? Map<String, dynamic>.from(data['policy'] as Map) : const {},
+    );
+  }
+
+  Future<void> sendQuantControl(String action) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/control'),
+          headers: _headers,
+          body: jsonEncode({'action': action}),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
       throw HttpException(_extractErrorMessage(resp));
     }
   }

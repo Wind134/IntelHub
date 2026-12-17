@@ -88,12 +88,18 @@ class IntelEvent {
   }
 
   bool get isFirsthand {
+    if (eventCode.startsWith('CAP-')) return true;
     final s = sourceName.trim().toLowerCase();
     if (s.startsWith('一手')) return true;
-    return s == 'finnhub_ws' ||
+    return s == 'finnhub:ws' ||
+        s == 'finnhub:news' ||
+        s == 'finnhub_ws' ||
         s == 'finnhub' ||
         s == 'cisa-kev' ||
         s == 'usgs-m6' ||
+        s.contains('okx') ||
+        s.contains('form 4') ||
+        s.contains('日本央行') ||
         s.endsWith('-status');
   }
 
@@ -657,6 +663,7 @@ class NotificationPolicy {
   final bool enableFeishu;
   final bool enableVerificationPush;
   final bool enableDailyDigest;
+  final String pushSourceScope; // firsthand_plus_p1 | firsthand_only | all
 
   const NotificationPolicy({
     required this.minPushScore,
@@ -664,6 +671,7 @@ class NotificationPolicy {
     required this.enableFeishu,
     required this.enableVerificationPush,
     required this.enableDailyDigest,
+    this.pushSourceScope = 'firsthand_plus_p1',
   });
 
   factory NotificationPolicy.fromJson(Map<String, dynamic> j) => NotificationPolicy(
@@ -674,7 +682,19 @@ class NotificationPolicy {
         enableFeishu: (j['enable_feishu'] as bool?) ?? true,
         enableVerificationPush: (j['enable_verification_push'] as bool?) ?? true,
         enableDailyDigest: (j['enable_daily_digest'] as bool?) ?? true,
+        pushSourceScope: _normalizePushScope(j['push_source_scope']?.toString()),
       );
+
+  static String _normalizePushScope(String? raw) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'firsthand_only':
+        return 'firsthand_only';
+      case 'all':
+        return 'all';
+      default:
+        return 'firsthand_plus_p1';
+    }
+  }
 
   Map<String, dynamic> toJson() => {
         'min_push_score': minPushScore,
@@ -682,5 +702,34 @@ class NotificationPolicy {
         'enable_feishu': enableFeishu,
         'enable_verification_push': enableVerificationPush,
         'enable_daily_digest': enableDailyDigest,
+        'push_source_scope': pushSourceScope,
       };
+}
+
+class StockWatchItem {
+  final String market; // us | hk | cn
+  final String symbol;
+  final String name;
+  final int createdAt;
+
+  const StockWatchItem({
+    required this.market,
+    required this.symbol,
+    required this.name,
+    this.createdAt = 0,
+  });
+
+  String get marketLabel => switch (market) {
+        'us' => '美股',
+        'hk' => '港股',
+        'cn' => 'A股',
+        _ => market.toUpperCase(),
+      };
+
+  factory StockWatchItem.fromJson(Map<String, dynamic> j) => StockWatchItem(
+        market: (j['market'] as String?) ?? 'us',
+        symbol: (j['symbol'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+      );
 }

@@ -392,6 +392,14 @@ CREATE TABLE IF NOT EXISTS event_articles (
     translated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_event_articles_fetched ON event_articles(fetched_at DESC);
+
+CREATE TABLE IF NOT EXISTS user_stock_watchlist (
+    market     TEXT NOT NULL,
+    symbol     TEXT NOT NULL,
+    name       TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (market, symbol)
+);
 `
 	if _, err := s.writeDB.Exec(schema); err != nil {
 		return err
@@ -1418,6 +1426,68 @@ func (s *Store) ListFCMDevices(ctx context.Context) ([]model.ClientDevice, error
 		list = append(list, d)
 	}
 	return list, rows.Err()
+}
+
+// ListStockWatchlist returns user-customized stock symbols across US/HK/CN firsthand feeds.
+func (s *Store) ListStockWatchlist(ctx context.Context) ([]model.StockWatchItem, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT market, symbol, name, created_at
+		FROM user_stock_watchlist
+		ORDER BY created_at DESC, market ASC, symbol ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []model.StockWatchItem
+	for rows.Next() {
+		var it model.StockWatchItem
+		if err := rows.Scan(&it.Market, &it.Symbol, &it.Name, &it.CreatedAt); err != nil {
+			return nil, err
+		}
+		list = append(list, it)
+	}
+	return list, rows.Err()
+}
+
+// UpsertStockWatchItem adds or updates a custom watched stock symbol.
+func (s *Store) UpsertStockWatchItem(ctx context.Context, item model.StockWatchItem) (model.StockWatchItem, error) {
+	m, sym := model.NormalizeStockSymbol(item.Market, item.Symbol)
+	if sym == "" {
+		return model.StockWatchItem{}, fmt.Errorf("symbol is required")
+	}
+	name := strings.TrimSpace(item.Name)
+	now := time.Now().Unix()
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, `
+		INSERT INTO user_stock_watchlist (market, symbol, name, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(market, symbol) DO UPDATE SET
+			name = CASE WHEN excluded.name != '' THEN excluded.name ELSE user_stock_watchlist.name END
+	`, m, sym, name, now)
+	if err != nil {
+		return model.StockWatchItem{}, err
+	}
+	return model.StockWatchItem{
+		Market:    m,
+		Symbol:    sym,
+		Name:      name,
+		CreatedAt: now,
+	}, nil
+}
+
+// DeleteStockWatchItem removes a watched stock symbol.
+func (s *Store) DeleteStockWatchItem(ctx context.Context, market, symbol string) error {
+	m, sym := model.NormalizeStockSymbol(market, symbol)
+	if sym == "" {
+		return fmt.Errorf("symbol is required")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writeDB.ExecContext(ctx, `DELETE FROM user_stock_watchlist WHERE market = ? AND symbol = ?`, m, sym)
+	return err
 }
 
 // GetSourceState retrieves cursor and ETag state for a collector source.

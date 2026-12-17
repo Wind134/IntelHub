@@ -50,12 +50,24 @@ enum LiveFilterTab {
 
 enum FirsthandFilterTab {
   all('全部'),
-  macro('央行宏观'),
+  macro('宏观突发'),
   exchange('停牌公告'),
+  crypto('加密'),
   tech('AI与科技');
 
   const FirsthandFilterTab(this.label);
   final String label;
+
+  static bool _isTechOrInfraSource(String src) =>
+      src.contains('openai') ||
+      src.contains('deepmind') ||
+      src.contains('nvidia') ||
+      src.contains('huggingface') ||
+      src.contains('releases') ||
+      src.contains('hn') ||
+      src.contains('hacker news') ||
+      src.contains('status') ||
+      src.contains('cisa');
 
   bool matches(IntelEvent ev) {
     if (!ev.isFirsthand) return false;
@@ -64,29 +76,45 @@ enum FirsthandFilterTab {
       case FirsthandFilterTab.all:
         return true;
       case FirsthandFilterTab.macro:
+        if (_isTechOrInfraSource(src) ||
+            FirsthandFilterTab.exchange._matchesSource(src) ||
+            FirsthandFilterTab.crypto._matchesSource(src)) {
+          return false;
+        }
         return src.contains('美联储') ||
             src.contains('劳工统计') ||
             src.contains('欧洲央行') ||
+            src.contains('日本央行') ||
+            src.contains('白宫') ||
             src.contains('polymarket') ||
             src.contains('usgs') ||
-            src.contains('cisa') ||
             ev.category == 'world';
+      case FirsthandFilterTab.exchange:
+        return _matchesSource(src);
+      case FirsthandFilterTab.crypto:
+        return _matchesSource(src);
+      case FirsthandFilterTab.tech:
+        return _isTechOrInfraSource(src) ||
+            ev.category == 'ai' ||
+            ev.category == 'bigtech';
+    }
+  }
+
+  bool _matchesSource(String src) {
+    switch (this) {
       case FirsthandFilterTab.exchange:
         return src.contains('nasdaq') ||
             src.contains('sec') ||
             src.contains('港交所') ||
             src.contains('巨潮') ||
             src.contains('finnhub');
-      case FirsthandFilterTab.tech:
-        return src.contains('openai') ||
-            src.contains('deepmind') ||
-            src.contains('nvidia') ||
-            src.contains('huggingface') ||
-            src.contains('releases') ||
-            src.contains('hn') ||
-            src.contains('status') ||
-            ev.category == 'ai' ||
-            ev.category == 'bigtech';
+      case FirsthandFilterTab.crypto:
+        return src.contains('okx') ||
+            src.contains('币安') ||
+            src.contains('加密') ||
+            src.contains('稳定币');
+      default:
+        return false;
     }
   }
 }
@@ -334,13 +362,16 @@ class IntelWorkspaceStore extends ChangeNotifier {
   bool retryingFcm = false;
   bool testingFcm = false;
 
-  // Server Global Notification Policy
+  // Server Global Notification Policy & Custom Stock Watchlist
   int serverMinScore = 8;
   Set<String> serverNotifyCategories = {'finance', 'ai', 'bigtech', 'world'};
   bool serverEnableFeishu = true;
   bool serverEnableVerify = true;
   bool serverEnableDailyDigest = true;
+  String serverPushSourceScope = 'firsthand_plus_p1';
   bool savingNotifyPolicy = false;
+  List<StockWatchItem> stockWatchlist = [];
+  bool loadingStockWatchlist = false;
 
   // Internal streaming & sync machinery
   WebSocketChannel? _ws;
@@ -1044,6 +1075,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     unreadLiveNavDot = false;
     unreadFirsthandNavDot = false;
     intelFeedMode = IntelFeedMode.all;
+    stockWatchlist = [];
     capital.reset();
     loadError = null;
     await prefs.remove('last_seen_event_id');
@@ -1090,6 +1122,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     _startLatencyProbe();
     unawaited(loadModelSettings());
     unawaited(loadNotificationPolicy());
+    unawaited(loadStockWatchlist());
     unawaited(syncDeviceToServer());
     if (Platform.isAndroid && androidKeepAlive) {
       await NativeNotifier.instance.startAndroidKeepAlive('实时在线 · 突发秒级监测中');
@@ -1285,6 +1318,10 @@ class IntelWorkspaceStore extends ChangeNotifier {
     if (ev.score < minPushScore) return false;
     if (!localNotifyCategories.contains(ev.category)) return false;
     if (ev.pushStatus == 'cooled_down') return false;
+    if (serverPushSourceScope == 'firsthand_only' && !ev.isFirsthand) return false;
+    if (serverPushSourceScope == 'firsthand_plus_p1' && !ev.isFirsthand && ev.score < 9) {
+      return false;
+    }
     if (!ignoreDedup && _notifiedIds.contains(ev.id)) return false;
     if (quietHoursEnabled && NativeNotifier.isInQuietHours(quietHoursRange)) {
       if (!(criticalBypassQuiet && ev.score >= 9)) {
@@ -1293,6 +1330,9 @@ class IntelWorkspaceStore extends ChangeNotifier {
     }
     return true;
   }
+
+  @visibleForTesting
+  bool shouldFireLocalAlertForTest(IntelEvent ev) => _shouldFireLocalAlert(ev);
 
   Future<void> _syncPersistedNotifiedIds() async {
     try {
@@ -2081,8 +2121,43 @@ class IntelWorkspaceStore extends ChangeNotifier {
       serverEnableFeishu = p.enableFeishu;
       serverEnableVerify = p.enableVerificationPush;
       serverEnableDailyDigest = p.enableDailyDigest;
+      serverPushSourceScope = p.pushSourceScope;
       _safeNotify();
     } catch (_) {}
+  }
+
+  Future<void> loadStockWatchlist() async {
+    if (api.baseUrl.trim().isEmpty) return;
+    loadingStockWatchlist = true;
+    _safeNotify();
+    try {
+      final items = await api.fetchStockWatchlist();
+      if (!_disposed) {
+        stockWatchlist = items;
+      }
+    } catch (_) {
+    } finally {
+      if (!_disposed) {
+        loadingStockWatchlist = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<StockWatchItem> addStockWatchItem({
+    required String symbol,
+    String market = '',
+    String name = '',
+  }) async {
+    final added = await api.addStockWatchItem(symbol: symbol, market: market, name: name);
+    await loadStockWatchlist();
+    return added;
+  }
+
+  Future<void> deleteStockWatchItem({required String market, required String symbol}) async {
+    await api.deleteStockWatchItem(market: market, symbol: symbol);
+    stockWatchlist.removeWhere((w) => w.market == market && w.symbol == symbol);
+    _safeNotify();
   }
 
   Future<String> saveNotificationPolicy() async {
@@ -2098,6 +2173,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
         enableFeishu: serverEnableFeishu,
         enableVerificationPush: serverEnableVerify,
         enableDailyDigest: serverEnableDailyDigest,
+        pushSourceScope: serverPushSourceScope,
       ));
       if (!_disposed) {
         serverMinScore = updated.minPushScore;
@@ -2105,6 +2181,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
         serverEnableFeishu = updated.enableFeishu;
         serverEnableVerify = updated.enableVerificationPush;
         serverEnableDailyDigest = updated.enableDailyDigest;
+        serverPushSourceScope = updated.pushSourceScope;
       }
       return '全局通知策略已热同步至服务端（≥${updated.minPushScore}分推送）';
     } finally {

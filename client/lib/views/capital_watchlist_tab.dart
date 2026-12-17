@@ -30,6 +30,7 @@ class _CapitalWatchlistTabState extends State<CapitalWatchlistTab> {
     (value: 'cn_etf', label: 'A 股核心 ETF (如 510300)', badge: 'A股'),
     (value: 'hk_stock', label: '港股 CCASS 标的 (如 00700)', badge: '港股'),
     (value: 'us_inst', label: '美股 13F 机构 CIK (如 0001067983)', badge: '美股'),
+    (value: 'crypto', label: '加密市场币种 (如 BTC、ETH、SOL、HYPE)', badge: '加密'),
   ];
 
   Future<void> _openAddDialog() async {
@@ -196,6 +197,7 @@ class _CapitalWatchlistTabState extends State<CapitalWatchlistTab> {
                       ('cn_etf', 'A股 ETF'),
                       ('hk_stock', '港股 CCASS'),
                       ('us_inst', '美股 13F 机构'),
+                      ('crypto', '加密资金'),
                     ],
                     value: _marketFilter,
                     onChanged: (v) => setState(() => _marketFilter = v),
@@ -296,6 +298,7 @@ class _CapitalWatchlistTabState extends State<CapitalWatchlistTab> {
         'cn_etf' => 'A股 ETF',
         'hk_stock' => '港股 CCASS',
         'us_inst' => '美股 13F',
+        'crypto' => '加密资金',
         _ => m,
       };
 }

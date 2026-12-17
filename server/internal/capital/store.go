@@ -176,6 +176,47 @@ CREATE TABLE IF NOT EXISTS cap_migrations (
     name       TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS cap_crypto_snapshots (
+    symbol              TEXT PRIMARY KEY,
+    name                TEXT NOT NULL DEFAULT '',
+    category            TEXT NOT NULL DEFAULT '',
+    spot_price_usd      REAL NOT NULL DEFAULT 0,
+    change_24h_pct      REAL NOT NULL DEFAULT 0,
+    spot_vol_24h_usd    REAL NOT NULL DEFAULT 0,
+    binance_price_usd   REAL NOT NULL DEFAULT 0,
+    binance_vol_24h_usd REAL NOT NULL DEFAULT 0,
+    okx_oi_usd          REAL NOT NULL DEFAULT 0,
+    okx_funding_rate    REAL NOT NULL DEFAULT 0,
+    okx_funding_annual  REAL NOT NULL DEFAULT 0,
+    okx_long_short      REAL NOT NULL DEFAULT 0,
+    okx_taker_buy_usd   REAL NOT NULL DEFAULT 0,
+    okx_taker_sell_usd  REAL NOT NULL DEFAULT 0,
+    okx_taker_net_usd   REAL NOT NULL DEFAULT 0,
+    hl_oi_usd           REAL NOT NULL DEFAULT 0,
+    hl_funding_annual   REAL NOT NULL DEFAULT 0,
+    total_oi_usd        REAL NOT NULL DEFAULT 0,
+    signal_tag          TEXT NOT NULL DEFAULT 'normal',
+    updated_at          INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cap_crypto_history (
+    symbol             TEXT NOT NULL,
+    bucket_time        TEXT NOT NULL,
+    spot_price_usd     REAL NOT NULL DEFAULT 0,
+    total_oi_usd       REAL NOT NULL DEFAULT 0,
+    okx_funding_annual REAL NOT NULL DEFAULT 0,
+    okx_taker_net_usd  REAL NOT NULL DEFAULT 0,
+    updated_at         INTEGER NOT NULL,
+    PRIMARY KEY(symbol, bucket_time)
+);
+CREATE INDEX IF NOT EXISTS idx_cap_crypto_hist_bucket ON cap_crypto_history(bucket_time DESC);
+
+CREATE TABLE IF NOT EXISTS cap_crypto_stablecoins (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    payload_json TEXT NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
 `
 	r.st.LockWrite()
 	_, err := r.st.WriteDB().Exec(schema)
@@ -336,10 +377,25 @@ func (r *Repo) seedDefaults(ctx context.Context) error {
 		{Market: "hk_stock", Code: "02800", Name: "盈富基金", Category: "港股宽基ETF", Exchange: "HK"},
 	}
 
-	all := make([]WatchItem, 0, len(cnETFs)+len(usInsts)+len(hkStocks))
+	// 4. 加密市场核心主力监控池（OKX V5 + Binance Vision + Hyperliquid 零代理全网覆盖）
+	cryptos := []WatchItem{
+		{Market: "crypto", Code: "BTC", Name: "Bitcoin (BTC)", Category: "核心主流", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "ETH", Name: "Ethereum (ETH)", Category: "核心主流", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "SOL", Name: "Solana (SOL)", Category: "Layer1", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "BNB", Name: "BNB", Category: "平台公链", Exchange: "OKX/BN"},
+		{Market: "crypto", Code: "XRP", Name: "XRP", Category: "支付结算", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "DOGE", Name: "Dogecoin (DOGE)", Category: "高Beta", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "SUI", Name: "Sui (SUI)", Category: "Layer1", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "AVAX", Name: "Avalanche (AVAX)", Category: "Layer1", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "LINK", Name: "Chainlink (LINK)", Category: "预言机", Exchange: "OKX/HL"},
+		{Market: "crypto", Code: "HYPE", Name: "Hyperliquid (HYPE)", Category: "DEX龙头", Exchange: "OKX/HL"},
+	}
+
+	all := make([]WatchItem, 0, len(cnETFs)+len(usInsts)+len(hkStocks)+len(cryptos))
 	all = append(all, cnETFs...)
 	all = append(all, usInsts...)
 	all = append(all, hkStocks...)
+	all = append(all, cryptos...)
 
 	r.st.LockWrite()
 	tx, err := r.st.WriteDB().BeginTx(ctx, nil)
@@ -420,6 +476,14 @@ func (r *Repo) UpsertWatchItem(ctx context.Context, w WatchItem) error {
 		w.Exchange = "HK"
 	case "cn_etf":
 		w.Exchange = inferCNETFExchange(w.Code)
+	case "crypto":
+		w.Code = NormalizeCryptoSymbol(w.Code)
+		if w.Code == "" {
+			return fmt.Errorf("invalid crypto symbol")
+		}
+		if w.Exchange == "" {
+			w.Exchange = "OKX/HL"
+		}
 	default:
 		return fmt.Errorf("unsupported market: %s", w.Market)
 	}
@@ -450,6 +514,16 @@ func (r *Repo) UpsertWatchItem(ctx context.Context, w WatchItem) error {
 }
 
 func (r *Repo) DeleteWatchItem(ctx context.Context, market, code string) error {
+	market = strings.TrimSpace(market)
+	code = strings.TrimSpace(code)
+	switch market {
+	case "crypto":
+		code = NormalizeCryptoSymbol(code)
+	case "us_inst":
+		code = padCIK(code)
+	case "hk_stock":
+		code = padHKCode(code)
+	}
 	r.st.LockWrite()
 	defer r.st.UnlockWrite()
 	_, err := r.st.WriteDB().ExecContext(ctx, `UPDATE cap_watchlist SET enabled = 0 WHERE market = ? AND code = ?`, market, code)
@@ -1320,4 +1394,206 @@ func maxInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// NormalizeCryptoSymbol canonicalizes user-entered crypto symbols (e.g. "btcusdt" / "BTC-USDT" -> "BTC").
+func NormalizeCryptoSymbol(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	s = strings.TrimSuffix(s, "-USDT-SWAP")
+	s = strings.TrimSuffix(s, "-USDT")
+	s = strings.TrimSuffix(s, "/USDT")
+	if len(s) > 4 && strings.HasSuffix(s, "USDT") {
+		s = strings.TrimSuffix(s, "USDT")
+	}
+	s = strings.TrimSpace(s)
+	return s
+}
+
+func (r *Repo) UpsertCryptoSnapshot(ctx context.Context, snap CryptoMarketSnapshot) error {
+	snap.Symbol = NormalizeCryptoSymbol(snap.Symbol)
+	if snap.Symbol == "" {
+		return fmt.Errorf("crypto symbol required")
+	}
+	if snap.UpdatedAt == 0 {
+		snap.UpdatedAt = time.Now().Unix()
+	}
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	_, err := r.st.WriteDB().ExecContext(ctx, `
+		INSERT INTO cap_crypto_snapshots (
+			symbol, name, category, spot_price_usd, change_24h_pct, spot_vol_24h_usd,
+			binance_price_usd, binance_vol_24h_usd, okx_oi_usd, okx_funding_rate, okx_funding_annual,
+			okx_long_short, okx_taker_buy_usd, okx_taker_sell_usd, okx_taker_net_usd,
+			hl_oi_usd, hl_funding_annual, total_oi_usd, signal_tag, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(symbol) DO UPDATE SET
+			name = excluded.name,
+			category = excluded.category,
+			spot_price_usd = excluded.spot_price_usd,
+			change_24h_pct = excluded.change_24h_pct,
+			spot_vol_24h_usd = excluded.spot_vol_24h_usd,
+			binance_price_usd = excluded.binance_price_usd,
+			binance_vol_24h_usd = excluded.binance_vol_24h_usd,
+			okx_oi_usd = excluded.okx_oi_usd,
+			okx_funding_rate = excluded.okx_funding_rate,
+			okx_funding_annual = excluded.okx_funding_annual,
+			okx_long_short = excluded.okx_long_short,
+			okx_taker_buy_usd = excluded.okx_taker_buy_usd,
+			okx_taker_sell_usd = excluded.okx_taker_sell_usd,
+			okx_taker_net_usd = excluded.okx_taker_net_usd,
+			hl_oi_usd = excluded.hl_oi_usd,
+			hl_funding_annual = excluded.hl_funding_annual,
+			total_oi_usd = excluded.total_oi_usd,
+			signal_tag = excluded.signal_tag,
+			updated_at = excluded.updated_at
+	`, snap.Symbol, snap.Name, snap.Category, snap.SpotPriceUSD, snap.Change24hPct, snap.SpotVol24hUSD,
+		snap.BinancePriceUSD, snap.BinanceVol24hUSD, snap.OKXOIUSD, snap.OKXFundingRate, snap.OKXFundingAnnual,
+		snap.OKXLongShort, snap.OKXTakerBuyUSD, snap.OKXTakerSellUSD, snap.OKXTakerNetUSD,
+		snap.HLOIUSD, snap.HLFundingAnnual, snap.TotalOIUSD, snap.SignalTag, snap.UpdatedAt)
+	return err
+}
+
+func (r *Repo) ListCryptoSnapshots(ctx context.Context) ([]CryptoMarketSnapshot, error) {
+	rows, err := r.st.ReadDB().QueryContext(ctx, `
+		SELECT s.symbol, s.name, s.category, s.spot_price_usd, s.change_24h_pct, s.spot_vol_24h_usd,
+		       s.binance_price_usd, s.binance_vol_24h_usd, s.okx_oi_usd, s.okx_funding_rate, s.okx_funding_annual,
+		       s.okx_long_short, s.okx_taker_buy_usd, s.okx_taker_sell_usd, s.okx_taker_net_usd,
+		       s.hl_oi_usd, s.hl_funding_annual, s.total_oi_usd, s.signal_tag, s.updated_at
+		FROM cap_crypto_snapshots s
+		WHERE EXISTS (
+			SELECT 1 FROM cap_watchlist w WHERE w.market = 'crypto' AND w.code = s.symbol AND w.enabled = 1
+		) OR NOT EXISTS (SELECT 1 FROM cap_watchlist w WHERE w.market = 'crypto' AND w.enabled = 1)
+		ORDER BY s.total_oi_usd DESC, s.spot_vol_24h_usd DESC, s.symbol ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CryptoMarketSnapshot
+	for rows.Next() {
+		var c CryptoMarketSnapshot
+		if err := rows.Scan(
+			&c.Symbol, &c.Name, &c.Category, &c.SpotPriceUSD, &c.Change24hPct, &c.SpotVol24hUSD,
+			&c.BinancePriceUSD, &c.BinanceVol24hUSD, &c.OKXOIUSD, &c.OKXFundingRate, &c.OKXFundingAnnual,
+			&c.OKXLongShort, &c.OKXTakerBuyUSD, &c.OKXTakerSellUSD, &c.OKXTakerNetUSD,
+			&c.HLOIUSD, &c.HLFundingAnnual, &c.TotalOIUSD, &c.SignalTag, &c.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repo) GetCryptoSnapshot(ctx context.Context, symbol string) (*CryptoMarketSnapshot, error) {
+	sym := NormalizeCryptoSymbol(symbol)
+	var c CryptoMarketSnapshot
+	err := r.st.ReadDB().QueryRowContext(ctx, `
+		SELECT symbol, name, category, spot_price_usd, change_24h_pct, spot_vol_24h_usd,
+		       binance_price_usd, binance_vol_24h_usd, okx_oi_usd, okx_funding_rate, okx_funding_annual,
+		       okx_long_short, okx_taker_buy_usd, okx_taker_sell_usd, okx_taker_net_usd,
+		       hl_oi_usd, hl_funding_annual, total_oi_usd, signal_tag, updated_at
+		FROM cap_crypto_snapshots WHERE symbol = ?
+	`, sym).Scan(
+		&c.Symbol, &c.Name, &c.Category, &c.SpotPriceUSD, &c.Change24hPct, &c.SpotVol24hUSD,
+		&c.BinancePriceUSD, &c.BinanceVol24hUSD, &c.OKXOIUSD, &c.OKXFundingRate, &c.OKXFundingAnnual,
+		&c.OKXLongShort, &c.OKXTakerBuyUSD, &c.OKXTakerSellUSD, &c.OKXTakerNetUSD,
+		&c.HLOIUSD, &c.HLFundingAnnual, &c.TotalOIUSD, &c.SignalTag, &c.UpdatedAt,
+	)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (r *Repo) InsertCryptoHistory(ctx context.Context, pt CryptoHistoryPoint) error {
+	pt.Symbol = NormalizeCryptoSymbol(pt.Symbol)
+	if pt.Symbol == "" || strings.TrimSpace(pt.BucketTime) == "" {
+		return nil
+	}
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	_, err := r.st.WriteDB().ExecContext(ctx, `
+		INSERT INTO cap_crypto_history (symbol, bucket_time, spot_price_usd, total_oi_usd, okx_funding_annual, okx_taker_net_usd, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(symbol, bucket_time) DO UPDATE SET
+			spot_price_usd = excluded.spot_price_usd,
+			total_oi_usd = excluded.total_oi_usd,
+			okx_funding_annual = excluded.okx_funding_annual,
+			okx_taker_net_usd = excluded.okx_taker_net_usd,
+			updated_at = excluded.updated_at
+	`, pt.Symbol, pt.BucketTime, pt.SpotPriceUSD, pt.TotalOIUSD, pt.OKXFundingAnnual, pt.OKXTakerNetUSD, time.Now().Unix())
+	return err
+}
+
+func (r *Repo) ListCryptoHistory(ctx context.Context, symbol string, limit int) ([]CryptoHistoryPoint, error) {
+	if limit <= 0 {
+		limit = 48
+	}
+	sym := NormalizeCryptoSymbol(symbol)
+	var rows *sql.Rows
+	var err error
+	if sym == "" || sym == "ALL" {
+		rows, err = r.st.ReadDB().QueryContext(ctx, `
+			SELECT bucket_time, 'ALL', AVG(spot_price_usd), SUM(total_oi_usd), AVG(okx_funding_annual), SUM(okx_taker_net_usd)
+			FROM cap_crypto_history
+			WHERE symbol != 'ALL'
+			GROUP BY bucket_time
+			ORDER BY bucket_time DESC
+			LIMIT ?
+		`, limit)
+	} else {
+		rows, err = r.st.ReadDB().QueryContext(ctx, `
+			SELECT bucket_time, symbol, spot_price_usd, total_oi_usd, okx_funding_annual, okx_taker_net_usd
+			FROM cap_crypto_history
+			WHERE symbol = ?
+			ORDER BY bucket_time DESC
+			LIMIT ?
+		`, sym, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []CryptoHistoryPoint
+	for rows.Next() {
+		var p CryptoHistoryPoint
+		if err := rows.Scan(&p.BucketTime, &p.Symbol, &p.SpotPriceUSD, &p.TotalOIUSD, &p.OKXFundingAnnual, &p.OKXTakerNetUSD); err != nil {
+			return nil, err
+		}
+		list = append(list, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Reverse to chronological ascending order for charting
+	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
+		list[i], list[j] = list[j], list[i]
+	}
+	return list, nil
+}
+
+func (r *Repo) SaveCryptoStablecoins(ctx context.Context, payloadJSON string) error {
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	_, err := r.st.WriteDB().ExecContext(ctx, `
+		INSERT INTO cap_crypto_stablecoins (id, payload_json, updated_at)
+		VALUES (1, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			payload_json = excluded.payload_json,
+			updated_at = excluded.updated_at
+	`, payloadJSON, time.Now().Unix())
+	return err
+}
+
+func (r *Repo) LoadCryptoStablecoins(ctx context.Context) (string, error) {
+	var raw string
+	err := r.st.ReadDB().QueryRowContext(ctx, `SELECT payload_json FROM cap_crypto_stablecoins WHERE id = 1`).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return raw, err
 }

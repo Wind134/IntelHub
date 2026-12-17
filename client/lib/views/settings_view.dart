@@ -15,6 +15,7 @@ import '../platform/font_service.dart';
 import '../platform/native_notifier.dart';
 import '../state/workspace_store.dart';
 import '../widgets/ota_update_dialog.dart';
+import '../widgets/stock_watchlist_dialog.dart';
 
 enum _SettingsSectionId {
   appearance('外观与体验', '主题、字体、动效与交互习惯', Icons.palette_outlined, Icons.palette_rounded),
@@ -96,6 +97,18 @@ class _SettingsViewState extends State<SettingsView> {
       widget.store.loadNotificationPolicy();
     }
   }
+
+  static const _pushScopeOptions = <({String value, String label, String? badge})>[
+    (value: 'firsthand_plus_p1', label: '一手源全推 + 二手源 9~10分兜底', badge: '默认'),
+    (value: 'firsthand_only', label: '仅推送一手源与资金异动告警', badge: '极简'),
+    (value: 'all', label: '全量推送（所有到达阈值的新闻）', badge: '全量'),
+  ];
+
+  String _pushScopeLabel(String v) => switch (v) {
+        'firsthand_only' => '仅推一手源',
+        'all' => '全量推送',
+        _ => '一手源 + 9分兜底',
+      };
 
   Future<void> _saveLocalSettings() async {
     setState(() => _savingLocal = true);
@@ -1258,6 +1271,48 @@ class _SettingsViewState extends State<SettingsView> {
       const SizedBox(height: 22),
       _sectionHeading('服务端全局推送策略（热同步）', t),
       WinSettingsRowCard(
+        icon: Icons.filter_alt_outlined,
+        title: '推送信源范围',
+        description: '控制飞书、Android FCM 与客户端弹窗的信源准入规则',
+        trailing: WinPickerTriggerButton(
+          width: 210,
+          label: _pushScopeLabel(store.serverPushSourceScope),
+          onPressed: () async {
+            final picked = await showWinOptionPickerDialog<String>(
+              context: context,
+              title: '选择推送信源范围',
+              subtitle: '保存后将热同步到服务端与多端设备',
+              currentValue: store.serverPushSourceScope,
+              options: _pushScopeOptions,
+            );
+            if (picked != null && mounted) {
+              store.serverPushSourceScope = picked;
+              store.notifyLocalChange();
+            }
+          },
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
+        icon: Icons.candlestick_chart_outlined,
+        title: '一手源关注股票池',
+        description: store.stockWatchlist.isEmpty
+            ? '未指定自选股（当前按默认美/港/A核心池过滤）'
+            : '已关注 ${store.stockWatchlist.length} 只股票（个股公告与异动仅推自选）',
+        trailing: WinButton(
+          variant: WinButtonVariant.standard,
+          height: 30,
+          label: '管理股票池',
+          onPressed: () => showStockWatchlistManager(
+            context,
+            store,
+            isDesktop: true,
+            onShowToast: widget.onShowToast,
+          ),
+        ),
+      ),
+      const SizedBox(height: 6),
+      WinSettingsRowCard(
         icon: Icons.campaign_outlined,
         title: '全局推送评分阈值',
         description: '影响服务端向飞书与移动端的统一触发门槛',
@@ -2093,6 +2148,74 @@ class _SettingsViewState extends State<SettingsView> {
             title: '服务端全局推送策略',
             icon: Icons.campaign_outlined,
             children: [
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () async {
+                  final picked = await showM3OptionPickerSheet<String>(
+                    context: context,
+                    title: '选择推送信源范围',
+                    subtitle: '控制飞书与 Android 推送的信源准入规则',
+                    currentValue: store.serverPushSourceScope,
+                    options: _pushScopeOptions,
+                  );
+                  if (picked != null && mounted) {
+                    store.serverPushSourceScope = picked;
+                    store.notifyLocalChange();
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('推送信源范围', style: TextStyle(fontSize: 14.5)),
+                            Text(
+                              _pushScopeLabel(store.serverPushSourceScope),
+                              style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.chevron_right_rounded, color: t.textSecondary),
+                    ],
+                  ),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => showStockWatchlistManager(
+                  context,
+                  store,
+                  isDesktop: false,
+                  onShowToast: widget.onShowToast,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('一手源关注股票池', style: TextStyle(fontSize: 14.5)),
+                            Text(
+                              store.stockWatchlist.isEmpty
+                                  ? '未配置（按默认核心池）'
+                                  : '已关注 ${store.stockWatchlist.length} 只股票',
+                              style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.chevron_right_rounded, color: t.textSecondary),
+                    ],
+                  ),
+                ),
+              ),
+              const Divider(height: 14),
               Text('全局最低分：≥ ${store.serverMinScore} 分'),
               Slider(
                 min: 5,

@@ -222,6 +222,23 @@ func runServe(args []string) {
 		twCollector.Start(ctx)
 
 		fhCollector := collector.NewFinnhubCollector(cfg.Finnhub, st, engine.ProcessBatch)
+		syncStockWatch := func(sctx context.Context) {
+			feedPoller.InvalidateStockWatchCache()
+			items, err := st.ListStockWatchlist(sctx)
+			if err != nil {
+				return
+			}
+			var usSyms []string
+			for _, it := range items {
+				m, sym := model.NormalizeStockSymbol(it.Market, it.Symbol)
+				if m == "us" && sym != "" {
+					usSyms = append(usSyms, sym)
+				}
+			}
+			fhCollector.SetCustomSymbols(usSyms)
+		}
+		syncStockWatch(ctx)
+		srv.SetOnStockWatchlistChanged(syncStockWatch)
 		fhCollector.Start(ctx)
 
 		// Daily maintenance loop: 21:00 UTC+8 executive digest + 03:30 UTC+8 backup & fingerprint prune.
