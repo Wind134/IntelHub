@@ -50,13 +50,24 @@ enum LiveFilterTab {
 
 enum FirsthandFilterTab {
   all('全部'),
-  macro('央行宏观'),
+  macro('宏观突发'),
   exchange('停牌公告'),
   crypto('加密'),
   tech('AI与科技');
 
   const FirsthandFilterTab(this.label);
   final String label;
+
+  static bool _isTechOrInfraSource(String src) =>
+      src.contains('openai') ||
+      src.contains('deepmind') ||
+      src.contains('nvidia') ||
+      src.contains('huggingface') ||
+      src.contains('releases') ||
+      src.contains('hn') ||
+      src.contains('hacker news') ||
+      src.contains('status') ||
+      src.contains('cisa');
 
   bool matches(IntelEvent ev) {
     if (!ev.isFirsthand) return false;
@@ -65,14 +76,32 @@ enum FirsthandFilterTab {
       case FirsthandFilterTab.all:
         return true;
       case FirsthandFilterTab.macro:
+        if (_isTechOrInfraSource(src) ||
+            FirsthandFilterTab.exchange._matchesSource(src) ||
+            FirsthandFilterTab.crypto._matchesSource(src)) {
+          return false;
+        }
         return src.contains('美联储') ||
             src.contains('劳工统计') ||
             src.contains('欧洲央行') ||
             src.contains('日本央行') ||
+            src.contains('白宫') ||
             src.contains('polymarket') ||
             src.contains('usgs') ||
-            src.contains('cisa') ||
             ev.category == 'world';
+      case FirsthandFilterTab.exchange:
+        return _matchesSource(src);
+      case FirsthandFilterTab.crypto:
+        return _matchesSource(src);
+      case FirsthandFilterTab.tech:
+        return _isTechOrInfraSource(src) ||
+            ev.category == 'ai' ||
+            ev.category == 'bigtech';
+    }
+  }
+
+  bool _matchesSource(String src) {
+    switch (this) {
       case FirsthandFilterTab.exchange:
         return src.contains('nasdaq') ||
             src.contains('sec') ||
@@ -84,16 +113,8 @@ enum FirsthandFilterTab {
             src.contains('币安') ||
             src.contains('加密') ||
             src.contains('稳定币');
-      case FirsthandFilterTab.tech:
-        return src.contains('openai') ||
-            src.contains('deepmind') ||
-            src.contains('nvidia') ||
-            src.contains('huggingface') ||
-            src.contains('releases') ||
-            src.contains('hn') ||
-            src.contains('status') ||
-            ev.category == 'ai' ||
-            ev.category == 'bigtech';
+      default:
+        return false;
     }
   }
 }

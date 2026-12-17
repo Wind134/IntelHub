@@ -99,6 +99,22 @@ void main() {
         FirsthandFilterTab.crypto.matches(_mkEvent(sourceName: '一手 · OKX 公告')),
         isTrue,
       );
+
+      expect(FirsthandFilterTab.macro.label, equals('宏观突发'));
+      final cisaEv = _mkEvent(sourceName: 'cisa-kev', category: 'world');
+      final cfEv = _mkEvent(sourceName: 'cloudflare-status', category: 'world');
+      final hnWorldEv = _mkEvent(sourceName: '一手 · HN 极速热榜', category: 'world');
+      final fedEv = _mkEvent(sourceName: '一手 · 美联储货币政策', category: 'finance');
+      final polyEv = _mkEvent(sourceName: '一手 · Polymarket 赔率异动', category: 'world');
+
+      expect(FirsthandFilterTab.macro.matches(cisaEv), isFalse);
+      expect(FirsthandFilterTab.macro.matches(cfEv), isFalse);
+      expect(FirsthandFilterTab.macro.matches(hnWorldEv), isFalse);
+      expect(FirsthandFilterTab.tech.matches(cisaEv), isTrue);
+      expect(FirsthandFilterTab.tech.matches(cfEv), isTrue);
+      expect(FirsthandFilterTab.tech.matches(hnWorldEv), isTrue);
+      expect(FirsthandFilterTab.macro.matches(fedEv), isTrue);
+      expect(FirsthandFilterTab.macro.matches(polyEv), isTrue);
     });
   });
 

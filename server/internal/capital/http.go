@@ -228,6 +228,8 @@ func (s *WebServer) RegisterAPIRoutes(
 	mux.HandleFunc("GET "+p+"/us/stocks/{symbol}", readWrap(s.handleUSStock))
 	mux.HandleFunc("GET "+p+"/hk/southbound", readWrap(s.handleHKSouthbound))
 	mux.HandleFunc("GET "+p+"/hk/stocks/{code}", readWrap(s.handleHKStockDetail))
+	mux.HandleFunc("GET "+p+"/crypto/overview", readWrap(s.handleCryptoOverview))
+	mux.HandleFunc("GET "+p+"/crypto/{symbol}", readWrap(s.handleCryptoDetail))
 	mux.HandleFunc("GET "+p+"/watchlist", readWrap(s.handleListWatchlist))
 	mux.HandleFunc("POST "+p+"/watchlist", writeJSONWrap(s.handleAddWatchlist))
 	mux.HandleFunc("DELETE "+p+"/watchlist/{market}/{code}", writeNoBodyWrap(s.handleDeleteWatchlist))
@@ -526,19 +528,39 @@ func (s *WebServer) handleOverview(w http.ResponseWriter, r *http.Request) {
 		hkNet1DYi += h.NetFlowHKDYi
 	}
 
+	cryptoSnaps, _ := s.engine.Repo.ListCryptoSnapshots(r.Context())
+	cryptoTotalOI := 0.0
+	cryptoFundingSum := 0.0
+	for _, c := range cryptoSnaps {
+		cryptoTotalOI += c.TotalOIUSD
+		cryptoFundingSum += c.OKXFundingAnnual
+	}
+	cryptoAvgFunding := 0.0
+	if len(cryptoSnaps) > 0 {
+		cryptoAvgFunding = cryptoFundingSum / float64(len(cryptoSnaps))
+	}
+	var cryptoStable CryptoStablecoinOverview
+	if rawStable, err := s.engine.Repo.LoadCryptoStablecoins(r.Context()); err == nil && rawStable != "" {
+		_ = json.Unmarshal([]byte(rawStable), &cryptoStable)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"statuses":        statuses,
 		"progress":        s.engine.SnapshotProgress(),
 		"tushare_enabled": s.engine.CN.ts.Enabled(),
 		"kpi": map[string]any{
-			"cn_gov_total_rmb_yi": cnGovTotalYi,
-			"cn_flow_1d_rmb_yi":   cnFlow1DYi,
-			"cn_surge_count":      cnSurgeCount,
-			"cn_etf_count":        len(cnList),
-			"us_inst_count":       len(usFilings),
-			"us_total_aum_usd":    usTotalUSD,
-			"hk_latest_date":      hkDate,
-			"hk_top50_flow_hkd":   hkNet1DYi,
+			"cn_gov_total_rmb_yi":        cnGovTotalYi,
+			"cn_flow_1d_rmb_yi":          cnFlow1DYi,
+			"cn_surge_count":             cnSurgeCount,
+			"cn_etf_count":               len(cnList),
+			"us_inst_count":              len(usFilings),
+			"us_total_aum_usd":           usTotalUSD,
+			"hk_latest_date":             hkDate,
+			"hk_top50_flow_hkd":          hkNet1DYi,
+			"crypto_total_oi_usd":        cryptoTotalOI,
+			"crypto_stablecoin_mcap_usd": cryptoStable.TotalMcapUSD,
+			"crypto_avg_funding_annual":  cryptoAvgFunding,
+			"crypto_count":               len(cryptoSnaps),
 		},
 	})
 }
@@ -674,6 +696,73 @@ func (s *WebServer) handleHKStockDetail(w http.ResponseWriter, r *http.Request) 
 		"southbound":      sb,
 		"ccass_snapshots": snaps,
 		"top_brokers":     brokers,
+	})
+}
+
+func (s *WebServer) handleCryptoOverview(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
+	items, err := s.engine.Repo.ListCryptoSnapshots(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if items == nil {
+		items = []CryptoMarketSnapshot{}
+	}
+	var stable CryptoStablecoinOverview
+	if rawStable, err := s.engine.Repo.LoadCryptoStablecoins(r.Context()); err == nil && rawStable != "" {
+		_ = json.Unmarshal([]byte(rawStable), &stable)
+	}
+	trend, _ := s.engine.Repo.ListCryptoHistory(r.Context(), "ALL", 48)
+	if trend == nil {
+		trend = []CryptoHistoryPoint{}
+	}
+	asOf := ""
+	if len(items) > 0 && items[0].UpdatedAt > 0 {
+		asOf = time.Unix(items[0].UpdatedAt, 0).In(shanghaiTZ).Format("2006-01-02 15:04")
+	}
+	writeJSON(w, http.StatusOK, CryptoOverviewPayload{
+		Currency:    "USD",
+		AsOf:        asOf,
+		Stablecoins: stable,
+		Items:       items,
+		Trend:       trend,
+	})
+}
+
+func (s *WebServer) handleCryptoDetail(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
+	sym := NormalizeCryptoSymbol(r.PathValue("symbol"))
+	if sym == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid crypto symbol"})
+		return
+	}
+	snap, err := s.engine.Repo.GetCryptoSnapshot(r.Context(), sym)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if snap == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "symbol not found"})
+		return
+	}
+	hist, err := s.engine.Repo.ListCryptoHistory(r.Context(), sym, 72)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if hist == nil {
+		hist = []CryptoHistoryPoint{}
+	}
+	writeJSON(w, http.StatusOK, CryptoSymbolDetailPayload{
+		Item:    *snap,
+		History: hist,
 	})
 }
 

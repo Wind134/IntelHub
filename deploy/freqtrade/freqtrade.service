@@ -1,0 +1,25 @@
+[Unit]
+Description=IntelHub Freqtrade Quant Sidecar (Paper / Dry-Run Default)
+After=network-online.target intel-hub.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/freqtrade
+EnvironmentFile=-%h/.hermes/.env
+EnvironmentFile=-%h/.hermes/intel/.env
+Environment=CRYPTO_PROXY_URL=
+ExecStart=%h/freqtrade/.venv/bin/freqtrade trade \
+  --config %h/freqtrade/config.json \
+  --db-url sqlite:///%h/freqtrade/user_data/tradesv3.sqlite \
+  --strategy-path %h/freqtrade/user_data/strategies \
+  --strategy MultiTimeframeTrendBreakout \
+  --dry-run
+Restart=always
+RestartSec=10
+MemoryMax=512M
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

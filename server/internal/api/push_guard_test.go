@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,5 +310,31 @@ func TestStockWatchlistEndpoints(t *testing.T) {
 	}
 	if len(listResp.Items) != 2 {
 		t.Fatalf("expected 2 items after delete, got %d", len(listResp.Items))
+	}
+
+	// Quant REST endpoints HTTP roundtrip
+	qOv := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/overview", tok, nil)
+	if qOv.Code != http.StatusOK || !strings.Contains(qOv.Body.String(), `"dry_run_only":true`) {
+		t.Fatalf("GET /api/v1/quant/overview failed: %d %s", qOv.Code, qOv.Body.String())
+	}
+	qPatch := doJSONReq(t, h, http.MethodPatch, "/api/v1/quant/risk", tok, map[string]any{
+		"dry_run_only":       true,
+		"max_open_trades":    4,
+		"max_stake_usd":      600,
+		"max_daily_loss_pct": 2.5,
+		"max_drawdown_pct":   9.0,
+		"active_strategy":    "FundingRateMeanReversion",
+		"exchange":           "okx",
+	})
+	if qPatch.Code != http.StatusOK || !strings.Contains(qPatch.Body.String(), "FundingRateMeanReversion") {
+		t.Fatalf("PATCH /api/v1/quant/risk failed: %d %s", qPatch.Code, qPatch.Body.String())
+	}
+	qKS := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/kill-switch", tok, map[string]any{"active": true})
+	if qKS.Code != http.StatusOK || !strings.Contains(qKS.Body.String(), `"kill_switch_active":true`) {
+		t.Fatalf("POST /api/v1/quant/kill-switch failed: %d %s", qKS.Code, qKS.Body.String())
+	}
+	qCtrl := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/control", tok, map[string]any{"action": "start"})
+	if qCtrl.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when starting while kill-switch active, got %d %s", qCtrl.Code, qCtrl.Body.String())
 	}
 }
