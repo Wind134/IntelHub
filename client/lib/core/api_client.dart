@@ -682,6 +682,15 @@ class IntelApiClient {
     return HKStockDetailPayload.fromJson(await _capitalGet('/api/v1/capital/hk/stocks/$safeCode'));
   }
 
+  Future<CryptoOverviewPayload> fetchCapitalCryptoOverview() async {
+    return CryptoOverviewPayload.fromJson(await _capitalGet('/api/v1/capital/crypto/overview'));
+  }
+
+  Future<CryptoSymbolDetailPayload> fetchCapitalCryptoDetail(String symbol) async {
+    final safeSym = Uri.encodeComponent(symbol.trim().toUpperCase());
+    return CryptoSymbolDetailPayload.fromJson(await _capitalGet('/api/v1/capital/crypto/$safeSym'));
+  }
+
   Future<USOverviewPayload> fetchCapitalUSOverview() async {
     return USOverviewPayload.fromJson(await _capitalGet('/api/v1/capital/us/overview'));
   }

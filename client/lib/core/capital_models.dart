@@ -80,6 +80,10 @@ class CapitalKPI {
   final double usTotalAumUsd;
   final String hkLatestDate;
   final double hkTop50FlowHkd;
+  final double cryptoTotalOiUsd;
+  final double cryptoStablecoinMcapUsd;
+  final double cryptoAvgFundingAnnual;
+  final int cryptoCount;
 
   const CapitalKPI({
     required this.cnGovTotalRmbYi,
@@ -90,6 +94,10 @@ class CapitalKPI {
     required this.usTotalAumUsd,
     required this.hkLatestDate,
     required this.hkTop50FlowHkd,
+    this.cryptoTotalOiUsd = 0,
+    this.cryptoStablecoinMcapUsd = 0,
+    this.cryptoAvgFundingAnnual = 0,
+    this.cryptoCount = 0,
   });
 
   factory CapitalKPI.fromJson(Map<String, dynamic> j) => CapitalKPI(
@@ -101,6 +109,10 @@ class CapitalKPI {
         usTotalAumUsd: _toDouble(j['us_total_aum_usd']),
         hkLatestDate: _toStr(j['hk_latest_date']),
         hkTop50FlowHkd: _toDouble(j['hk_top50_flow_hkd']),
+        cryptoTotalOiUsd: _toDouble(j['crypto_total_oi_usd']),
+        cryptoStablecoinMcapUsd: _toDouble(j['crypto_stablecoin_mcap_usd']),
+        cryptoAvgFundingAnnual: _toDouble(j['crypto_avg_funding_annual']),
+        cryptoCount: _toInt(j['crypto_count']),
       );
 }
 
@@ -808,6 +820,218 @@ class HKStockDetailPayload {
       );
 }
 
+class CryptoMarketSnapshot {
+  final String symbol;
+  final String name;
+  final String category;
+  final double spotPriceUsd;
+  final double change24hPct;
+  final double spotVol24hUsd;
+  final double binancePriceUsd;
+  final double binanceVol24hUsd;
+  final double okxOiUsd;
+  final double okxFundingRate;
+  final double okxFundingAnnual;
+  final double okxLongShort;
+  final double okxTakerBuyUsd;
+  final double okxTakerSellUsd;
+  final double okxTakerNetUsd;
+  final double hlOiUsd;
+  final double hlFundingAnnual;
+  final double totalOiUsd;
+  final String signalTag;
+  final int updatedAt;
+
+  const CryptoMarketSnapshot({
+    required this.symbol,
+    required this.name,
+    required this.category,
+    required this.spotPriceUsd,
+    required this.change24hPct,
+    required this.spotVol24hUsd,
+    required this.binancePriceUsd,
+    required this.binanceVol24hUsd,
+    required this.okxOiUsd,
+    required this.okxFundingRate,
+    required this.okxFundingAnnual,
+    required this.okxLongShort,
+    required this.okxTakerBuyUsd,
+    required this.okxTakerSellUsd,
+    required this.okxTakerNetUsd,
+    required this.hlOiUsd,
+    required this.hlFundingAnnual,
+    required this.totalOiUsd,
+    required this.signalTag,
+    required this.updatedAt,
+  });
+
+  String get signalLabel => switch (signalTag) {
+        'funding_overheated' => '多头费率过热',
+        'funding_negative_squeeze' => '负费率轧空',
+        'taker_inflow' => '主动买盘净流入',
+        _ => '资金常态',
+      };
+
+  factory CryptoMarketSnapshot.fromJson(Map<String, dynamic> j) => CryptoMarketSnapshot(
+        symbol: _toStr(j['symbol']),
+        name: _toStr(j['name']),
+        category: _toStr(j['category']),
+        spotPriceUsd: _toDouble(j['spot_price_usd']),
+        change24hPct: _toDouble(j['change_24h_pct']),
+        spotVol24hUsd: _toDouble(j['spot_vol_24h_usd']),
+        binancePriceUsd: _toDouble(j['binance_price_usd']),
+        binanceVol24hUsd: _toDouble(j['binance_vol_24h_usd']),
+        okxOiUsd: _toDouble(j['okx_oi_usd']),
+        okxFundingRate: _toDouble(j['okx_funding_rate']),
+        okxFundingAnnual: _toDouble(j['okx_funding_annual']),
+        okxLongShort: _toDouble(j['okx_long_short_ratio']),
+        okxTakerBuyUsd: _toDouble(j['okx_taker_buy_usd']),
+        okxTakerSellUsd: _toDouble(j['okx_taker_sell_usd']),
+        okxTakerNetUsd: _toDouble(j['okx_taker_net_usd']),
+        hlOiUsd: _toDouble(j['hl_oi_usd']),
+        hlFundingAnnual: _toDouble(j['hl_funding_annual']),
+        totalOiUsd: _toDouble(j['total_oi_usd']),
+        signalTag: _toStr(j['signal_tag']),
+        updatedAt: _toInt(j['updated_at']),
+      );
+}
+
+class StablecoinItem {
+  final String symbol;
+  final String name;
+  final double circulatingUsdM;
+  final double change1dUsdM;
+  final double change7dUsdM;
+  final double sharePct;
+
+  const StablecoinItem({
+    required this.symbol,
+    required this.name,
+    required this.circulatingUsdM,
+    required this.change1dUsdM,
+    required this.change7dUsdM,
+    required this.sharePct,
+  });
+
+  factory StablecoinItem.fromJson(Map<String, dynamic> j) => StablecoinItem(
+        symbol: _toStr(j['symbol']),
+        name: _toStr(j['name']),
+        circulatingUsdM: _toDouble(j['circulating_usd_m']),
+        change1dUsdM: _toDouble(j['change_1d_usd_m']),
+        change7dUsdM: _toDouble(j['change_7d_usd_m']),
+        sharePct: _toDouble(j['share_pct']),
+      );
+}
+
+class CryptoStablecoinOverview {
+  final double totalMcapUsd;
+  final double change1dUsd;
+  final double change7dUsd;
+  final double change30dUsd;
+  final List<StablecoinItem> topStablecoins;
+  final int updatedAt;
+
+  const CryptoStablecoinOverview({
+    required this.totalMcapUsd,
+    required this.change1dUsd,
+    required this.change7dUsd,
+    required this.change30dUsd,
+    required this.topStablecoins,
+    required this.updatedAt,
+  });
+
+  factory CryptoStablecoinOverview.fromJson(Map<String, dynamic> j) => CryptoStablecoinOverview(
+        totalMcapUsd: _toDouble(j['total_mcap_usd']),
+        change1dUsd: _toDouble(j['change_1d_usd']),
+        change7dUsd: _toDouble(j['change_7d_usd']),
+        change30dUsd: _toDouble(j['change_30d_usd']),
+        topStablecoins: ((j['top_stablecoins'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => StablecoinItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        updatedAt: _toInt(j['updated_at']),
+      );
+}
+
+class CryptoHistoryPoint {
+  final String bucketTime;
+  final String symbol;
+  final double spotPriceUsd;
+  final double totalOiUsd;
+  final double okxFundingAnnual;
+  final double okxTakerNetUsd;
+
+  const CryptoHistoryPoint({
+    required this.bucketTime,
+    required this.symbol,
+    required this.spotPriceUsd,
+    required this.totalOiUsd,
+    required this.okxFundingAnnual,
+    required this.okxTakerNetUsd,
+  });
+
+  factory CryptoHistoryPoint.fromJson(Map<String, dynamic> j) => CryptoHistoryPoint(
+        bucketTime: _toStr(j['bucket_time']),
+        symbol: _toStr(j['symbol']),
+        spotPriceUsd: _toDouble(j['spot_price_usd']),
+        totalOiUsd: _toDouble(j['total_oi_usd']),
+        okxFundingAnnual: _toDouble(j['okx_funding_annual']),
+        okxTakerNetUsd: _toDouble(j['okx_taker_net_usd']),
+      );
+}
+
+class CryptoOverviewPayload {
+  final String currency;
+  final String asOf;
+  final CryptoStablecoinOverview stablecoins;
+  final List<CryptoMarketSnapshot> items;
+  final List<CryptoHistoryPoint> trend;
+
+  const CryptoOverviewPayload({
+    required this.currency,
+    required this.asOf,
+    required this.stablecoins,
+    required this.items,
+    required this.trend,
+  });
+
+  factory CryptoOverviewPayload.fromJson(Map<String, dynamic> j) => CryptoOverviewPayload(
+        currency: _toStr(j['currency']),
+        asOf: _toStr(j['as_of']),
+        stablecoins: CryptoStablecoinOverview.fromJson(
+          j['stablecoins'] is Map ? Map<String, dynamic>.from(j['stablecoins'] as Map) : const {},
+        ),
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => CryptoMarketSnapshot.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        trend: ((j['trend'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => CryptoHistoryPoint.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class CryptoSymbolDetailPayload {
+  final CryptoMarketSnapshot item;
+  final List<CryptoHistoryPoint> history;
+
+  const CryptoSymbolDetailPayload({
+    required this.item,
+    required this.history,
+  });
+
+  factory CryptoSymbolDetailPayload.fromJson(Map<String, dynamic> j) => CryptoSymbolDetailPayload(
+        item: CryptoMarketSnapshot.fromJson(
+          j['item'] is Map ? Map<String, dynamic>.from(j['item'] as Map) : const {},
+        ),
+        history: ((j['history'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => CryptoHistoryPoint.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
 // -----------------------------------------------------------------------------
 // Native currency formatting & Chinese financial semantic colors (Red up / Green down)
 // -----------------------------------------------------------------------------
@@ -836,6 +1060,13 @@ String fmtUSD(double usd, {bool signed = false}) {
   if (abs >= 1e6) return '$sign\$${(abs / 1e6).toStringAsFixed(2)}M';
   if (abs >= 1e3) return '$sign\$${(abs / 1e3).toStringAsFixed(1)}K';
   return '$sign\$${abs.toStringAsFixed(0)}';
+}
+
+String fmtCryptoPrice(double px) {
+  if (!px.isFinite || px <= 0) return '\$0';
+  if (px >= 1000) return '\$${px.toStringAsFixed(1)}';
+  if (px >= 1) return '\$${px.toStringAsFixed(2)}';
+  return '\$${px.toStringAsFixed(4)}';
 }
 
 String fmtSharesCN(double shares) {

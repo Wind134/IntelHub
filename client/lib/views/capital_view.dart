@@ -9,6 +9,7 @@ import '../mobile/m3_sheets.dart';
 import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import 'capital_cn_tab.dart';
+import 'capital_crypto_tab.dart';
 import 'capital_hk_tab.dart';
 import 'capital_us_tab.dart';
 import 'capital_watchlist_tab.dart';
@@ -47,6 +48,7 @@ class _CapitalViewState extends State<CapitalView> {
       (value: 'cn', label: '同步 A 股 ETF (官方份额/申赎)', badge: 'A股'),
       (value: 'hk', label: '同步港股南向 + CCASS', badge: '港股'),
       (value: 'us', label: '同步美股 SEC 13F', badge: '美股'),
+      (value: 'crypto', label: '同步加密资金 (OKX / Hyperliquid / DeFiLlama)', badge: '加密'),
       (value: 'all', label: '三地全量官方同步', badge: '全量'),
     ];
     final cur = widget.capital.activeTab.syncMarketKey;
@@ -78,7 +80,8 @@ class _CapitalViewState extends State<CapitalView> {
           'cn' => '已触发 A 股 ETF 官方同步任务',
           'hk' => '已触发港股南向/CCASS 官方同步任务',
           'us' => '已触发美股 SEC 13F 同步任务',
-          _ => '已触发三地全量官方同步任务',
+          'crypto' => '已触发加密资金全网数据同步任务',
+          _ => '已触发全市场资金同步任务',
         },
       );
     } catch (e) {
@@ -212,6 +215,11 @@ class _CapitalViewState extends State<CapitalView> {
                         onShowToast: widget.onShowToast,
                       ),
                     CapitalMarketTab.us => CapitalUSTab(
+                        capital: cap,
+                        isDesktop: widget.isDesktop,
+                        onShowToast: widget.onShowToast,
+                      ),
+                    CapitalMarketTab.crypto => CapitalCryptoTab(
                         capital: cap,
                         isDesktop: widget.isDesktop,
                         onShowToast: widget.onShowToast,

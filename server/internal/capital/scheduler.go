@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 )
@@ -38,16 +39,18 @@ type SyncProgress struct {
 	Error      string `json:"error"`
 }
 
-// Engine 统筹三地资金流向采集调度（首次冷启动自动回填 + 日常盘中/盘后错峰调度）。
+// Engine 统筹三地及加密市场资金流向采集调度（首次冷启动自动回填 + 日常盘中/盘后与 24/7 错峰调度）。
 type Engine struct {
-	Repo *Repo
-	CN   *CNCollector
-	US   *USCollector
-	HK   *HKCollector
+	Repo   *Repo
+	CN     *CNCollector
+	US     *USCollector
+	HK     *HKCollector
+	Crypto *CryptoCollector
 
-	syncMu   sync.Mutex
-	progMu   sync.RWMutex
-	progress map[string]*SyncProgress
+	syncMu     sync.Mutex
+	cryptoBusy atomic.Bool
+	progMu     sync.RWMutex
+	progress   map[string]*SyncProgress
 }
 
 func NewEngine(repo *Repo, tushareToken, secUA string) *Engine {
@@ -56,17 +59,22 @@ func NewEngine(repo *Repo, tushareToken, secUA string) *Engine {
 		CN:       NewCNCollector(repo, tushareToken),
 		US:       NewUSCollector(repo, secUA),
 		HK:       NewHKCollector(repo),
+		Crypto:   NewCryptoCollector(repo),
 		progress: make(map[string]*SyncProgress),
 	}
 	e.CN.onProgress = func(cur, total int, stage string) { e.updateProgress("cn_etf", cur, total, stage) }
 	e.US.onProgress = func(cur, total int, stage string) { e.updateProgress("us_13f", cur, total, stage) }
 	e.HK.onProgress = func(cur, total int, stage string) { e.updateProgress("hk_flow", cur, total, stage) }
+	e.Crypto.onProgress = func(cur, total int, stage string) { e.updateProgress("crypto_flow", cur, total, stage) }
 	return e
 }
 
 func (e *Engine) SetAlertSink(fn AlertSink) {
 	if e.CN != nil {
 		e.CN.onAlert = fn
+	}
+	if e.Crypto != nil {
+		e.Crypto.onAlert = fn
 	}
 }
 
@@ -162,8 +170,10 @@ func expandMarkets(market string) []string {
 		return []string{"us_13f"}
 	case "hk", "hk_flow":
 		return []string{"hk_flow"}
+	case "crypto", "crypto_flow":
+		return []string{"crypto_flow"}
 	default:
-		return []string{"cn_etf", "us_13f", "hk_flow"}
+		return []string{"cn_etf", "us_13f", "hk_flow", "crypto_flow"}
 	}
 }
 
@@ -191,6 +201,9 @@ func (e *Engine) Start(ctx context.Context) {
 		if !has["hk_flow"] {
 			_ = e.TriggerSync(ctx, "hk")
 		}
+		if !has["crypto_flow"] {
+			_ = e.TriggerSync(ctx, "crypto")
+		}
 	}()
 
 	// 定时错峰巡检：A股/港股严格按北京时间(UTC+8)，美股严格按美东时间(America/New_York，自动适配夏/冬令时)
@@ -201,6 +214,7 @@ func (e *Engine) Start(ctx context.Context) {
 		lastHK := ""
 		lastUSSlot := ""
 		intradayFails := 0
+		cryptoTick := 0
 		var intradayCooldownUntil time.Time
 		for {
 			select {
@@ -252,6 +266,19 @@ func (e *Engine) Start(ctx context.Context) {
 						lastUSSlot = fmtSlot(todayET, nowET.Hour())
 						_ = e.TriggerSync(ctx, "us")
 					}
+				}
+
+				// 4. 加密资金（24/7）：每 5 分钟独立协程轻量刷新 OKX / Binance Vision / Hyperliquid / DeFiLlama
+				cryptoTick++
+				if cryptoTick%5 == 0 && e.Crypto != nil && e.cryptoBusy.CompareAndSwap(false, true) {
+					go func() {
+						defer e.cryptoBusy.Store(false)
+						cctx, ccancel := context.WithTimeout(ctx, 2*time.Minute)
+						defer ccancel()
+						if err := e.Crypto.SyncAll(cctx); err != nil {
+							log.Printf("[capital:crypto] scheduled sync error: %v", err)
+						}
+					}()
 				}
 			}
 		}
@@ -306,6 +333,15 @@ func (e *Engine) runMarkets(ctx context.Context, markets []string) error {
 		case "hk_flow":
 			log.Printf("[capital] syncing HKEX Southbound & CCASS...")
 			err = runOne("hk_flow", func() error { return e.HK.SyncAll(sctx) })
+		case "crypto_flow":
+			log.Printf("[capital] syncing Crypto capital flow (OKX / Binance Vision / Hyperliquid / DeFiLlama)...")
+			err = runOne("crypto_flow", func() error {
+				if e.Crypto == nil || !e.cryptoBusy.CompareAndSwap(false, true) {
+					return nil
+				}
+				defer e.cryptoBusy.Store(false)
+				return e.Crypto.SyncAll(sctx)
+			})
 		}
 		if err != nil && firstErr == nil {
 			firstErr = err

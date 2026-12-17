@@ -9,6 +9,7 @@ enum CapitalMarketTab {
   cn('A股 ETF'),
   hk('港股 CCASS'),
   us('美股 13F'),
+  crypto('加密资金'),
   watchlist('监控池');
 
   const CapitalMarketTab(this.label);
@@ -18,6 +19,7 @@ enum CapitalMarketTab {
         CapitalMarketTab.cn => 'cn',
         CapitalMarketTab.hk => 'hk',
         CapitalMarketTab.us => 'us',
+        CapitalMarketTab.crypto => 'crypto',
         CapitalMarketTab.watchlist => 'all',
       };
 }
@@ -34,6 +36,7 @@ class CapitalStore extends ChangeNotifier {
   CNETFsPayload? cnData;
   HKSouthboundPayload? hkData;
   USOverviewPayload? usData;
+  CryptoOverviewPayload? cryptoData;
   List<CapitalWatchItem> watchlist = [];
 
   // Selection & detail state
@@ -54,6 +57,10 @@ class CapitalStore extends ChangeNotifier {
   String selectedUSSymbol = '';
   List<US13FHolding> usStockHoldings = [];
   bool loadingUSStock = false;
+
+  String selectedCryptoSymbol = '';
+  CryptoSymbolDetailPayload? cryptoDetail;
+  bool loadingCryptoDetail = false;
 
   bool loadedOnce = false;
   bool loading = false;
@@ -80,6 +87,7 @@ class CapitalStore extends ChangeNotifier {
       CapitalMarketTab.cn => cnData == null,
       CapitalMarketTab.hk => hkData == null,
       CapitalMarketTab.us => usData == null,
+      CapitalMarketTab.crypto => cryptoData == null,
       CapitalMarketTab.watchlist => watchlist.isEmpty,
     };
     if (needsLoad) {
@@ -140,6 +148,15 @@ class CapitalStore extends ChangeNotifier {
           unawaited(selectUSInstitution(res.institutions.first.cik));
         } else if (selectedUSCIK.isNotEmpty) {
           unawaited(selectUSInstitution(selectedUSCIK, force: true));
+        }
+      case CapitalMarketTab.crypto:
+        final res = await api.fetchCapitalCryptoOverview();
+        if (_disposed) return;
+        cryptoData = res;
+        if (selectedCryptoSymbol.isEmpty && res.items.isNotEmpty) {
+          unawaited(selectCryptoSymbol(res.items.first.symbol));
+        } else if (selectedCryptoSymbol.isNotEmpty) {
+          unawaited(selectCryptoSymbol(selectedCryptoSymbol, force: true));
         }
       case CapitalMarketTab.watchlist:
         final list = await api.fetchCapitalWatchlist();
@@ -225,6 +242,26 @@ class CapitalStore extends ChangeNotifier {
     } finally {
       if (!_disposed && selectedUSCIK == trimmed) {
         loadingUSInstDetail = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> selectCryptoSymbol(String symbol, {bool force = false}) async {
+    final sym = symbol.trim().toUpperCase();
+    if (sym.isEmpty) return;
+    if (!force && selectedCryptoSymbol == sym && cryptoDetail?.item.symbol == sym) return;
+    selectedCryptoSymbol = sym;
+    loadingCryptoDetail = true;
+    _safeNotify();
+    try {
+      final detail = await api.fetchCapitalCryptoDetail(sym);
+      if (_disposed || selectedCryptoSymbol != sym) return;
+      cryptoDetail = detail;
+    } catch (_) {
+    } finally {
+      if (!_disposed && selectedCryptoSymbol == sym) {
+        loadingCryptoDetail = false;
         _safeNotify();
       }
     }

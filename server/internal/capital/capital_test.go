@@ -539,3 +539,136 @@ func TestIsActiveIntradayRowAndTushareSettlement(t *testing.T) {
 		t.Fatalf("expected settled non-intraday row, got %+v", settled)
 	}
 }
+
+func TestCryptoParsersStoreAndHTTPEndpoints(t *testing.T) {
+	// 1. Parser unit checks across OKX, Binance Vision, Hyperliquid, DeFiLlama
+	okxSpotBody := []byte(`{"code":"0","data":[{"instId":"BTC-USDT","last":"45300","open24h":"44000","volCcy24h":"980000000"}]}`)
+	spotMap, err := ParseOKXSpotTickers(okxSpotBody)
+	if err != nil || spotMap["BTC"].Price != 45300 {
+		t.Fatalf("unexpected okx spot map: %+v err=%v", spotMap, err)
+	}
+
+	okxOIBody := []byte(`{"code":"0","data":[{"instId":"BTC-USDT-SWAP","oiUsd":"1437918718.6"}]}`)
+	oiMap, err := ParseOKXOpenInterest(okxOIBody)
+	if err != nil || oiMap["BTC"] < 1.4e9 {
+		t.Fatalf("unexpected okx oi map: %+v err=%v", oiMap, err)
+	}
+
+	r8, ann, err := ParseOKXFundingRate([]byte(`{"code":"0","data":[{"fundingRate":"0.0002"}]}`))
+	if err != nil || math.Abs(r8-0.0002) > 1e-9 || math.Abs(ann-21.9) > 1e-3 {
+		t.Fatalf("unexpected okx funding: r8=%v ann=%v err=%v", r8, ann, err)
+	}
+
+	ls, err := ParseOKXLongShortRatio([]byte(`{"code":"0","data":[["1797516000000","1.48"]]}`))
+	if err != nil || math.Abs(ls-1.48) > 1e-6 {
+		t.Fatalf("unexpected ls ratio: %v err=%v", ls, err)
+	}
+
+	buyU, sellU, netU, err := ParseOKXTakerVolume([]byte(`{"code":"0","data":[["1797516000000","40000000","65000000"]]}`))
+	if err != nil || buyU != 65000000 || sellU != 40000000 || netU != 25000000 {
+		t.Fatalf("unexpected taker volume: buy=%v sell=%v net=%v err=%v", buyU, sellU, netU, err)
+	}
+
+	bnMap, err := ParseBinanceVisionTickers([]byte(`[{"symbol":"BTCUSDT","lastPrice":"45310","priceChangePercent":"2.95","quoteVolume":"1519000000"}]`))
+	if err != nil || bnMap["BTC"].Price != 45310 || bnMap["BTC"].Vol24hUSD != 1519000000 {
+		t.Fatalf("unexpected binance vision map: %+v err=%v", bnMap, err)
+	}
+
+	hlMap, err := ParseHyperliquidMetaAndCtxs([]byte(`[{"universe":[{"name":"BTC"}]},[{"funding":"0.00001","openInterest":"40000","markPx":"45000"}]]`))
+	if err != nil || math.Abs(hlMap["BTC"].OIUSD-1.8e9) > 1e-3 || math.Abs(hlMap["BTC"].FundingAnnual-8.76) > 1e-3 {
+		t.Fatalf("unexpected hyperliquid map: %+v err=%v", hlMap, err)
+	}
+
+	stOv, err := ParseDeFiLlamaStablecoins([]byte(`{"peggedAssets":[{"name":"Tether","symbol":"USDT","pegType":"peggedUSD","circulating":{"peggedUSD":170000000000},"circulatingPrevDay":{"peggedUSD":169500000000},"circulatingPrevWeek":{"peggedUSD":168000000000},"circulatingPrevMonth":{"peggedUSD":165000000000}}]}`))
+	if err != nil || stOv.TotalMcapUSD != 1.7e11 || stOv.Change1DUSD != 5e8 || len(stOv.TopStablecoins) != 1 {
+		t.Fatalf("unexpected defillama stablecoins: %+v err=%v", stOv, err)
+	}
+
+	// 2. Store persistence + watchlist + HTTP overview/detail roundtrip
+	st, err := store.Open(filepath.Join(t.TempDir(), "cap_crypto.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	repo := NewRepo(st)
+	if err := repo.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	ctx := context.Background()
+	wl, err := repo.ListWatchlist(ctx, "crypto")
+	if err != nil || len(wl) < 10 {
+		t.Fatalf("expected seeded crypto watchlist >= 10 items, got %d err=%v", len(wl), err)
+	}
+	if err := repo.UpsertWatchItem(ctx, WatchItem{Market: "crypto", Code: "pepeusdt", Name: "PEPE"}); err != nil {
+		t.Fatalf("upsert normalized crypto watch failed: %v", err)
+	}
+	if err := repo.DeleteWatchItem(ctx, "crypto", "pepe-usdt"); err != nil {
+		t.Fatalf("delete normalized crypto watch failed: %v", err)
+	}
+
+	if err := repo.UpsertCryptoSnapshot(ctx, CryptoMarketSnapshot{
+		Symbol:           "BTC",
+		Name:             "Bitcoin (BTC)",
+		Category:         "核心主流",
+		SpotPriceUSD:     45300,
+		Change24hPct:     2.95,
+		SpotVol24hUSD:    980000000,
+		BinancePriceUSD:  45310,
+		BinanceVol24hUSD: 1519000000,
+		OKXOIUSD:         1437918718,
+		OKXFundingRate:   0.0002,
+		OKXFundingAnnual: 21.9,
+		OKXLongShort:     1.48,
+		OKXTakerBuyUSD:   65000000,
+		OKXTakerSellUSD:  40000000,
+		OKXTakerNetUSD:   25000000,
+		HLOIUSD:          1800000000,
+		HLFundingAnnual:  8.76,
+		TotalOIUSD:       3237918718,
+		SignalTag:        "taker_inflow",
+		UpdatedAt:        1797518000,
+	}); err != nil {
+		t.Fatalf("upsert crypto snap: %v", err)
+	}
+	_ = repo.InsertCryptoHistory(ctx, CryptoHistoryPoint{
+		BucketTime:       "2026-12-17 22:00",
+		Symbol:           "BTC",
+		SpotPriceUSD:     45300,
+		TotalOIUSD:       3237918718,
+		OKXFundingAnnual: 21.9,
+		OKXTakerNetUSD:   25000000,
+	})
+	rawStable, _ := json.Marshal(stOv)
+	_ = repo.SaveCryptoStablecoins(ctx, string(rawStable))
+
+	eng := NewEngine(repo, "", "")
+	ws := NewWebServer(nil, st, eng)
+	mux := http.NewServeMux()
+	pass := func(h http.HandlerFunc) http.HandlerFunc { return h }
+	ws.RegisterAPIRoutes(mux, "/api/capital", pass, pass, pass)
+
+	rrOv := httptest.NewRecorder()
+	mux.ServeHTTP(rrOv, httptest.NewRequest(http.MethodGet, "/api/capital/crypto/overview", nil))
+	if rrOv.Code != http.StatusOK {
+		t.Fatalf("GET crypto overview code=%d body=%s", rrOv.Code, rrOv.Body.String())
+	}
+	var ovPayload CryptoOverviewPayload
+	if err := json.Unmarshal(rrOv.Body.Bytes(), &ovPayload); err != nil {
+		t.Fatalf("decode crypto overview: %v", err)
+	}
+	if len(ovPayload.Items) != 1 || ovPayload.Items[0].Symbol != "BTC" || ovPayload.Stablecoins.TotalMcapUSD != 1.7e11 {
+		t.Fatalf("unexpected overview payload: %+v", ovPayload)
+	}
+
+	rrDet := httptest.NewRecorder()
+	mux.ServeHTTP(rrDet, httptest.NewRequest(http.MethodGet, "/api/capital/crypto/BTC", nil))
+	if rrDet.Code != http.StatusOK {
+		t.Fatalf("GET crypto detail code=%d body=%s", rrDet.Code, rrDet.Body.String())
+	}
+	var detPayload CryptoSymbolDetailPayload
+	if err := json.Unmarshal(rrDet.Body.Bytes(), &detPayload); err != nil || detPayload.Item.Symbol != "BTC" || len(detPayload.History) != 1 {
+		t.Fatalf("unexpected detail payload: %+v err=%v", detPayload, err)
+	}
+}
