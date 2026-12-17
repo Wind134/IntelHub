@@ -1,0 +1,147 @@
+package quant
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"intel-hub/internal/capital"
+	"intel-hub/internal/store"
+)
+
+func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "quant.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	capRepo := capital.NewRepo(st)
+	if err := capRepo.Migrate(); err != nil {
+		t.Fatalf("migrate capital: %v", err)
+	}
+	ctx := context.Background()
+	_ = capRepo.UpsertCryptoSnapshot(ctx, capital.CryptoMarketSnapshot{
+		Symbol:           "BTC",
+		Name:             "Bitcoin",
+		SpotPriceUSD:     45300,
+		TotalOIUSD:       3500000000,
+		OKXFundingAnnual: 12.0,
+		OKXTakerNetUSD:   28000000,
+	})
+	_ = capRepo.UpsertCryptoSnapshot(ctx, capital.CryptoMarketSnapshot{
+		Symbol:           "SOL",
+		Name:             "Solana",
+		SpotPriceUSD:     58.5,
+		TotalOIUSD:       450000000,
+		OKXFundingAnnual: -18.5,
+		OKXTakerNetUSD:   1200000,
+	})
+
+	// Mock Freqtrade REST API sidecar
+	var mu sync.Mutex
+	var calls []string
+	var gotAuth bool
+	ftSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, ok := r.BasicAuth()
+		if ok && u == "ftuser" && p == "ftpass" {
+			gotAuth = true
+		}
+		mu.Lock()
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/api/v1/show_config":
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "running"})
+		case "/api/v1/status":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"trade_id":     7,
+					"pair":         "BTC/USDT:USDT",
+					"is_short":     false,
+					"open_rate":    45000.0,
+					"current_rate": 45300.0,
+					"stake_amount": 300.0,
+					"profit_ratio": 0.0066,
+					"profit_abs":   1.98,
+					"open_date":    "2026-12-17 22:00:00",
+				},
+			})
+		case "/api/v1/profit":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"profit_closed_coin":         124.5,
+				"profit_closed_percent_mean": 1.85,
+				"trade_count":                10,
+				"winning_trades":             7,
+				"losing_trades":              3,
+				"winrate":                    0.7,
+				"best_pair":                  "BTC/USDT:USDT",
+				"max_drawdown":               0.032,
+			})
+		case "/api/v1/balance":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total": 10124.5})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		}
+	}))
+	defer ftSrv.Close()
+
+	svc := NewService(st, capRepo)
+	svc.ConfigureSidecar(ftSrv.URL, "ftuser", "ftpass")
+
+	ov := svc.Overview(ctx)
+	if !ov.SidecarConnected || !gotAuth || ov.SidecarState != "running" {
+		t.Fatalf("expected connected sidecar with basic auth, got %+v auth=%v", ov, gotAuth)
+	}
+	if len(ov.OpenTrades) != 1 || ov.OpenTrades[0].Pair != "BTC/USDT:USDT" || ov.Profit.WinRatePct != 70.0 {
+		t.Fatalf("unexpected trades/profit: trades=%+v profit=%+v", ov.OpenTrades, ov.Profit)
+	}
+	if len(ov.Signals) != 2 {
+		t.Fatalf("expected 2 live signal candidates (BTC long_bias + SOL short_squeeze_watch), got %+v", ov.Signals)
+	}
+
+	// Verify policy validation & persistence
+	saved, err := svc.SavePolicy(ctx, RiskPolicy{
+		DryRunOnly:      true,
+		MaxOpenTrades:   999, // clamped/defaulted
+		MaxStakeUSD:     400,
+		MaxDailyLossPct: 2.5,
+		MaxDrawdownPct:  8.0,
+		ActiveStrategy:  "IntelHubFirsthandSignal",
+		Exchange:        "okx",
+	})
+	if err != nil || saved.MaxOpenTrades != 3 || saved.MaxStakeUSD != 400 || saved.ActiveStrategy != "IntelHubFirsthandSignal" {
+		t.Fatalf("unexpected saved policy: %+v err=%v", saved, err)
+	}
+
+	// Engage Kill-Switch -> must call stopbuy + forceexit + stop and block subsequent start
+	ksPol, err := svc.SetKillSwitch(ctx, true)
+	if err != nil || !ksPol.KillSwitchActive {
+		t.Fatalf("SetKillSwitch failed: %v pol=%+v", err, ksPol)
+	}
+	if err := svc.Control(ctx, "start"); err == nil || !strings.Contains(err.Error(), "Kill-Switch") {
+		t.Fatalf("expected start blocked while Kill-Switch active, got %v", err)
+	}
+
+	mu.Lock()
+	joined := strings.Join(calls, ",")
+	mu.Unlock()
+	for _, want := range []string{"POST /api/v1/stopbuy", "POST /api/v1/forceexit", "POST /api/v1/stop"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected Kill-Switch to invoke %s, calls=%v", want, joined)
+		}
+	}
+
+	// Release Kill-Switch -> start succeeds
+	if _, err := svc.SetKillSwitch(ctx, false); err != nil {
+		t.Fatalf("release kill switch failed: %v", err)
+	}
+	if err := svc.Control(ctx, "start"); err != nil {
+		t.Fatalf("expected start after kill-switch release, got %v", err)
+	}
+}

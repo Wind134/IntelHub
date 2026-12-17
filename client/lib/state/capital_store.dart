@@ -4,12 +4,14 @@ import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
 import '../core/capital_models.dart';
+import '../core/quant_models.dart';
 
 enum CapitalMarketTab {
   cn('A股 ETF'),
   hk('港股 CCASS'),
   us('美股 13F'),
   crypto('加密资金'),
+  quant('量化交易'),
   watchlist('监控池');
 
   const CapitalMarketTab(this.label);
@@ -20,6 +22,7 @@ enum CapitalMarketTab {
         CapitalMarketTab.hk => 'hk',
         CapitalMarketTab.us => 'us',
         CapitalMarketTab.crypto => 'crypto',
+        CapitalMarketTab.quant => 'crypto',
         CapitalMarketTab.watchlist => 'all',
       };
 }
@@ -37,6 +40,7 @@ class CapitalStore extends ChangeNotifier {
   HKSouthboundPayload? hkData;
   USOverviewPayload? usData;
   CryptoOverviewPayload? cryptoData;
+  QuantOverviewPayload? quantData;
   List<CapitalWatchItem> watchlist = [];
 
   // Selection & detail state
@@ -64,6 +68,7 @@ class CapitalStore extends ChangeNotifier {
 
   bool loadedOnce = false;
   bool loading = false;
+  bool mutatingQuant = false;
   bool triggeringSync = false;
   String? error;
 
@@ -88,6 +93,7 @@ class CapitalStore extends ChangeNotifier {
       CapitalMarketTab.hk => hkData == null,
       CapitalMarketTab.us => usData == null,
       CapitalMarketTab.crypto => cryptoData == null,
+      CapitalMarketTab.quant => quantData == null,
       CapitalMarketTab.watchlist => watchlist.isEmpty,
     };
     if (needsLoad) {
@@ -158,6 +164,10 @@ class CapitalStore extends ChangeNotifier {
         } else if (selectedCryptoSymbol.isNotEmpty) {
           unawaited(selectCryptoSymbol(selectedCryptoSymbol, force: true));
         }
+      case CapitalMarketTab.quant:
+        final res = await api.fetchQuantOverview();
+        if (_disposed) return;
+        quantData = res;
       case CapitalMarketTab.watchlist:
         final list = await api.fetchCapitalWatchlist();
         if (_disposed) return;
@@ -262,6 +272,48 @@ class CapitalStore extends ChangeNotifier {
     } finally {
       if (!_disposed && selectedCryptoSymbol == sym) {
         loadingCryptoDetail = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> saveQuantRisk(QuantRiskPolicy next) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.updateQuantRisk(next);
+      quantData = await api.fetchQuantOverview();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> toggleQuantKillSwitch(bool active) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.setQuantKillSwitch(active);
+      quantData = await api.fetchQuantOverview();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> controlQuantEngine(String action) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.sendQuantControl(action);
+      quantData = await api.fetchQuantOverview();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
         _safeNotify();
       }
     }

@@ -1,0 +1,899 @@
+import 'package:flutter/material.dart';
+
+import '../core/capital_models.dart';
+import '../core/quant_models.dart';
+import '../core/url_safety.dart';
+import '../desktop/winui_controls.dart';
+import '../design/design_tokens.dart';
+import '../state/capital_store.dart';
+import 'capital_view.dart';
+
+class CapitalQuantTab extends StatefulWidget {
+  const CapitalQuantTab({
+    super.key,
+    required this.capital,
+    required this.isDesktop,
+    required this.onShowToast,
+  });
+
+  final CapitalStore capital;
+  final bool isDesktop;
+  final void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast;
+
+  @override
+  State<CapitalQuantTab> createState() => _CapitalQuantTabState();
+}
+
+class _CapitalQuantTabState extends State<CapitalQuantTab> {
+  final ScrollController _leftCtrl = ScrollController();
+  final ScrollController _rightCtrl = ScrollController();
+
+  @override
+  void dispose() {
+    _leftCtrl.dispose();
+    _rightCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _confirmKillSwitch(QuantRiskPolicy policy) async {
+    final t = context.intelTokens;
+    final targetActive = !policy.killSwitchActive;
+    final title = targetActive ? '确认触发紧急熔断 (Kill-Switch)' : '解除紧急熔断';
+    final body = targetActive
+        ? '激活 Kill-Switch 将立即向 Freqtrade Sidecar 发送停止开仓、全部市价平仓并停机指令，在手动解除前拒绝一切启动请求。'
+        : '解除熔断后允许手动重新启动策略或恢复 Dry-Run 模拟交易。确认解除吗？';
+
+    bool? confirmed;
+    if (widget.isDesktop) {
+      confirmed = await showWinContentDialog<bool>(
+        context: context,
+        title: title,
+        maxWidth: 440,
+        content: Text(
+          body,
+          style: TextStyle(
+            fontSize: 13.5,
+            fontWeight: t.wRegular,
+            fontVariations: t.varRegular,
+            color: t.textSecondary,
+          ),
+        ),
+        actions: [
+          WinButton(
+            variant: WinButtonVariant.subtle,
+            label: '取消',
+            onPressed: () => Navigator.of(context).pop(false),
+          ),
+          WinButton(
+            variant: targetActive ? WinButtonVariant.danger : WinButtonVariant.accent,
+            label: targetActive ? '立即熔断全平' : '确认解除',
+            onPressed: () => Navigator.of(context).pop(true),
+          ),
+        ],
+      );
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.36),
+        builder: (ctx) => Dialog(
+          backgroundColor: t.layerBg,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(t.sheetRadius),
+            side: BorderSide(color: t.borderSubtle),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  body,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wRegular,
+                    fontVariations: t.varRegular,
+                    color: t.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: targetActive ? t.danger : t.accent),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: Text(targetActive ? '立即熔断' : '确认解除'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.capital.toggleQuantKillSwitch(targetActive);
+      widget.onShowToast(targetActive ? '已触发紧急 Kill-Switch 熔断' : '已解除 Kill-Switch 熔断');
+    } catch (e) {
+      widget.onShowToast('熔断操作失败：$e');
+    }
+  }
+
+  Future<void> _openRiskEditor(QuantRiskPolicy policy) async {
+    if (widget.isDesktop) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.32),
+        builder: (_) => _RiskEditorDialog(
+          initial: policy,
+          isDesktop: true,
+          onSave: (next) async {
+            await widget.capital.saveQuantRisk(next);
+            widget.onShowToast('风控参数已保存');
+          },
+        ),
+      );
+      return;
+    }
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.36),
+      builder: (_) => _RiskEditorSheet(
+        initial: policy,
+        onSave: (next) async {
+          await widget.capital.saveQuantRisk(next);
+          widget.onShowToast('风控参数已保存');
+        },
+      ),
+    );
+  }
+
+  Future<void> _activateStrategy(QuantRiskPolicy policy, String strategyId) async {
+    try {
+      await widget.capital.saveQuantRisk(policy.copyWith(activeStrategy: strategyId));
+      widget.onShowToast('已切换当前策略为 $strategyId');
+    } catch (e) {
+      widget.onShowToast('切换策略失败：$e');
+    }
+  }
+
+  Future<void> _sendControl(String action) async {
+    try {
+      await widget.capital.controlQuantEngine(action);
+      widget.onShowToast(switch (action) {
+        'start' => '已向 Freqtrade Sidecar 发送启动指令',
+        'stop' => '已停止 Freqtrade Sidecar',
+        _ => '已重载策略配置',
+      });
+    } catch (e) {
+      widget.onShowToast('操作失败：$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final cap = widget.capital;
+    final data = cap.quantData;
+
+    if (cap.loading && data == null) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    if (data == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text('正在初始化量化风控引擎…', style: TextStyle(color: t.textSecondary)),
+        ),
+      );
+    }
+
+    final pol = data.policy;
+    final pf = data.profit;
+    final banner = _buildSafetyBanner(context, pol, data);
+    final kpiRow = LayoutBuilder(
+      builder: (ctx, c) {
+        final cols = c.maxWidth >= 700 ? 4 : 2;
+        final w = (c.maxWidth - (cols - 1) * 8) / cols;
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            SizedBox(
+              width: w,
+              child: CapitalKpiTile(
+                label: pol.dryRunOnly ? '模拟净值 (Paper)' : '账户净值',
+                value: pf.currentBalanceUsd > 0 ? fmtUSD(pf.currentBalanceUsd) : '\$10.00K (Paper)',
+                sub: '已平仓 ${fmtUSD(pf.totalClosedUsd, signed: true)} (${pf.totalClosedPct.toStringAsFixed(2)}%)',
+                valueColor: pf.totalClosedUsd != 0 ? capitalFlowColor(pf.totalClosedUsd, context) : t.textPrimary,
+              ),
+            ),
+            SizedBox(
+              width: w,
+              child: CapitalKpiTile(
+                label: '胜率 / 已平仓笔数',
+                value: pf.tradeCount > 0 ? '${pf.winRatePct.toStringAsFixed(1)}%' : '待接入',
+                sub: '${pf.winCount} 胜 / ${pf.lossCount} 负 (${pf.tradeCount} 笔)',
+              ),
+            ),
+            SizedBox(
+              width: w,
+              child: CapitalKpiTile(
+                label: '风控护栏 (单笔/最大仓位)',
+                value: '${pol.maxOpenTrades} 仓 · \$${pol.maxStakeUsd.toStringAsFixed(0)}',
+                sub: '日亏熔断 ${pol.maxDailyLossPct.toStringAsFixed(1)}% · 回撤 ${pol.maxDrawdownPct.toStringAsFixed(1)}%',
+              ),
+            ),
+            SizedBox(
+              width: w,
+              child: CapitalKpiTile(
+                label: 'Sidecar / 一手信号候选',
+                value: data.sidecarConnected ? '在线 (${data.openTrades.length} 持仓)' : '信号雷达模式',
+                valueColor: pol.killSwitchActive
+                    ? t.danger
+                    : (data.sidecarConnected ? t.green : t.amber),
+                sub: '${data.signals.length} 个实时多空异动标的',
+              ),
+            ),
+          ],
+        );
+      },
+    );
+
+    final signalsCard = _buildSignalsCard(context, data.signals);
+    final tradesCard = _buildTradesAndSidecarCard(context, data);
+    final strategiesCard = _buildStrategiesCard(context, data.strategies, pol);
+
+    if (widget.isDesktop) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        child: Column(
+          children: [
+            banner,
+            const SizedBox(height: 8),
+            kpiRow,
+            const SizedBox(height: 10),
+            Expanded(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    flex: 11,
+                    child: CapitalScrollFrame(
+                      controller: _leftCtrl,
+                      child: ListView(
+                        controller: _leftCtrl,
+                        children: [
+                          signalsCard,
+                          const SizedBox(height: 10),
+                          tradesCard,
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 12,
+                    child: CapitalScrollFrame(
+                      controller: _rightCtrl,
+                      child: ListView(
+                        controller: _rightCtrl,
+                        children: [
+                          strategiesCard,
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      color: t.accent,
+      onRefresh: () => cap.refreshActive(includeOverview: false),
+      child: ListView(
+        controller: _leftCtrl,
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+        children: [
+          banner,
+          const SizedBox(height: 8),
+          kpiRow,
+          const SizedBox(height: 10),
+          signalsCard,
+          const SizedBox(height: 10),
+          tradesCard,
+          const SizedBox(height: 10),
+          strategiesCard,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSafetyBanner(BuildContext context, QuantRiskPolicy pol, QuantOverviewPayload data) {
+    final t = context.intelTokens;
+    final busy = widget.capital.mutatingQuant;
+    final dangerBg = pol.killSwitchActive
+        ? t.danger.withValues(alpha: 0.12)
+        : (pol.dryRunOnly ? t.accentSoft : t.amberSoft);
+    final statusColor = pol.killSwitchActive ? t.danger : (pol.dryRunOnly ? t.accent : t.amber);
+
+    return CapitalPanelCard(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(color: dangerBg, borderRadius: BorderRadius.circular(6)),
+                child: Text(
+                  pol.killSwitchActive
+                      ? 'KILL-SWITCH 已激活'
+                      : (pol.dryRunOnly ? 'Paper 模拟盘默认模式' : '实盘模式（严密风控）'),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: statusColor,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '当前策略：${pol.activeStrategy} · 交易所 ${pol.exchange.toUpperCase()}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: t.wMedium,
+                    fontVariations: t.varMedium,
+                    color: t.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              WinButton(
+                variant: pol.killSwitchActive ? WinButtonVariant.standard : WinButtonVariant.danger,
+                height: 28,
+                icon: pol.killSwitchActive ? Icons.play_circle_outline_rounded : Icons.emergency_rounded,
+                label: pol.killSwitchActive ? '解除熔断' : '紧急熔断 Kill-Switch',
+                onPressed: busy ? null : () => _confirmKillSwitch(pol),
+              ),
+              WinButton(
+                variant: WinButtonVariant.standard,
+                height: 28,
+                icon: Icons.tune_rounded,
+                label: '风控护栏',
+                onPressed: busy ? null : () => _openRiskEditor(pol),
+              ),
+              if (data.sidecarConfigured) ...[
+                WinButton(
+                  variant: WinButtonVariant.accent,
+                  height: 28,
+                  icon: Icons.play_arrow_rounded,
+                  label: '启动',
+                  onPressed: (busy || pol.killSwitchActive) ? null : () => _sendControl('start'),
+                ),
+                WinButton(
+                  variant: WinButtonVariant.subtle,
+                  height: 28,
+                  icon: Icons.stop_rounded,
+                  label: '暂停',
+                  onPressed: busy ? null : () => _sendControl('stop'),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSignalsCard(BuildContext context, List<QuantSignalCandidate> signals) {
+    final t = context.intelTokens;
+    return CapitalPanelCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '量化多空信号雷达 (OKX + Hyperliquid 实时驱动)',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+              ),
+              CapitalBadge(text: '${signals.length} 条信号'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (signals.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                '当前各主流币种资金费率与 1H 主动净流入处于中性平衡区间（尚未触发极端信号）。',
+                style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+              ),
+            )
+          else
+            for (final sig in signals)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: t.surfaceLow,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: t.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            sig.symbol,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: t.wSemiBold,
+                              fontVariations: t.varSemiBold,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                          CapitalBadge(
+                            text: sig.actionLabel,
+                            fg: sig.action == 'overheat_caution' ? capitalInflowColor(context) : t.accent,
+                            bg: (sig.action == 'overheat_caution' ? capitalInflowColor(context) : t.accent)
+                                .withValues(alpha: 0.12),
+                          ),
+                          Text(
+                            '评分 ${sig.strengthScore} · ${fmtCryptoPrice(sig.priceUsd)}',
+                            style: TextStyle(fontSize: 12, color: t.textSecondary),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        sig.rationale,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: t.wRegular,
+                          fontVariations: t.varRegular,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTradesAndSidecarCard(BuildContext context, QuantOverviewPayload data) {
+    final t = context.intelTokens;
+    return CapitalPanelCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Freqtrade Sidecar 持仓与运行状态',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: t.wSemiBold,
+              fontVariations: t.varSemiBold,
+              color: t.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (!data.sidecarConfigured || !data.sidecarConnected)
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: t.surfaceLow,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: Text(
+                data.sidecarConfigured
+                    ? '已配置 Sidecar，当前未连接 (${data.sidecarError.isNotEmpty ? data.sidecarError : data.sidecarState})。请检查本机 127.0.0.1:8080 服务状态。'
+                    : 'Sidecar 尚未接入（未设置 QUANT_FREQTRADE_URL）。当前处于纯信号雷达 + 策略目录预览模式；可按仓库 deploy/freqtrade/README.md 一键启动 Dry-Run 纸上模拟交易引擎。',
+                style: TextStyle(fontSize: 12, height: 1.5, color: t.textSecondary),
+              ),
+            )
+          else if (data.openTrades.isEmpty)
+            Text('Sidecar 运行中（${data.sidecarState}），当前空仓等待信号。', style: TextStyle(fontSize: 12.5, color: t.textSecondary))
+          else
+            for (final tr in data.openTrades)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${tr.pair} (${tr.side})',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: t.wSemiBold,
+                              fontVariations: t.varSemiBold,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            '开仓 ${fmtCryptoPrice(tr.openRate)} · 现价 ${fmtCryptoPrice(tr.currentRate)} · 仓位 \$${tr.stakeUsd.toStringAsFixed(0)}',
+                            style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${tr.profitUsd >= 0 ? '+' : ''}${tr.profitUsd.toStringAsFixed(2)}U (${(tr.profitRatio * 100).toStringAsFixed(2)}%)',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: capitalFlowColor(tr.profitUsd, context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStrategiesCard(BuildContext context, List<QuantStrategyTemplate> strategies, QuantRiskPolicy pol) {
+    final t = context.intelTokens;
+    return CapitalPanelCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'GitHub 精选量化策略库 (Paper 回测/Dry-Run 模板)',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: t.wSemiBold,
+              fontVariations: t.varSemiBold,
+              color: t.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          for (final st in strategies)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: st.id == pol.activeStrategy ? t.accentSoft : t.surfaceLow,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: st.id == pol.activeStrategy ? t.accent : t.borderSubtle,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            st.name,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: t.wSemiBold,
+                              fontVariations: t.varSemiBold,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                        ),
+                        CapitalBadge(text: st.timeframe),
+                        const SizedBox(width: 4),
+                        CapitalBadge(text: st.style),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '来源：${st.sourceRepo} · ${st.riskLevel}',
+                      style: TextStyle(fontSize: 11.5, color: t.textTertiary),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      st.description,
+                      style: TextStyle(fontSize: 12, height: 1.45, color: t.textSecondary),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        WinButton(
+                          variant: st.id == pol.activeStrategy ? WinButtonVariant.standard : WinButtonVariant.accent,
+                          height: 26,
+                          label: st.id == pol.activeStrategy ? '当前已选中' : '设为活跃策略',
+                          onPressed: (st.id == pol.activeStrategy || widget.capital.mutatingQuant)
+                              ? null
+                              : () => _activateStrategy(pol, st.id),
+                        ),
+                        WinButton(
+                          variant: WinButtonVariant.subtle,
+                          height: 26,
+                          icon: Icons.open_in_new_rounded,
+                          label: 'GitHub',
+                          onPressed: () => safeLaunchExternalUrl(st.repoUrl, httpsOnly: true),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RiskEditorForm extends StatefulWidget {
+  const _RiskEditorForm({
+    required this.initial,
+    required this.isDesktop,
+    required this.onSave,
+  });
+
+  final QuantRiskPolicy initial;
+  final bool isDesktop;
+  final Future<void> Function(QuantRiskPolicy next) onSave;
+
+  @override
+  State<_RiskEditorForm> createState() => _RiskEditorFormState();
+}
+
+class _RiskEditorFormState extends State<_RiskEditorForm> {
+  late bool _dryRun = widget.initial.dryRunOnly;
+  late final TextEditingController _maxTradesCtrl =
+      TextEditingController(text: '${widget.initial.maxOpenTrades}');
+  late final TextEditingController _maxStakeCtrl =
+      TextEditingController(text: widget.initial.maxStakeUsd.toStringAsFixed(0));
+  late final TextEditingController _dailyLossCtrl =
+      TextEditingController(text: widget.initial.maxDailyLossPct.toStringAsFixed(1));
+  late final TextEditingController _drawdownCtrl =
+      TextEditingController(text: widget.initial.maxDrawdownPct.toStringAsFixed(1));
+  bool _saving = false;
+
+  @override
+  void dispose() {
+    _maxTradesCtrl.dispose();
+    _maxStakeCtrl.dispose();
+    _dailyLossCtrl.dispose();
+    _drawdownCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    try {
+      final next = widget.initial.copyWith(
+        dryRunOnly: _dryRun,
+        maxOpenTrades: int.tryParse(_maxTradesCtrl.text.trim()) ?? widget.initial.maxOpenTrades,
+        maxStakeUsd: double.tryParse(_maxStakeCtrl.text.trim()) ?? widget.initial.maxStakeUsd,
+        maxDailyLossPct: double.tryParse(_dailyLossCtrl.text.trim()) ?? widget.initial.maxDailyLossPct,
+        maxDrawdownPct: double.tryParse(_drawdownCtrl.text.trim()) ?? widget.initial.maxDrawdownPct,
+      );
+      await widget.onSave(next);
+      if (mounted) Navigator.of(context).pop();
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Widget _labeledInput(BuildContext context, String label, TextEditingController ctrl) {
+    final t = context.intelTokens;
+    if (widget.isDesktop) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 12, fontWeight: t.wMedium, fontVariations: t.varMedium, color: t.textSecondary),
+          ),
+          const SizedBox(height: 4),
+          WinTextBox(controller: ctrl, placeholder: label),
+        ],
+      );
+    }
+    return TextField(
+      controller: ctrl,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '强制 Dry-Run 模拟盘（关闭需谨慎）',
+                style: TextStyle(fontSize: 13, fontWeight: t.wMedium, fontVariations: t.varMedium, color: t.textPrimary),
+              ),
+            ),
+            Switch.adaptive(
+              value: _dryRun,
+              activeTrackColor: t.accent,
+              onChanged: (v) => setState(() => _dryRun = v),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        _labeledInput(context, '最大同时持仓数 (1-10)', _maxTradesCtrl),
+        const SizedBox(height: 10),
+        _labeledInput(context, '单笔最大保证金 (USD)', _maxStakeCtrl),
+        const SizedBox(height: 10),
+        _labeledInput(context, '单日最大止损 (%)', _dailyLossCtrl),
+        const SizedBox(height: 10),
+        _labeledInput(context, '账户最大回撤熔断 (%)', _drawdownCtrl),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            if (widget.isDesktop) ...[
+              WinButton(
+                variant: WinButtonVariant.subtle,
+                label: '取消',
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+              const SizedBox(width: 8),
+              WinButton(
+                variant: WinButtonVariant.accent,
+                label: _saving ? '保存中…' : '保存风控规则',
+                onPressed: _saving ? null : _submit,
+              ),
+            ] else ...[
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('取消'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: _saving ? null : _submit,
+                child: Text(_saving ? '保存中…' : '保存风控规则'),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _RiskEditorDialog extends StatelessWidget {
+  const _RiskEditorDialog({
+    required this.initial,
+    required this.isDesktop,
+    required this.onSave,
+  });
+
+  final QuantRiskPolicy initial;
+  final bool isDesktop;
+  final Future<void> Function(QuantRiskPolicy next) onSave;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return Dialog(
+      backgroundColor: t.layerBg,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+        side: BorderSide(color: t.borderSubtle),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 440),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '量化风控护栏设置',
+                style: TextStyle(fontSize: 16, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
+              ),
+              const SizedBox(height: 12),
+              _RiskEditorForm(initial: initial, isDesktop: true, onSave: onSave),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RiskEditorSheet extends StatelessWidget {
+  const _RiskEditorSheet({
+    required this.initial,
+    required this.onSave,
+  });
+
+  final QuantRiskPolicy initial;
+  final Future<void> Function(QuantRiskPolicy next) onSave;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return Container(
+      decoration: BoxDecoration(
+        color: t.layerBg,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(t.sheetRadius)),
+      ),
+      padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(context).viewInsets.bottom + 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '量化风控护栏设置',
+            style: TextStyle(fontSize: 17, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
+          ),
+          const SizedBox(height: 12),
+          _RiskEditorForm(initial: initial, isDesktop: false, onSave: onSave),
+        ],
+      ),
+    );
+  }
+}

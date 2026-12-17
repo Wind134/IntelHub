@@ -1,0 +1,17 @@
+services:
+  freqtrade:
+    image: freqtradeorg/freqtrade:stable
+    container_name: intelhub-freqtrade
+    restart: unless-stopped
+    # Strictly bind API server on loopback only; Go IntelHub server proxies authenticated client calls
+    network_mode: host
+    volumes:
+      - "./user_data:/freqtrade/user_data"
+      - "./config.json:/freqtrade/config.json:ro"
+    command: >
+      trade
+      --logfile /freqtrade/user_data/logs/freqtrade.log
+      --db-url sqlite:////freqtrade/user_data/tradesv3.sqlite
+      --config /freqtrade/config.json
+      --strategy MultiTimeframeTrendBreakout
+      --dry-run

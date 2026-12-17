@@ -8,6 +8,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'capital_models.dart';
 import 'models.dart';
+import 'quant_models.dart';
 import 'url_safety.dart';
 
 class IntelApiClient {
@@ -779,6 +780,52 @@ class IntelApiClient {
         )
         .timeout(const Duration(seconds: 12));
     if (resp.statusCode != 200 && resp.statusCode != 202) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Quant Sidecar Control Plane (/api/v1/quant/*)
+  // ---------------------------------------------------------------------------
+
+  Future<QuantOverviewPayload> fetchQuantOverview() async {
+    return QuantOverviewPayload.fromJson(await _capitalGet('/api/v1/quant/overview'));
+  }
+
+  Future<QuantRiskPolicy> updateQuantRisk(QuantRiskPolicy policy) async {
+    final resp = await _http
+        .patch(
+          Uri.parse('$_cleanBase/api/v1/quant/risk'),
+          headers: _headers,
+          body: jsonEncode(policy.toJson()),
+        )
+        .timeout(const Duration(seconds: 12));
+    return QuantRiskPolicy.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<QuantRiskPolicy> setQuantKillSwitch(bool active) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/kill-switch'),
+          headers: _headers,
+          body: jsonEncode({'active': active}),
+        )
+        .timeout(const Duration(seconds: 15));
+    final data = _decodeJsonObject(resp);
+    return QuantRiskPolicy.fromJson(
+      data['policy'] is Map ? Map<String, dynamic>.from(data['policy'] as Map) : const {},
+    );
+  }
+
+  Future<void> sendQuantControl(String action) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/control'),
+          headers: _headers,
+          body: jsonEncode({'action': action}),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
       throw HttpException(_extractErrorMessage(resp));
     }
   }
