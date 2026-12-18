@@ -1,0 +1,21 @@
+[Unit]
+Description=IntelHub CN-Edge A-Share Market Collector with Offline Ring Spool
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/InformationPlatform/deploy/edge-collector
+EnvironmentFile=-%h/.hermes/.env
+EnvironmentFile=-%h/.hermes/intel/.env
+ExecStart=%h/edge-collector-venv/bin/python -c "import time; from collector import load_config_from_env; print(load_config_from_env())"
+Restart=always
+RestartSec=10
+MemoryMax=256M
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

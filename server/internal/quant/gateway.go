@@ -172,6 +172,53 @@ func (g *Gateway) IsHASafeMode() bool {
 	return g.haSafeMode.Load()
 }
 
+func (g *Gateway) Bars() *market.BarStore        { return g.bars }
+func (g *Gateway) Freshness() *market.FreshnessGuard { return g.freshness }
+func (g *Gateway) Ledger() *ledger.Repo          { return g.ledger }
+func (g *Gateway) Calendar() *market.Calendar    { return g.cal }
+
+// IngestBars validates raw unadjusted 1m bars, stores them in RAM ring buffer only,
+// and refreshes per-market liveness timestamps independently.
+func (g *Gateway) IngestBars(bars []market.Bar) (int, error) {
+	if len(bars) == 0 {
+		return 0, nil
+	}
+	latestByMkt := make(map[market.Market]struct {
+		sym string
+		ts  time.Time
+	})
+	accepted := 0
+	for _, b := range bars {
+		if b.Adjusted {
+			return accepted, fmt.Errorf("bar for %s is pre-adjusted; raw unadjusted OHLCV required", b.Symbol)
+		}
+		canon, mkt, _, err := market.NormalizeSymbol(b.Symbol)
+		if err != nil {
+			return accepted, err
+		}
+		b.Symbol = canon
+		if strings.TrimSpace(b.Timeframe) == "" {
+			b.Timeframe = "1m"
+		}
+		if err := g.bars.IngestBar(b); err != nil {
+			return accepted, err
+		}
+		ts := time.UnixMilli(b.CloseTimeMS).UTC()
+		cur, ok := latestByMkt[mkt]
+		if !ok || ts.After(cur.ts) {
+			latestByMkt[mkt] = struct {
+				sym string
+				ts  time.Time
+			}{sym: canon, ts: ts}
+		}
+		accepted++
+	}
+	for mkt, info := range latestByMkt {
+		g.freshness.RecordTick(mkt, info.sym, info.ts)
+	}
+	return accepted, nil
+}
+
 func (g *Gateway) now() time.Time {
 	g.mu.RLock()
 	fn := g.nowFn

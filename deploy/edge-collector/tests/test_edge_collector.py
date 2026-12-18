@@ -1,0 +1,82 @@
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from collector import EdgeCollector
+from providers import CNDataRouter, RateLimitError
+from spool import DiskRingSpool
+
+
+class EdgeCollectorTests(unittest.TestCase):
+    def test_failover_backoff_and_disk_spool_backfill(self) -> None:
+        sleeps = []
+        primary_calls = [0]
+
+        def failing_primary(symbols):
+            primary_calls[0] += 1
+            raise RateLimitError("akshare 429")
+
+        def baostock_fallback(symbols):
+            return [
+                {
+                    "symbol": "CN:600519.SH",
+                    "close_time_ms": 1776650700000 + i * 60000,
+                    "open": 1500.0 + i,
+                    "high": 1502.0 + i,
+                    "low": 1499.0 + i,
+                    "close": 1501.0 + i,
+                    "volume": 500.0,
+                    "adjusted": True,  # Router must coerce adjusted=False
+                }
+                for i in range(3)
+            ]
+
+        router = CNDataRouter(failing_primary, baostock_fallback, sleep_fn=sleeps.append)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spool = DiskRingSpool(os.path.join(tmp, "spool.db"), max_rows=100)
+            try:
+                online = [False]
+                pushed = []
+
+                def push(bars):
+                    if not online[0]:
+                        raise ConnectionError("VPS unreachable")
+                    pushed.extend(bars)
+                    return len(bars)
+
+                ec = EdgeCollector(router, spool, push_fn=push, batch_size=2)
+
+                # Pass 1: primary fails 3x with exponential backoff, fallback succeeds, push offline -> spooled on disk
+                r1 = ec.collect_once(["CN:600519.SH"])
+                self.assertEqual(primary_calls[0], 3)
+                self.assertEqual(sleeps, [1.0, 2.0])
+                self.assertEqual(r1["fetched"], 3)
+                self.assertEqual(r1["flushed"], 0)
+                self.assertEqual(r1["pending_spool"], 3)
+                self.assertEqual(r1["push_failed"], 1)
+
+                # Pass 2: VPS recovers -> drains spooled bars chronologically without duplicate loss
+                router.primary_fn = lambda syms: []
+                router.fallback_fn = None
+                online[0] = True
+                r2 = ec.collect_once(["CN:600519.SH"])
+                self.assertEqual(r2["flushed"], 3)
+                self.assertEqual(r2["pending_spool"], 0)
+                self.assertEqual(len(pushed), 3)
+                self.assertTrue(all(not b["adjusted"] for b in pushed))
+                self.assertEqual(
+                    [b["close_time_ms"] for b in pushed],
+                    sorted(b["close_time_ms"] for b in pushed),
+                )
+            finally:
+                spool.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

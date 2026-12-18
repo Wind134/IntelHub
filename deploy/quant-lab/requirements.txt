@@ -1,0 +1,6 @@
+duckdb>=1.0.0
+polars>=1.0.0
+czsc>=0.9.4
+vectorbt>=0.26.2
+yfinance>=0.2.40
+numpy>=1.26.0,<2.1.0

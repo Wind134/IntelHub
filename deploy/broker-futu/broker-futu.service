@@ -1,0 +1,22 @@
+[Unit]
+Description=IntelHub Futu Single-Active OpenD Execution & 1m Quote Sidecar
+After=network-online.target intel-hub.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/InformationPlatform/deploy/broker-futu
+EnvironmentFile=-%h/.hermes/.env
+EnvironmentFile=-%h/.hermes/intel/.env
+Environment=FUTU_TRD_ENV=SIMULATE
+ExecStart=%h/broker-futu-venv/bin/python %h/InformationPlatform/deploy/broker-futu/app.py
+Restart=always
+RestartSec=10
+MemoryMax=384M
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

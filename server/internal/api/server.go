@@ -25,6 +25,7 @@ import (
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
 	"intel-hub/internal/ledger"
+	"intel-hub/internal/market"
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
@@ -545,6 +546,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/quant/intents/propose", s.auth(s.handleQuantProposeIntent))
 		mux.HandleFunc("POST /api/v1/quant/intents/{id}/approve", s.auth(s.handleQuantApproveIntent))
 		mux.HandleFunc("POST /api/v1/quant/intents/{id}/reject", s.auth(s.handleQuantRejectIntent))
+		mux.HandleFunc("POST /api/v1/market/bars", s.auth(s.handleIngestMarketBars))
+		mux.HandleFunc("GET /api/v1/market/bars", s.auth(s.handleQueryMarketBars))
+		mux.HandleFunc("GET /api/v1/market/freshness", s.auth(s.handleMarketFreshness))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1801,4 +1805,75 @@ func (s *Server) handleQuantControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleIngestMarketBars(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Bars []market.Bar `json:"bars"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if len(req.Bars) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bars slice is empty"})
+		return
+	}
+	if len(req.Bars) > 2000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "batch exceeds 2000 bars limit"})
+		return
+	}
+	accepted, err := s.quantGw.IngestBars(req.Bars)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "accepted": accepted})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted":         accepted,
+		"buffered_symbols": s.quantGw.Bars().SymbolCount(),
+	})
+}
+
+func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
+	symbol := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	if symbol == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
+		return
+	}
+	tf := strings.TrimSpace(r.URL.Query().Get("timeframe"))
+	if tf == "" {
+		tf = "1m"
+	}
+	limit := 200
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2400 {
+			limit = n
+		}
+	}
+	bars, err := s.quantGw.Bars().Synthesize(symbol, tf)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if bars == nil {
+		bars = []market.Bar{}
+	}
+	if len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	canon, _, _, _ := market.NormalizeSymbol(symbol)
+	if canon == "" {
+		canon = symbol
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"symbol":    canon,
+		"timeframe": tf,
+		"bars":      bars,
+	})
+}
+
+func (s *Server) handleMarketFreshness(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"markets": s.quantGw.Freshness().Snapshot(),
+	})
 }

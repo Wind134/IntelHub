@@ -176,3 +176,83 @@ func TestQuantPlatformAPIEndpointsAndFencedGates(t *testing.T) {
 		t.Fatalf("expected 423 Locked when kill-switch active, got %d %s", rrBlockedKill.Code, rrBlockedKill.Body.String())
 	}
 }
+
+func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "mkt_ingest.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	led := ledger.NewRepo(st)
+	_ = led.Migrate()
+
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	// 2026-04-20 02:05:00 UTC = 10:05 Asia/Shanghai (CN & HK open; US closed)
+	now := time.Date(2026, 4, 20, 2, 5, 0, 0, time.UTC)
+	fg.SetClock(func() time.Time { return now })
+	bars := market.NewBarStore(market.DefaultRingCapacity, cal)
+
+	const token = "mkt-ingest-token"
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIToken: token}}, st, NewHub(), nil, nil, nil, nil)
+	gw := quant.NewGateway(srv.QuantService(), led, fg, bars, cal)
+	gw.SetClock(func() time.Time { return now })
+	srv.SetQuantGateway(gw)
+	h := srv.Handler()
+
+	// Push 5x 1m bars for CN:600519 -> should become FRESH for CN while HK stays STALE
+	batch := make([]market.Bar, 0, 5)
+	for i := 0; i < 5; i++ {
+		ts := now.Add(time.Duration(i-4) * time.Minute)
+		batch = append(batch, market.Bar{
+			Symbol:      "CN:600519.SH",
+			Timeframe:   "1m",
+			CloseTimeMS: ts.UnixMilli(),
+			Open:        1500 + float64(i),
+			High:        1502 + float64(i),
+			Low:         1499 + float64(i),
+			Close:       1501 + float64(i),
+			Volume:      1200,
+			Adjusted:    false,
+			Source:      "edge-collector",
+		})
+	}
+	rrIn := doJSONReq(t, h, http.MethodPost, "/api/v1/market/bars", token, map[string]any{"bars": batch})
+	if rrIn.Code != http.StatusOK {
+		t.Fatalf("expected 200 ingesting bars, got %d %s", rrIn.Code, rrIn.Body.String())
+	}
+
+	rrQuery := doJSONReq(t, h, http.MethodGet, "/api/v1/market/bars?symbol=CN:600519.SH&timeframe=5m&limit=10", token, nil)
+	if rrQuery.Code != http.StatusOK {
+		t.Fatalf("expected 200 querying 5m bars, got %d %s", rrQuery.Code, rrQuery.Body.String())
+	}
+	var qResp struct {
+		Symbol string       `json:"symbol"`
+		Bars   []market.Bar `json:"bars"`
+	}
+	if err := json.Unmarshal(rrQuery.Body.Bytes(), &qResp); err != nil {
+		t.Fatalf("decode query bars: %v", err)
+	}
+	if len(qResp.Bars) == 0 {
+		t.Fatalf("expected synthesized 5m bars, got none")
+	}
+
+	rrFresh := doJSONReq(t, h, http.MethodGet, "/api/v1/market/freshness", token, nil)
+	if rrFresh.Code != http.StatusOK {
+		t.Fatalf("expected 200 freshness, got %d", rrFresh.Code)
+	}
+	var fResp struct {
+		Markets []market.MarketFreshness `json:"markets"`
+	}
+	_ = json.Unmarshal(rrFresh.Body.Bytes(), &fResp)
+	byMkt := map[market.Market]string{}
+	for _, m := range fResp.Markets {
+		byMkt[m.Market] = m.Status
+	}
+	if byMkt[market.MarketCN] != "FRESH" {
+		t.Fatalf("expected CN=FRESH, got %+v", byMkt)
+	}
+	if byMkt[market.MarketHK] != "STALE" {
+		t.Fatalf("expected HK isolated as STALE while open without ticks, got %+v", byMkt)
+	}
+}
