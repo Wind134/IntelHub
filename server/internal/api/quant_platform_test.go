@@ -315,4 +315,16 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	if rrRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on reconcile, got %d %s", rrRec.Code, rrRec.Body.String())
 	}
+
+	rrStratGet := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/strategies", token, nil)
+	if rrStratGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 on strategies GET, got %d %s", rrStratGet.Code, rrStratGet.Body.String())
+	}
+	rrStratSet := doJSONReq(t, h, http.MethodPatch, "/api/v1/quant/strategies", token, map[string]string{
+		"market":      "CN",
+		"strategy_id": "MultiTFResonanceBreakout",
+	})
+	if rrStratSet.Code != http.StatusOK {
+		t.Fatalf("expected 200 on strategies PATCH, got %d %s", rrStratSet.Code, rrStratSet.Body.String())
+	}
 }

@@ -8,7 +8,9 @@ import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../state/capital_store.dart';
+import '../widgets/quant_market_quote_card.dart';
 import '../widgets/quant_platform_cards.dart';
+import '../widgets/quant_strategy_panel.dart';
 import 'capital_view.dart';
 
 class CapitalQuantTab extends StatefulWidget {
@@ -280,6 +282,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
   }
 
   Future<QuantResonanceReport> _handleScanResonance(String symbol) async {
+    unawaited(widget.capital.loadSymbolQuote(symbol));
     try {
       final rep = await widget.capital.queryResonance(symbol);
       widget.onShowToast('已完成 ${rep.symbol} 多周期共振扫描 (${rep.score}/100)');
@@ -287,6 +290,15 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     } catch (e) {
       widget.onShowToast('共振扫描失败：$e');
       return QuantResonanceReport(symbol: symbol, market: widget.capital.selectedQuantMarket);
+    }
+  }
+
+  Future<void> _handleActivateMarketStrategy(String market, String strategyId) async {
+    try {
+      await widget.capital.activateMarketStrategy(market, strategyId);
+      widget.onShowToast('已将 $market 市场策略切换为 $strategyId');
+    } catch (e) {
+      widget.onShowToast('切换策略失败：$e');
     }
   }
 
@@ -457,9 +469,27 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             busy: cap.mutatingQuant,
             loadingResonance: cap.loadingResonance,
             resonance: cap.lastResonance,
+            onSelectSymbol: (s) => unawaited(cap.loadSymbolQuote(s)),
             onScanResonance: _handleScanResonance,
             onProposeIntent: _handleProposeIntent,
           );
+    final quoteCard = selectedMkt == 'ALL'
+        ? null
+        : SymbolMarketQuoteCard(
+            symbol: cap.selectedQuoteSymbol,
+            timeframe: cap.selectedBarTimeframe,
+            bars: cap.selectedSymbolBars,
+            loading: cap.loadingSymbolBars,
+            onChangeTimeframe: (tf) => unawaited(cap.loadSymbolQuote(cap.selectedQuoteSymbol, timeframe: tf)),
+            onRefresh: () => unawaited(cap.loadSymbolQuote(cap.selectedQuoteSymbol)),
+          );
+    final marketStrategyPanel = MarketStrategyPanel(
+      market: selectedMkt,
+      payload: cap.quantStrategies,
+      busy: cap.mutatingQuant,
+      isDesktop: widget.isDesktop,
+      onActivateStrategy: _handleActivateMarketStrategy,
+    );
 
     final freshnessCard = platformSnap == null
         ? null
@@ -515,6 +545,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                         controller: _leftCtrl,
                         children: [
                           if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
+                          if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
                           if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
                           if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
                           if (showCryptoSidecar) ...[
@@ -538,6 +569,8 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                         children: [
                           if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
                           forwardCard,
+                          const SizedBox(height: 10),
+                          marketStrategyPanel,
                           if (showCryptoSidecar) ...[
                             const SizedBox(height: 10),
                             signalsCard,
@@ -569,10 +602,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           const SizedBox(height: 8),
           if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
           if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
+          if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
           if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
           if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
           if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
           if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+          marketStrategyPanel,
+          const SizedBox(height: 10),
           forwardCard,
           if (showCryptoSidecar) ...[
             const SizedBox(height: 10),

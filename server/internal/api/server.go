@@ -566,6 +566,8 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/quant/eod", s.auth(s.handleQuantEOD))
 		mux.HandleFunc("POST /api/v1/quant/eod/run", s.auth(s.handleRunQuantEOD))
 		mux.HandleFunc("POST /api/v1/quant/reconcile", s.auth(s.handleQuantReconcile))
+		mux.HandleFunc("GET /api/v1/quant/strategies", s.auth(s.handleGetQuantStrategies))
+		mux.HandleFunc("PATCH /api/v1/quant/strategies", s.auth(s.handleSetQuantStrategy))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -2095,4 +2097,29 @@ func (s *Server) handleQuantReconcile(w http.ResponseWriter, r *http.Request) {
 		results = []ledger.ReconcileResult{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) handleGetQuantStrategies(w http.ResponseWriter, r *http.Request) {
+	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"catalog": quant.MarketStrategyCatalog(),
+		"states":  s.quantGw.ListMarketStrategyStates(r.Context(), mkt),
+	})
+}
+
+func (s *Server) handleSetQuantStrategy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Market     string `json:"market"`
+		StrategyID string `json:"strategy_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	st, err := s.quantGw.SetMarketStrategy(r.Context(), req.Market, req.StrategyID)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }

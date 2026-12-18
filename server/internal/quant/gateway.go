@@ -80,6 +80,7 @@ type Gateway struct {
 	marketRegimes    map[market.Market]RegimeExposure
 	sectorCrowding   map[string]float64
 	lossCooldowns    map[string]int64
+	activeStrategies map[market.Market]string
 	exitCfg          ExitConfig
 	haSafeMode       atomic.Bool
 	haSafeModeReason string
@@ -103,11 +104,12 @@ func NewGateway(svc *Service, led *ledger.Repo, fg *market.FreshnessGuard, bars 
 		freshness: fg,
 		bars:      bars,
 		cal:       cal,
-		adapters:       make(map[string]BrokerAdapter),
-		marketRegimes:  make(map[market.Market]RegimeExposure),
-		sectorCrowding: make(map[string]float64),
-		lossCooldowns:  make(map[string]int64),
-		exitCfg:        DefaultExitConfig(),
+		adapters:         make(map[string]BrokerAdapter),
+		marketRegimes:    make(map[market.Market]RegimeExposure),
+		sectorCrowding:   make(map[string]float64),
+		lossCooldowns:    make(map[string]int64),
+		activeStrategies: make(map[market.Market]string),
+		exitCfg:          DefaultExitConfig(),
 		fxRates: map[string]float64{
 			"USD->HKD":  7.80,
 			"HKD->USD":  1.0 / 7.80,

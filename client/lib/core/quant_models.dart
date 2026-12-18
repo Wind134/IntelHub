@@ -803,4 +803,143 @@ class QuantResonanceReport {
       );
 }
 
+class MarketBarItem {
+  final String symbol;
+  final String timeframe;
+  final int closeTimeMs;
+  final double open;
+  final double high;
+  final double low;
+  final double close;
+  final double volume;
+  final String source;
+
+  const MarketBarItem({
+    required this.symbol,
+    required this.timeframe,
+    required this.closeTimeMs,
+    required this.open,
+    required this.high,
+    required this.low,
+    required this.close,
+    this.volume = 0,
+    this.source = '',
+  });
+
+  factory MarketBarItem.fromJson(Map<String, dynamic> j) => MarketBarItem(
+        symbol: (j['symbol'] as String?) ?? '',
+        timeframe: (j['timeframe'] as String?) ?? '1m',
+        closeTimeMs: (j['close_time_ms'] as num?)?.toInt() ?? 0,
+        open: (j['open'] as num?)?.toDouble() ?? 0,
+        high: (j['high'] as num?)?.toDouble() ?? 0,
+        low: (j['low'] as num?)?.toDouble() ?? 0,
+        close: (j['close'] as num?)?.toDouble() ?? 0,
+        volume: (j['volume'] as num?)?.toDouble() ?? 0,
+        source: (j['source'] as String?) ?? '',
+      );
+}
+
+class QuantMarketStrategySpec {
+  final String id;
+  final String name;
+  final List<String> markets;
+  final String style;
+  final String riskLevel;
+  final String timeframes;
+  final String summary;
+  final String detailGuide;
+  final String evRule;
+  final String sgRule;
+  final String mmRule;
+  final String stTpRule;
+  final String validationStatus;
+
+  const QuantMarketStrategySpec({
+    required this.id,
+    required this.name,
+    this.markets = const [],
+    this.style = '',
+    this.riskLevel = '',
+    this.timeframes = '',
+    this.summary = '',
+    this.detailGuide = '',
+    this.evRule = '',
+    this.sgRule = '',
+    this.mmRule = '',
+    this.stTpRule = '',
+    this.validationStatus = '',
+  });
+
+  factory QuantMarketStrategySpec.fromJson(Map<String, dynamic> j) => QuantMarketStrategySpec(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        markets: ((j['markets'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        style: (j['style'] as String?) ?? '',
+        riskLevel: (j['risk_level'] as String?) ?? '',
+        timeframes: (j['timeframes'] as String?) ?? '',
+        summary: (j['summary'] as String?) ?? '',
+        detailGuide: (j['detail_guide'] as String?) ?? '',
+        evRule: (j['ev_rule'] as String?) ?? '',
+        sgRule: (j['sg_rule'] as String?) ?? '',
+        mmRule: (j['mm_rule'] as String?) ?? '',
+        stTpRule: (j['st_tp_rule'] as String?) ?? '',
+        validationStatus: (j['validation_status'] as String?) ?? '',
+      );
+}
+
+class QuantMarketStrategyState {
+  final String market;
+  final String activeStrategyId;
+  final String regime;
+  final double regimeAdx;
+  final double maxExposurePct;
+  final double crowdingStopPct;
+  final double crowdingTrimPct;
+
+  const QuantMarketStrategyState({
+    required this.market,
+    required this.activeStrategyId,
+    this.regime = 'NEUTRAL',
+    this.regimeAdx = 22.0,
+    this.maxExposurePct = 0.6,
+    this.crowdingStopPct = 96.0,
+    this.crowdingTrimPct = 99.0,
+  });
+
+  factory QuantMarketStrategyState.fromJson(Map<String, dynamic> j) {
+    final reg = j['regime'] is Map ? Map<String, dynamic>.from(j['regime'] as Map) : const <String, dynamic>{};
+    return QuantMarketStrategyState(
+      market: (j['market'] as String?) ?? '',
+      activeStrategyId: (j['active_strategy_id'] as String?) ?? '',
+      regime: (reg['regime'] as String?) ?? 'NEUTRAL',
+      regimeAdx: (reg['adx'] as num?)?.toDouble() ?? 22.0,
+      maxExposurePct: (reg['max_exposure_pct'] as num?)?.toDouble() ?? 0.6,
+      crowdingStopPct: (j['crowding_stop_pct'] as num?)?.toDouble() ?? 96.0,
+      crowdingTrimPct: (j['crowding_trim_pct'] as num?)?.toDouble() ?? 99.0,
+    );
+  }
+}
+
+class QuantStrategiesPayload {
+  final List<QuantMarketStrategySpec> catalog;
+  final List<QuantMarketStrategyState> states;
+
+  const QuantStrategiesPayload({
+    this.catalog = const [],
+    this.states = const [],
+  });
+
+  factory QuantStrategiesPayload.fromJson(Map<String, dynamic> j) => QuantStrategiesPayload(
+        catalog: ((j['catalog'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantMarketStrategySpec.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        states: ((j['states'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantMarketStrategyState.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+
 

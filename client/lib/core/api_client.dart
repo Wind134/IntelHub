@@ -963,4 +963,49 @@ class IntelApiClient {
     }
     return QuantOrderIntent.fromJson(_decodeJsonObject(resp));
   }
+
+  Future<List<MarketBarItem>> fetchMarketBars(
+    String symbol, {
+    String timeframe = '5m',
+    int limit = 80,
+  }) async {
+    final data = await _capitalGet(
+      '/api/v1/market/bars',
+      query: {
+        'symbol': symbol.trim(),
+        'timeframe': timeframe,
+        'limit': '$limit',
+      },
+    );
+    return ((data['bars'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => MarketBarItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<QuantStrategiesPayload> fetchQuantStrategies({String? market}) async {
+    final q = (market != null && market.trim().isNotEmpty && market != 'ALL')
+        ? {'market': market.trim()}
+        : null;
+    return QuantStrategiesPayload.fromJson(
+      await _capitalGet('/api/v1/quant/strategies', query: q),
+    );
+  }
+
+  Future<QuantMarketStrategyState> activateMarketStrategy(String market, String strategyId) async {
+    final resp = await _http
+        .patch(
+          Uri.parse('$_cleanBase/api/v1/quant/strategies'),
+          headers: _headers,
+          body: jsonEncode({
+            'market': market.trim().toUpperCase(),
+            'strategy_id': strategyId.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantMarketStrategyState.fromJson(_decodeJsonObject(resp));
+  }
 }

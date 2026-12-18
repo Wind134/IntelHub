@@ -3,7 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/quant_models.dart';
+import 'package:intel_hub_client/widgets/quant_market_quote_card.dart';
 import 'package:intel_hub_client/widgets/quant_platform_cards.dart';
+import 'package:intel_hub_client/widgets/quant_strategy_panel.dart';
 
 void main() {
   test('QuantPlatformSnapshot and QuantSignalsPayload deserialize accurately', () {
@@ -220,5 +222,107 @@ void main() {
     expect(find.text('A 股量化 (CN-Edge + 影子账本)'), findsOneWidget);
     expect(find.text('美股量化 (富途共享购买力 + PDT 护栏)'), findsOneWidget);
     expect(find.text('共振成立 · 90/100'), findsOneWidget);
+  });
+
+  testWidgets('SymbolMarketQuoteCard and MarketStrategyPanel render cleanly on narrow 360dp Android viewport',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final payload = QuantStrategiesPayload.fromJson({
+      'catalog': [
+        {
+          'id': 'CNFlowRotationTPlus1',
+          'name': 'A 股主力资金轮动 · T+1 波段',
+          'markets': ['CN'],
+          'style': '资金流共振',
+          'risk_level': '稳健',
+          'timeframes': '5m / 30m / 日线',
+          'summary': '结合主力资金流与 30m/5m 缩量回踩筛选 A 股标的',
+          'detail_guide': '详细说明内容',
+          'ev_rule': 'ADX>=25 满仓',
+          'sg_rule': '5m回踩EMA21',
+          'mm_rule': 'T+1+整手<=1%',
+          'st_tp_rule': '2xATR+弹性止盈',
+          'validation_status': 'Walk-Forward',
+        },
+      ],
+      'states': [
+        {
+          'market': 'CN',
+          'active_strategy_id': 'CNFlowRotationTPlus1',
+          'regime': {'regime': 'NEUTRAL', 'adx': 22.0, 'max_exposure_pct': 0.6},
+          'crowding_stop_pct': 96.0,
+          'crowding_trim_pct': 99.0,
+        },
+      ],
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              children: [
+                SymbolMarketQuoteCard(
+                  symbol: 'CN:600519.SH',
+                  timeframe: '5m',
+                  bars: const [
+                    MarketBarItem(
+                      symbol: 'CN:600519.SH',
+                      timeframe: '5m',
+                      closeTimeMs: 1000,
+                      open: 1500,
+                      high: 1510,
+                      low: 1495,
+                      close: 1508,
+                      volume: 1200,
+                      source: 'edge-collector',
+                    ),
+                    MarketBarItem(
+                      symbol: 'CN:600519.SH',
+                      timeframe: '5m',
+                      closeTimeMs: 2000,
+                      open: 1508,
+                      high: 1525,
+                      low: 1505,
+                      close: 1522,
+                      volume: 1850,
+                      source: 'edge-collector',
+                    ),
+                  ],
+                  loading: false,
+                  onChangeTimeframe: (_) {},
+                  onRefresh: () {},
+                ),
+                const SizedBox(height: 10),
+                MarketStrategyPanel(
+                  market: 'CN',
+                  payload: payload,
+                  busy: false,
+                  isDesktop: false,
+                  onActivateStrategy: (_, __) async {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('标的行情走势 · CN:600519.SH'), findsOneWidget);
+    expect(find.text('1522.00'), findsOneWidget);
+    expect(find.text('A 股主力资金轮动 · T+1 波段'), findsOneWidget);
+    expect(find.text('当前生效'), findsOneWidget);
+
+    await tester.tap(find.text('查看说明'));
+    await tester.pumpAndSettle();
+    expect(find.text('详细说明内容'), findsOneWidget);
   });
 }

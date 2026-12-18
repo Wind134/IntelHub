@@ -774,6 +774,7 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
     required this.resonance,
     required this.onScanResonance,
     required this.onProposeIntent,
+    this.onSelectSymbol,
   });
 
   final String market;
@@ -790,6 +791,7 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
     required double stopLoss,
     String rationale,
   }) onProposeIntent;
+  final ValueChanged<String>? onSelectSymbol;
 
   @override
   State<QuantMarketWorkspaceCard> createState() => _QuantMarketWorkspaceCardState();
@@ -909,77 +911,86 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                   setState(() {
                     _symbolCtrl.text = sym;
                   });
+                  widget.onSelectSymbol?.call(sym);
                 },
                 visualDensity: VisualDensity.compact,
               );
             }).toList(),
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              SizedBox(
-                width: 150,
-                child: TextField(
-                  controller: _symbolCtrl,
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '标准标的',
-                    border: OutlineInputBorder(),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 400;
+              final symW = narrow ? constraints.maxWidth : 150.0;
+              final numW = narrow ? (constraints.maxWidth - 8) / 2 : 96.0;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  SizedBox(
+                    width: symW,
+                    child: TextField(
+                      controller: _symbolCtrl,
+                      onSubmitted: (v) => widget.onSelectSymbol?.call(v),
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        labelText: '标准标的',
+                        border: OutlineInputBorder(),
+                      ),
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
                   ),
-                  style: const TextStyle(fontSize: 12.5),
-                ),
-              ),
-              SizedBox(
-                width: 96,
-                child: TextField(
-                  controller: _priceCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '参考价',
-                    border: OutlineInputBorder(),
+                  SizedBox(
+                    width: numW,
+                    child: TextField(
+                      controller: _priceCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        labelText: '参考价',
+                        border: OutlineInputBorder(),
+                      ),
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
                   ),
-                  style: const TextStyle(fontSize: 12.5),
-                ),
-              ),
-              SizedBox(
-                width: 96,
-                child: TextField(
-                  controller: _stopCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    isDense: true,
-                    labelText: '硬止损',
-                    border: OutlineInputBorder(),
+                  SizedBox(
+                    width: numW,
+                    child: TextField(
+                      controller: _stopCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        labelText: '硬止损',
+                        border: OutlineInputBorder(),
+                      ),
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
                   ),
-                  style: const TextStyle(fontSize: 12.5),
-                ),
-              ),
-              if (widget.isDesktop) ...[
-                WinButton(
-                  variant: WinButtonVariant.standard,
-                  label: widget.loadingResonance ? '扫描中…' : '多周期共振扫描',
-                  onPressed: widget.loadingResonance ? null : _scan,
-                ),
-                WinButton(
-                  variant: WinButtonVariant.accent,
-                  label: '发起拟买提案',
-                  onPressed: widget.busy ? null : _propose,
-                ),
-              ] else ...[
-                OutlinedButton(
-                  onPressed: widget.loadingResonance ? null : _scan,
-                  child: Text(widget.loadingResonance ? '扫描中…' : '共振扫描'),
-                ),
-                FilledButton(
-                  onPressed: widget.busy ? null : _propose,
-                  child: const Text('发起提案'),
-                ),
-              ],
-            ],
+                  if (widget.isDesktop) ...[
+                    WinButton(
+                      variant: WinButtonVariant.standard,
+                      label: widget.loadingResonance ? '扫描中…' : '多周期共振扫描',
+                      onPressed: widget.loadingResonance ? null : _scan,
+                    ),
+                    WinButton(
+                      variant: WinButtonVariant.accent,
+                      label: '发起拟买提案',
+                      onPressed: widget.busy ? null : _propose,
+                    ),
+                  ] else ...[
+                    OutlinedButton(
+                      onPressed: widget.loadingResonance ? null : _scan,
+                      child: Text(widget.loadingResonance ? '扫描中…' : '共振扫描'),
+                    ),
+                    FilledButton(
+                      onPressed: widget.busy ? null : _propose,
+                      child: const Text('发起提案'),
+                    ),
+                  ],
+                ],
+              );
+            },
           ),
           if (rep != null) ...[
             const SizedBox(height: 10),

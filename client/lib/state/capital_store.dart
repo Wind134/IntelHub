@@ -48,6 +48,11 @@ class CapitalStore extends ChangeNotifier {
   String selectedQuantMarket = 'ALL'; // ALL | CN | HK | US | CRYPTO
   QuantResonanceReport? lastResonance;
   bool loadingResonance = false;
+  QuantStrategiesPayload? quantStrategies;
+  String selectedQuoteSymbol = 'CN:600519.SH';
+  String selectedBarTimeframe = '5m';
+  List<MarketBarItem> selectedSymbolBars = [];
+  bool loadingSymbolBars = false;
   List<CapitalWatchItem> watchlist = [];
 
   // Selection & detail state
@@ -293,11 +298,13 @@ class CapitalStore extends ChangeNotifier {
         api.fetchQuantPlatform().then<QuantPlatformSnapshot?>((v) => v).catchError((_) => quantPlatform),
         api.fetchQuantSignals(horizon: signalHorizonDays).then<QuantSignalsPayload?>((v) => v).catchError((_) => quantSignals),
         api.fetchQuantEod().catchError((_) => quantEodReports),
+        api.fetchQuantStrategies().then<QuantStrategiesPayload?>((v) => v).catchError((_) => quantStrategies),
       ]);
       if (_disposed) return;
       quantPlatform = results[0] as QuantPlatformSnapshot?;
       quantSignals = results[1] as QuantSignalsPayload?;
       quantEodReports = results[2] as List<QuantEodReport>;
+      quantStrategies = results[3] as QuantStrategiesPayload?;
     } catch (_) {}
   }
 
@@ -430,7 +437,61 @@ class CapitalStore extends ChangeNotifier {
     if (!const {'ALL', 'CN', 'HK', 'US', 'CRYPTO'}.contains(m)) return;
     if (selectedQuantMarket == m) return;
     selectedQuantMarket = m;
+    final defaultSym = switch (m) {
+      'CN' => 'CN:600519.SH',
+      'HK' => 'HK:00700.HK',
+      'US' => 'US:AAPL.US',
+      'CRYPTO' => 'CRYPTO:SOLUSDT',
+      _ => selectedQuoteSymbol,
+    };
     _safeNotify();
+    if (m != 'ALL') {
+      unawaited(loadSymbolQuote(defaultSym));
+    }
+  }
+
+  Future<void> loadSymbolQuote(String symbol, {String? timeframe}) async {
+    final sym = symbol.trim().toUpperCase();
+    if (sym.isEmpty) return;
+    final tf = (timeframe ?? selectedBarTimeframe).trim().toLowerCase();
+    selectedQuoteSymbol = sym;
+    selectedBarTimeframe = tf;
+    loadingSymbolBars = true;
+    _safeNotify();
+    try {
+      final bars = await api.fetchMarketBars(sym, timeframe: tf, limit: 80);
+      if (!_disposed && selectedQuoteSymbol == sym && selectedBarTimeframe == tf) {
+        selectedSymbolBars = bars;
+      }
+      if (!_disposed && api.baseUrl.trim().isNotEmpty) {
+        try {
+          lastResonance = await api.fetchQuantResonance(sym);
+        } catch (_) {}
+      }
+    } catch (_) {
+      if (!_disposed && selectedQuoteSymbol == sym) {
+        selectedSymbolBars = [];
+      }
+    } finally {
+      if (!_disposed) {
+        loadingSymbolBars = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> activateMarketStrategy(String market, String strategyId) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.activateMarketStrategy(market, strategyId);
+      quantStrategies = await api.fetchQuantStrategies();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
   }
 
   Future<QuantResonanceReport> queryResonance(String symbol) async {
