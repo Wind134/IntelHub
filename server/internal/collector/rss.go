@@ -45,6 +45,12 @@ type FeedPoller struct {
 	stockWatchUS map[string]bool
 	stockWatchHK map[string]bool
 	stockWatchCN map[string]bool
+	wg           sync.WaitGroup
+}
+
+// Wait blocks until all polling goroutines spawned by FeedPoller exit.
+func (p *FeedPoller) Wait() {
+	p.wg.Wait()
 }
 
 func NewFeedPoller(feeds []config.FeedConfig, st *store.Store, handler Handler) *FeedPoller {
@@ -105,7 +111,11 @@ func (p *FeedPoller) Start(ctx context.Context) {
 		}
 		feed := f
 		delay := time.Duration(i*700) * time.Millisecond
-		go p.runOne(ctx, feed, delay)
+		p.wg.Add(1)
+		go func(fd config.FeedConfig, d time.Duration) {
+			defer p.wg.Done()
+			p.runOne(ctx, fd, d)
+		}(feed, delay)
 	}
 }
 

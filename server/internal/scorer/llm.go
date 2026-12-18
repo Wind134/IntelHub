@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +21,12 @@ import (
 	"intel-hub/internal/model"
 )
 
+// ErrBudgetExceeded indicates that the configured monthly spend circuit breaker has tripped.
+var ErrBudgetExceeded = errors.New("monthly API budget cap exceeded")
+
+// BudgetGuard checks whether an upstream LLM/Embedding call is allowed for a given scene.
+type BudgetGuard func(ctx context.Context, scene string) error
+
 // Client calls OpenAI-compatible chat completion APIs with runtime-switchable 3-slot models
 // completely isolated from Hermes's own chat model configuration.
 type Client struct {
@@ -28,6 +35,7 @@ type Client struct {
 	httpClient   *http.Client
 	streamClient *http.Client
 	usageHook    func(model.LLMUsageRecord)
+	budgetGuard  BudgetGuard
 	quotaMu      sync.Mutex
 	quotaCache   *model.SubscriptionQuota
 	quotaCacheAt time.Time
@@ -63,6 +71,23 @@ func (c *Client) SetUsageHook(fn func(model.LLMUsageRecord)) {
 	c.mu.Lock()
 	c.usageHook = fn
 	c.mu.Unlock()
+}
+
+// SetBudgetGuard registers a pre-flight budget circuit breaker invoked before upstream LLM calls.
+func (c *Client) SetBudgetGuard(fn BudgetGuard) {
+	c.mu.Lock()
+	c.budgetGuard = fn
+	c.mu.Unlock()
+}
+
+func (c *Client) checkBudget(ctx context.Context, scene string) error {
+	c.mu.RLock()
+	fn := c.budgetGuard
+	c.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, scene)
+	}
+	return nil
 }
 
 func (c *Client) emitUsage(rec model.LLMUsageRecord) {
@@ -391,6 +416,9 @@ func (c *Client) ScoreEvent(ctx context.Context, item model.RawItem, extraContex
 	if strings.TrimSpace(apiKey) == "" {
 		return heuristicScore(item), 0, nil
 	}
+	if err := c.checkBudget(ctx, "scoring"); err != nil {
+		return heuristicScore(item), 0, fmt.Errorf("llm scoring skipped: %w", err)
+	}
 
 	sysPrompt := `你是全天候金融与科技突发情报裁判。请评估以下消息的突发紧迫度与行业影响，严格仅输出一个 JSON 对象，不要包含 Markdown 代码块或任何多余文字：
 {"score":1-10整数,"category":"finance|ai|bigtech|world","zh_title":"18字内高密度简体中文标题","impact":"60字内核心事实与市场/行业影响推演","entities":["大写英文代码或中文实体名"],"primary_topic_key":"category:核心实体大写","verify_query":"5-8词精炼核验检索词（国际/美股/AI事件用英文关键词，纯国内政策/A股保留中文核心词）","follow_ups":["3条紧扣本文具体事实的深度追问，每条14-24字，直接围绕文中主体/数据/因果，禁止套用宏观/原油/外交等无关模板"]}
@@ -498,6 +526,9 @@ func (c *Client) JudgeDuplicate(ctx context.Context, newEv model.ScoreResult, ra
 	if strings.TrimSpace(apiKey) == "" {
 		return DedupJudgeResult{Verdict: "NEW"}, 0, nil
 	}
+	if err := c.checkBudget(ctx, "dedup_judge"); err != nil {
+		return DedupJudgeResult{Verdict: "NEW"}, 0, err
+	}
 
 	validCodes := make(map[string]bool, len(candidates))
 	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
@@ -589,6 +620,9 @@ func (c *Client) StreamAskWithScene(ctx context.Context, scene, systemPrompt, us
 		msg := "当前服务端尚未配置 `OPENCODE_GO_API_KEY` / `INTEL_LLM_API_KEY`，无法调用流式大模型深度分析。请在 `~/.hermes/.env` 配置后重试。"
 		_ = onDelta(msg)
 		return msg, "none", nil
+	}
+	if err := c.checkBudget(ctx, scene); err != nil {
+		return "", "", err
 	}
 
 	// Build deduplicated model fallback chain: strong -> fallback -> fast
@@ -846,6 +880,9 @@ func (c *Client) GenerateDailyDigest(ctx context.Context, dateStr string, p1Even
 
 	if strings.TrimSpace(apiKey) == "" {
 		return sb.String(), "raw", nil
+	}
+	if err := c.checkBudget(ctx, "daily_digest"); err != nil {
+		return "", mdl, err
 	}
 
 	sysPrompt := `你是全天候金融与科技资深情报主编。请将今日收集的 P1 突发与 P2 次级动态，去重合并、提炼跨事件因果脉络，编排为一份高信息密度、结构清晰的《今日情报内参》（Markdown 格式）。

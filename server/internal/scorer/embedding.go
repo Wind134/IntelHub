@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"intel-hub/internal/config"
@@ -19,13 +20,15 @@ import (
 // EmbeddingClient calls any OpenAI-compatible /embeddings endpoint (OpenCode Go, OpenAI, Ollama, etc.)
 // independently from the chat model slots so runtime chat model hot-swaps never break semantic dedup.
 type EmbeddingClient struct {
-	baseURL    string
-	apiKey     string
-	model      string
-	dims       int
-	provider   string
-	httpClient *http.Client
-	usageHook  func(model.LLMUsageRecord)
+	mu          sync.RWMutex
+	baseURL     string
+	apiKey      string
+	model       string
+	dims        int
+	provider    string
+	httpClient  *http.Client
+	usageHook   func(model.LLMUsageRecord)
+	budgetGuard BudgetGuard
 }
 
 func NewEmbeddingClient(cfg config.SemanticDedupConfig) *EmbeddingClient {
@@ -52,7 +55,19 @@ func (c *EmbeddingClient) SetUsageHook(fn func(model.LLMUsageRecord)) {
 	if c == nil {
 		return
 	}
+	c.mu.Lock()
 	c.usageHook = fn
+	c.mu.Unlock()
+}
+
+// SetBudgetGuard registers a pre-flight budget circuit breaker invoked before non-local embedding calls.
+func (c *EmbeddingClient) SetBudgetGuard(fn BudgetGuard) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.budgetGuard = fn
+	c.mu.Unlock()
 }
 
 // Enabled reports whether the embedding client has enough configuration to issue requests.
@@ -101,6 +116,16 @@ func (c *EmbeddingClient) EmbedBatch(ctx context.Context, texts []string) ([][]f
 	}
 	if len(texts) == 0 {
 		return nil, 0, nil
+	}
+	if !(c.provider == "local-ollama" && c.apiKey == "") {
+		c.mu.RLock()
+		guard := c.budgetGuard
+		c.mu.RUnlock()
+		if guard != nil {
+			if err := guard(ctx, "embedding"); err != nil {
+				return nil, 0, err
+			}
+		}
 	}
 
 	payload := map[string]any{
@@ -184,8 +209,11 @@ func (c *EmbeddingClient) EmbedBatch(ctx context.Context, texts []string) ([][]f
 		}
 		estimated = true
 	}
-	if c.usageHook != nil {
-		c.usageHook(model.LLMUsageRecord{
+	c.mu.RLock()
+	usageHook := c.usageHook
+	c.mu.RUnlock()
+	if usageHook != nil {
+		usageHook(model.LLMUsageRecord{
 			Provider:         c.provider,
 			Model:            c.model,
 			Scene:            "embedding",

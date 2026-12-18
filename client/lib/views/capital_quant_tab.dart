@@ -387,6 +387,21 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final tfPart = data.timeframe.isNotEmpty ? ' · ${data.timeframe}' : '';
     final hbPart = data.lastHeartbeat.isNotEmpty ? ' · 心跳 ${data.lastHeartbeat}' : '';
     final pollPart = widget.capital.lastQuantSyncAt != null ? ' · 刷新 ${_fmtSyncClock(widget.capital.lastQuantSyncAt)}' : '';
+    final scCfg = data.sidecarConfig;
+    final hasCriticalDryRunConflict = data.sidecarConnected && pol.dryRunOnly && scCfg != null && !scCfg.dryRun;
+    final sidecarModeLabel = data.sidecarConnected && scCfg != null
+        ? (scCfg.dryRun ? 'Sidecar 实效: 模拟盘' : 'Sidecar 实效: 实盘！')
+        : (pol.dryRunOnly ? 'Paper 模拟盘默认模式' : '实盘模式（严密风控）');
+    final modeBg = hasCriticalDryRunConflict
+        ? t.danger.withValues(alpha: 0.14)
+        : (data.sidecarConnected && scCfg != null
+            ? (scCfg.dryRun ? t.accentSoft : t.amberSoft)
+            : dangerBg);
+    final modeFg = hasCriticalDryRunConflict
+        ? t.danger
+        : (data.sidecarConnected && scCfg != null
+            ? (scCfg.dryRun ? t.accent : t.amber)
+            : statusColor);
 
     return CapitalPanelCard(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -427,14 +442,14 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
               ),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(color: dangerBg, borderRadius: BorderRadius.circular(6)),
+                decoration: BoxDecoration(color: modeBg, borderRadius: BorderRadius.circular(6)),
                 child: Text(
-                  pol.dryRunOnly ? 'Paper 模拟盘默认模式' : '实盘模式（严密风控）',
+                  sidecarModeLabel,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: t.wSemiBold,
                     fontVariations: t.varSemiBold,
-                    color: statusColor,
+                    color: modeFg,
                   ),
                 ),
               ),
@@ -486,6 +501,29 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
               ],
             ],
           ),
+          if (data.policyMismatches.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: (hasCriticalDryRunConflict ? t.danger : t.amber).withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: (hasCriticalDryRunConflict ? t.danger : t.amber).withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                '风控期望与 Sidecar 实生效配置存在差异：${data.policyMismatches.join('；')}',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: t.wMedium,
+                  fontVariations: t.varMedium,
+                  color: hasCriticalDryRunConflict ? t.danger : t.amber,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

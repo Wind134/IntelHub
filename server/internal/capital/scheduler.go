@@ -51,6 +51,14 @@ type Engine struct {
 	cryptoBusy atomic.Bool
 	progMu     sync.RWMutex
 	progress   map[string]*SyncProgress
+	ctxMu      sync.RWMutex
+	baseCtx    context.Context
+	wg         sync.WaitGroup
+}
+
+// Wait blocks until scheduled and manually triggered background sync tasks exit.
+func (e *Engine) Wait() {
+	e.wg.Wait()
 }
 
 func NewEngine(repo *Repo, tushareToken, secUA string) *Engine {
@@ -178,8 +186,14 @@ func expandMarkets(market string) []string {
 }
 
 func (e *Engine) Start(ctx context.Context) {
+	e.ctxMu.Lock()
+	e.baseCtx = ctx
+	e.ctxMu.Unlock()
+
 	// 启动后延迟 8 秒后台执行一次首次冷启动回填（若表为空）
+	e.wg.Add(1)
 	go func() {
+		defer e.wg.Done()
 		select {
 		case <-ctx.Done():
 			return
@@ -207,7 +221,9 @@ func (e *Engine) Start(ctx context.Context) {
 	}()
 
 	// 定时错峰巡检：A股/港股严格按北京时间(UTC+8)，美股严格按美东时间(America/New_York，自动适配夏/冬令时)
+	e.wg.Add(1)
 	go func() {
+		defer e.wg.Done()
 		ticker := time.NewTicker(1 * time.Minute)
 		defer ticker.Stop()
 		lastCNSlot := ""
@@ -272,7 +288,9 @@ func (e *Engine) Start(ctx context.Context) {
 				// 4. 加密资金（24/7）：每 5 分钟独立协程轻量刷新 OKX / Binance Vision / Hyperliquid / DeFiLlama
 				cryptoTick++
 				if cryptoTick%5 == 0 && e.Crypto != nil && e.cryptoBusy.CompareAndSwap(false, true) {
+					e.wg.Add(1)
 					go func() {
+						defer e.wg.Done()
 						defer e.cryptoBusy.Store(false)
 						cctx, ccancel := context.WithTimeout(ctx, 2*time.Minute)
 						defer ccancel()
@@ -294,8 +312,16 @@ func (e *Engine) TriggerSyncAsync(market string) bool {
 	if len(queued) == 0 {
 		return false
 	}
+	e.ctxMu.RLock()
+	parent := e.baseCtx
+	e.ctxMu.RUnlock()
+	if parent == nil {
+		parent = context.Background()
+	}
+	e.wg.Add(1)
 	go func(markets []string) {
-		_ = e.runMarkets(context.Background(), markets)
+		defer e.wg.Done()
+		_ = e.runMarkets(parent, markets)
 	}(queued)
 	return true
 }

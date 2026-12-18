@@ -101,6 +101,18 @@ type SignalCandidate struct {
 	Rationale     string  `json:"rationale"`
 }
 
+type SidecarLiveConfig struct {
+	DryRun        bool    `json:"dry_run"`
+	MaxOpenTrades int     `json:"max_open_trades"`
+	StakeAmount   float64 `json:"stake_amount,omitempty"`
+	StakeRaw      string  `json:"stake_raw,omitempty"`
+	StakeCurrency string  `json:"stake_currency,omitempty"`
+	Exchange      string  `json:"exchange,omitempty"`
+	Strategy      string  `json:"strategy,omitempty"`
+	Timeframe     string  `json:"timeframe,omitempty"`
+	State         string  `json:"state,omitempty"`
+}
+
 type OverviewPayload struct {
 	SidecarConfigured bool               `json:"sidecar_configured"`
 	SidecarConnected  bool               `json:"sidecar_connected"`
@@ -109,6 +121,8 @@ type OverviewPayload struct {
 	StrategyRunning   string             `json:"strategy_running,omitempty"`
 	Timeframe         string             `json:"timeframe,omitempty"`
 	LastHeartbeat     string             `json:"last_heartbeat,omitempty"`
+	SidecarConfig     *SidecarLiveConfig `json:"sidecar_config,omitempty"`
+	PolicyMismatches  []string           `json:"policy_mismatches,omitempty"`
 	Policy            RiskPolicy         `json:"policy"`
 	Profit            ProfitSummary      `json:"profit"`
 	OpenTrades        []OpenTrade        `json:"open_trades"`
@@ -350,6 +364,79 @@ func BuildSignalCandidates(snaps []capital.CryptoMarketSnapshot) []SignalCandida
 	return out
 }
 
+func (s *Service) fetchSidecarConfig(ctx context.Context) (*SidecarLiveConfig, error) {
+	rawCfg, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/show_config", nil)
+	if err != nil {
+		return nil, err
+	}
+	var cfg struct {
+		State         string          `json:"state"`
+		Strategy      string          `json:"strategy"`
+		Timeframe     string          `json:"timeframe"`
+		DryRun        *bool           `json:"dry_run"`
+		MaxOpenTrades int             `json:"max_open_trades"`
+		StakeAmount   json.RawMessage `json:"stake_amount"`
+		StakeCurrency string          `json:"stake_currency"`
+		Exchange      string          `json:"exchange"`
+	}
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		return nil, fmt.Errorf("parse sidecar show_config: %w", err)
+	}
+	live := &SidecarLiveConfig{
+		// Fail-safe: missing dry_run is treated as false (live mode) so start guard cannot be bypassed.
+		DryRun:        cfg.DryRun != nil && *cfg.DryRun,
+		MaxOpenTrades: cfg.MaxOpenTrades,
+		StakeCurrency: strings.TrimSpace(cfg.StakeCurrency),
+		Exchange:      strings.ToLower(strings.TrimSpace(cfg.Exchange)),
+		Strategy:      strings.TrimSpace(cfg.Strategy),
+		Timeframe:     strings.TrimSpace(cfg.Timeframe),
+		State:         strings.ToLower(strings.TrimSpace(cfg.State)),
+	}
+	if len(cfg.StakeAmount) > 0 {
+		var amt float64
+		if json.Unmarshal(cfg.StakeAmount, &amt) == nil {
+			live.StakeAmount = amt
+		} else {
+			var rawStr string
+			if json.Unmarshal(cfg.StakeAmount, &rawStr) == nil {
+				live.StakeRaw = strings.TrimSpace(rawStr)
+			} else {
+				live.StakeRaw = strings.TrimSpace(string(cfg.StakeAmount))
+			}
+		}
+	}
+	return live, nil
+}
+
+func computePolicyMismatches(pol RiskPolicy, live *SidecarLiveConfig) []string {
+	if live == nil {
+		return nil
+	}
+	var out []string
+	if pol.DryRunOnly && !live.DryRun {
+		out = append(out, "运行模式高危冲突：本地风控为仅模拟盘 (Dry-Run Only)，但 Sidecar 实际处于实盘 (dry_run=false)")
+	} else if !pol.DryRunOnly && live.DryRun {
+		out = append(out, "运行模式差异：本地未限制模拟盘，但 Sidecar 实际处于模拟盘 (dry_run=true)")
+	}
+	if live.Strategy != "" && pol.ActiveStrategy != "" && !strings.EqualFold(live.Strategy, strings.TrimSpace(pol.ActiveStrategy)) {
+		out = append(out, fmt.Sprintf("策略不一致：本地选择 %s，Sidecar 实际运行 %s", pol.ActiveStrategy, live.Strategy))
+	}
+	if live.Exchange != "" && pol.Exchange != "" && !strings.EqualFold(live.Exchange, strings.TrimSpace(pol.Exchange)) {
+		out = append(out, fmt.Sprintf("交易所不一致：本地选择 %s，Sidecar 实际配置 %s", strings.ToUpper(pol.Exchange), strings.ToUpper(live.Exchange)))
+	}
+	if live.MaxOpenTrades > 0 && pol.MaxOpenTrades > 0 && live.MaxOpenTrades != pol.MaxOpenTrades {
+		out = append(out, fmt.Sprintf("最大持仓数不一致：本地上限 %d，Sidecar 实际 %d", pol.MaxOpenTrades, live.MaxOpenTrades))
+	}
+	if pol.MaxStakeUSD > 0 {
+		if strings.EqualFold(live.StakeRaw, "unlimited") {
+			out = append(out, fmt.Sprintf("单笔仓位冲突：本地上限 $%.0f，Sidecar 实际配置为 unlimited", pol.MaxStakeUSD))
+		} else if live.StakeAmount > pol.MaxStakeUSD {
+			out = append(out, fmt.Sprintf("单笔仓位超限：本地上限 $%.0f，Sidecar 实际 $%.0f", pol.MaxStakeUSD, live.StakeAmount))
+		}
+	}
+	return out
+}
+
 func (s *Service) Overview(ctx context.Context) OverviewPayload {
 	policy := s.LoadPolicy(ctx)
 	ov := OverviewPayload{
@@ -375,28 +462,43 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 		return ov
 	}
 
-	// Fetch live Freqtrade config, status (open trades), and profit summary
-	if rawCfg, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/show_config", nil); err == nil {
-		var cfg struct {
-			State     string `json:"state"`
-			Strategy  string `json:"strategy"`
-			Timeframe string `json:"timeframe"`
-		}
-		_ = json.Unmarshal(rawCfg, &cfg)
-		ov.SidecarConnected = true
-		ov.StrategyRunning = strings.TrimSpace(cfg.Strategy)
-		ov.Timeframe = strings.TrimSpace(cfg.Timeframe)
-		if strings.TrimSpace(cfg.State) != "" {
-			ov.SidecarState = strings.ToLower(strings.TrimSpace(cfg.State))
-		} else {
-			ov.SidecarState = "running"
-		}
-	} else {
+	liveCfg, err := s.fetchSidecarConfig(ctx)
+	if err != nil {
 		ov.SidecarError = err.Error()
 		return ov
 	}
+	ov.SidecarConnected = true
+	ov.StrategyRunning = liveCfg.Strategy
+	ov.Timeframe = liveCfg.Timeframe
+	if liveCfg.State != "" {
+		ov.SidecarState = liveCfg.State
+	} else {
+		ov.SidecarState = "running"
+	}
+	ov.SidecarConfig = liveCfg
+	ov.PolicyMismatches = computePolicyMismatches(policy, liveCfg)
 
-	if rawStatus, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/status", nil); err == nil {
+	// Fetch status, profit, balance, whitelist, closed trades, and logs concurrently.
+	var (
+		openTrades   []OpenTrade
+		profitSum    ProfitSummary
+		hasProfit    bool
+		balanceTotal float64
+		hasBalance   bool
+		whitelist    []string
+		recentTrades []ClosedTrade
+		recentLogs   []LogEntry
+		heartbeat    string
+		wg           sync.WaitGroup
+	)
+
+	wg.Add(6)
+	go func() {
+		defer wg.Done()
+		rawStatus, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/status", nil)
+		if err != nil {
+			return
+		}
 		var trades []struct {
 			TradeID     int64   `json:"trade_id"`
 			Pair        string  `json:"pair"`
@@ -414,7 +516,7 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 				if tr.IsShort {
 					side = "SHORT"
 				}
-				ov.OpenTrades = append(ov.OpenTrades, OpenTrade{
+				openTrades = append(openTrades, OpenTrade{
 					TradeID:     tr.TradeID,
 					Pair:        tr.Pair,
 					Side:        side,
@@ -427,9 +529,14 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 				})
 			}
 		}
-	}
+	}()
 
-	if rawProfit, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/profit", nil); err == nil {
+	go func() {
+		defer wg.Done()
+		rawProfit, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/profit", nil)
+		if err != nil {
+			return
+		}
 		var pf struct {
 			ProfitClosedCoin        float64 `json:"profit_closed_coin"`
 			ProfitClosedPercentMean float64 `json:"profit_closed_percent_mean"`
@@ -441,36 +548,55 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 			MaxDrawdown             float64 `json:"max_drawdown"`
 		}
 		if json.Unmarshal(rawProfit, &pf) == nil {
-			ov.Profit.TotalClosedUSD = pf.ProfitClosedCoin
-			ov.Profit.TotalClosedPct = pf.ProfitClosedPercentMean
-			ov.Profit.TradeCount = pf.TradeCount
-			ov.Profit.WinCount = pf.WinningTrades
-			ov.Profit.LossCount = pf.LosingTrades
-			ov.Profit.WinRatePct = pf.Winrate * 100
-			ov.Profit.BestPair = pf.BestPair
-			ov.Profit.MaxDrawdownPct = pf.MaxDrawdown * 100
+			profitSum = ProfitSummary{
+				TotalClosedUSD: pf.ProfitClosedCoin,
+				TotalClosedPct: pf.ProfitClosedPercentMean,
+				TradeCount:     pf.TradeCount,
+				WinCount:       pf.WinningTrades,
+				LossCount:      pf.LosingTrades,
+				WinRatePct:     pf.Winrate * 100,
+				BestPair:       pf.BestPair,
+				MaxDrawdownPct: pf.MaxDrawdown * 100,
+			}
+			hasProfit = true
 		}
-	}
+	}()
 
-	if rawBal, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/balance", nil); err == nil {
+	go func() {
+		defer wg.Done()
+		rawBal, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/balance", nil)
+		if err != nil {
+			return
+		}
 		var bal struct {
 			Total float64 `json:"total"`
 		}
 		if json.Unmarshal(rawBal, &bal) == nil {
-			ov.Profit.CurrentBalanceU = bal.Total
+			balanceTotal = bal.Total
+			hasBalance = true
 		}
-	}
+	}()
 
-	if rawWL, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/whitelist", nil); err == nil {
+	go func() {
+		defer wg.Done()
+		rawWL, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/whitelist", nil)
+		if err != nil {
+			return
+		}
 		var wl struct {
 			Whitelist []string `json:"whitelist"`
 		}
 		if json.Unmarshal(rawWL, &wl) == nil && wl.Whitelist != nil {
-			ov.Whitelist = wl.Whitelist
+			whitelist = wl.Whitelist
 		}
-	}
+	}()
 
-	if rawTrades, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/trades?limit=20", nil); err == nil {
+	go func() {
+		defer wg.Done()
+		rawTrades, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/trades?limit=20", nil)
+		if err != nil {
+			return
+		}
 		var resp struct {
 			Trades []struct {
 				TradeID     int64   `json:"trade_id"`
@@ -497,7 +623,7 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 				if tr.IsShort {
 					side = "SHORT"
 				}
-				ov.RecentTrades = append(ov.RecentTrades, ClosedTrade{
+				recentTrades = append(recentTrades, ClosedTrade{
 					TradeID:     tr.TradeID,
 					Pair:        tr.Pair,
 					Side:        side,
@@ -513,9 +639,14 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 				})
 			}
 		}
-	}
+	}()
 
-	if rawLogs, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/logs?limit=20", nil); err == nil {
+	go func() {
+		defer wg.Done()
+		rawLogs, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/logs?limit=20", nil)
+		if err != nil {
+			return
+		}
 		var resp struct {
 			Logs [][]any `json:"logs"`
 		}
@@ -532,10 +663,10 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 				logger := fmt.Sprint(row[2])
 				level := fmt.Sprint(row[3])
 				msg := fmt.Sprint(row[4])
-				if ov.LastHeartbeat == "" && strings.Contains(msg, "Bot heartbeat") {
-					ov.LastHeartbeat = tStr
+				if heartbeat == "" && strings.Contains(msg, "Bot heartbeat") {
+					heartbeat = tStr
 				}
-				ov.RecentLogs = append(ov.RecentLogs, LogEntry{
+				recentLogs = append(recentLogs, LogEntry{
 					Time:    tStr,
 					Level:   level,
 					Logger:  logger,
@@ -543,7 +674,28 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 				})
 			}
 		}
+	}()
+
+	wg.Wait()
+	if len(openTrades) > 0 {
+		ov.OpenTrades = openTrades
 	}
+	if hasProfit {
+		ov.Profit = profitSum
+	}
+	if hasBalance {
+		ov.Profit.CurrentBalanceU = balanceTotal
+	}
+	if len(whitelist) > 0 {
+		ov.Whitelist = whitelist
+	}
+	if len(recentTrades) > 0 {
+		ov.RecentTrades = recentTrades
+	}
+	if len(recentLogs) > 0 {
+		ov.RecentLogs = recentLogs
+	}
+	ov.LastHeartbeat = heartbeat
 
 	return ov
 }
@@ -586,6 +738,15 @@ func (s *Service) Control(ctx context.Context, action string) error {
 	}
 	if s.sidecarURL == "" {
 		return fmt.Errorf("未配置 QUANT_FREQTRADE_URL，请先按 deploy/freqtrade/README.md 启动 Freqtrade Sidecar")
+	}
+	if act == "start" {
+		liveCfg, err := s.fetchSidecarConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("无法核验 Sidecar 运行配置，已拒绝启动: %w", err)
+		}
+		if pol.DryRunOnly && !liveCfg.DryRun {
+			return fmt.Errorf("风控拦截：本地策略要求仅模拟盘 (Dry-Run Only)，但 Sidecar 实际为实盘模式 (dry_run=false)，已硬拒绝启动")
+		}
 	}
 	_, err := s.sidecarReq(ctx, http.MethodPost, "/api/v1/"+act, nil)
 	return err

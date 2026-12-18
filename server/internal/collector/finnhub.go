@@ -38,6 +38,12 @@ type FinnhubCollector struct {
 	etfSet        map[string]bool
 	customSymbols []string
 	activeCancel  context.CancelFunc
+	wg            sync.WaitGroup
+}
+
+// Wait blocks until Finnhub WS and news goroutines exit.
+func (f *FinnhubCollector) Wait() {
+	f.wg.Wait()
 }
 
 // SetCustomSymbols overrides the subscribed US ticker list and triggers an immediate WS reconnect.
@@ -120,9 +126,17 @@ func (f *FinnhubCollector) Start(ctx context.Context) {
 		return
 	}
 	if len(f.activeSymbols()) > 0 {
-		go f.runWebSocketLoop(ctx)
+		f.wg.Add(1)
+		go func() {
+			defer f.wg.Done()
+			f.runWebSocketLoop(ctx)
+		}()
 	}
-	go f.runNewsLoop(ctx)
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		f.runNewsLoop(ctx)
+	}()
 }
 
 func (f *FinnhubCollector) runWebSocketLoop(ctx context.Context) {

@@ -18,14 +18,11 @@ CONFIG_PATH="${BACKUP_CONFIG_PATH:-$HOME/.hermes/intel/config.yaml}"
 LOG_FILE="${BACKUP_LOG_FILE:-$HOME/.hermes/intel/backup.log}"
 
 SSH_OPTS=(-o BatchMode=yes)
-SCP_OPTS=(-q -o BatchMode=yes)
 if [ -n "$SSH_KEY" ]; then
   SSH_OPTS+=(-i "$SSH_KEY")
-  SCP_OPTS+=(-i "$SSH_KEY")
 fi
 if [ -n "$REMOTE_PORT" ]; then
   SSH_OPTS+=(-p "$REMOTE_PORT")
-  SCP_OPTS+=(-P "$REMOTE_PORT")
 fi
 
 mkdir -p "$BACKUP_DIR" "$(dirname "$LOG_FILE")"
@@ -37,13 +34,18 @@ SNAP="$BACKUP_DIR/intel_hub_${STAMP}.db"
 chmod 600 "$SNAP"
 
 # Sync snapshot to standby node (safely quote REMOTE_DIR while preserving leading ~/ expansion)
-REMOTE_DIR_EXPR="${REMOTE_DIR/#\~\//\$HOME/}"
-REMOTE_DIR_Q="'${REMOTE_DIR_EXPR//\'/\'\\\'\'}'"
 if [[ "$REMOTE_DIR" == "~/"* ]]; then
-  REMOTE_DIR_Q="\$HOME/'${REMOTE_DIR#~/}'"
+  sub="${REMOTE_DIR#~/}"
+  REMOTE_DIR_Q="\$HOME/'${sub//\'/\'\\\'\'}'"
+elif [[ "$REMOTE_DIR" == "~" ]]; then
+  REMOTE_DIR_Q="\$HOME"
+else
+  REMOTE_DIR_Q="'${REMOTE_DIR//\'/\'\\\'\'}'"
 fi
+SNAP_BASE="$(basename "$SNAP")"
+SNAP_BASE_Q="'${SNAP_BASE//\'/\'\\\'\'}'"
 ssh "${SSH_OPTS[@]}" "$REMOTE_TARGET" "mkdir -p ${REMOTE_DIR_Q} && chmod 700 ${REMOTE_DIR_Q}"
-scp "${SCP_OPTS[@]}" "$SNAP" "${REMOTE_TARGET}:${REMOTE_DIR}/"
+ssh "${SSH_OPTS[@]}" "$REMOTE_TARGET" "umask 077 && cat > ${REMOTE_DIR_Q}/${SNAP_BASE_Q}" < "$SNAP"
 
 # Keep last 3 days locally, last 14 days on standby node
 find "$BACKUP_DIR" -name 'intel_hub_*.db' -mtime +3 -delete

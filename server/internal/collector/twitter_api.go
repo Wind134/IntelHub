@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"intel-hub/internal/config"
@@ -29,6 +30,12 @@ type TwitterAPICollector struct {
 	store      *store.Store
 	handler    Handler
 	httpClient *http.Client
+	wg         sync.WaitGroup
+}
+
+// Wait blocks until the polling goroutine spawned by TwitterAPICollector exits.
+func (t *TwitterAPICollector) Wait() {
+	t.wg.Wait()
 }
 
 func NewTwitterAPICollector(cfg config.TwitterAPIConfig, budgetCfg config.BudgetConfig, st *store.Store, handler Handler) *TwitterAPICollector {
@@ -48,7 +55,11 @@ func (t *TwitterAPICollector) Start(ctx context.Context) {
 	if t.cfg.QueryOverride == "" && len(t.cfg.Accounts) == 0 {
 		return
 	}
-	go t.loop(ctx)
+	t.wg.Add(1)
+	go func() {
+		defer t.wg.Done()
+		t.loop(ctx)
+	}()
 }
 
 func (t *TwitterAPICollector) loop(ctx context.Context) {

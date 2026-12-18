@@ -275,6 +275,42 @@ class QuantSignalCandidate {
       );
 }
 
+class QuantSidecarConfig {
+  final bool dryRun;
+  final int maxOpenTrades;
+  final double stakeAmount;
+  final String stakeRaw;
+  final String stakeCurrency;
+  final String exchange;
+  final String strategy;
+  final String timeframe;
+  final String state;
+
+  const QuantSidecarConfig({
+    this.dryRun = false,
+    this.maxOpenTrades = 0,
+    this.stakeAmount = 0,
+    this.stakeRaw = '',
+    this.stakeCurrency = '',
+    this.exchange = '',
+    this.strategy = '',
+    this.timeframe = '',
+    this.state = '',
+  });
+
+  factory QuantSidecarConfig.fromJson(Map<String, dynamic> j) => QuantSidecarConfig(
+        dryRun: (j['dry_run'] as bool?) ?? false,
+        maxOpenTrades: (j['max_open_trades'] as num?)?.toInt() ?? 0,
+        stakeAmount: (j['stake_amount'] as num?)?.toDouble() ?? 0,
+        stakeRaw: (j['stake_raw'] as String?) ?? '',
+        stakeCurrency: (j['stake_currency'] as String?) ?? '',
+        exchange: (j['exchange'] as String?) ?? '',
+        strategy: (j['strategy'] as String?) ?? '',
+        timeframe: (j['timeframe'] as String?) ?? '',
+        state: (j['state'] as String?) ?? '',
+      );
+}
+
 class QuantOverviewPayload {
   final bool sidecarConfigured;
   final bool sidecarConnected;
@@ -283,6 +319,8 @@ class QuantOverviewPayload {
   final String strategyRunning;
   final String timeframe;
   final String lastHeartbeat;
+  final QuantSidecarConfig? sidecarConfig;
+  final List<String> policyMismatches;
   final QuantRiskPolicy policy;
   final QuantProfitSummary profit;
   final List<QuantOpenTrade> openTrades;
@@ -301,6 +339,8 @@ class QuantOverviewPayload {
     this.strategyRunning = '',
     this.timeframe = '',
     this.lastHeartbeat = '',
+    this.sidecarConfig,
+    this.policyMismatches = const [],
     required this.policy,
     required this.profit,
     required this.openTrades,
@@ -320,6 +360,10 @@ class QuantOverviewPayload {
         strategyRunning: (j['strategy_running'] as String?) ?? '',
         timeframe: (j['timeframe'] as String?) ?? '',
         lastHeartbeat: (j['last_heartbeat'] as String?) ?? '',
+        sidecarConfig: j['sidecar_config'] is Map
+            ? QuantSidecarConfig.fromJson(Map<String, dynamic>.from(j['sidecar_config'] as Map))
+            : null,
+        policyMismatches: ((j['policy_mismatches'] as List?) ?? const []).map((e) => e.toString()).toList(),
         policy: QuantRiskPolicy.fromJson(
           j['policy'] is Map ? Map<String, dynamic>.from(j['policy'] as Map) : const {},
         ),

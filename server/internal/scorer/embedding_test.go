@@ -3,9 +3,11 @@ package scorer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"intel-hub/internal/config"
@@ -81,5 +83,35 @@ func TestEmbeddingClientBatchOrderAndUsageHook(t *testing.T) {
 	}
 	if usageRec.Scene != "embedding" || usageRec.Model != "qwen3-embedding-8b" || usageRec.TotalTokens != 42 {
 		t.Fatalf("unexpected usage hook record: %+v", usageRec)
+	}
+}
+
+func TestEmbeddingBudgetGuardBlocksUpstreamCalls(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	enabled := true
+	client := NewEmbeddingClient(config.SemanticDedupConfig{
+		Enabled:          &enabled,
+		EmbeddingBaseURL: srv.URL,
+		EmbeddingAPIKey:  "test-key",
+		EmbeddingModel:   "qwen3-embedding-8b",
+	})
+	client.SetBudgetGuard(func(_ context.Context, scene string) error {
+		if scene != "embedding" {
+			t.Fatalf("unexpected scene %q", scene)
+		}
+		return ErrBudgetExceeded
+	})
+
+	if _, _, err := client.EmbedText(context.Background(), "hello"); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded, got %v", err)
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("expected zero upstream HTTP calls when budget guard trips, got %d", hits.Load())
 	}
 }

@@ -33,7 +33,13 @@ type Engine struct {
 	enricher       *Enricher
 	sink           EventSink
 	ingestMu       sync.Mutex
+	wg             sync.WaitGroup
 	factCheckDelay time.Duration
+}
+
+// Wait blocks until background async fact-check goroutines spawned by the engine finish.
+func (e *Engine) Wait() {
+	e.wg.Wait()
 }
 
 func NewEngine(cfg *config.Config, st *store.Store, sc *scorer.Client, en *Enricher, sink EventSink) *Engine {
@@ -251,8 +257,52 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 		}
 	}
 
-	// Serialize concurrency recheck + merge/insert + cooldown under ingestMu.
+	// Serialize concurrency recheck + merge/insert + cooldown under ingestMu via defer.
+	out := e.commitIngestLocked(ctx, raw, scored, queryVec, sdCfg, recallStartTS, isStale, verdict, matched, updateNote)
+	if out.sinkEvent != nil && e.sink != nil {
+		switch out.sinkAction {
+		case "created":
+			e.sink.OnEventCreated(ctx, out.sinkEvent)
+		case "major_update":
+			e.sink.OnEventMajorUpdate(ctx, out.sinkEvent, out.updateNote)
+		case "corroborated":
+			e.sink.OnEventCorroborated(ctx, out.sinkEvent)
+		}
+	}
+	if out.runFactCheck && out.retEvent != nil {
+		evCopy := *out.retEvent
+		e.wg.Add(1)
+		go func(ev model.IntelEvent, q string) {
+			defer e.wg.Done()
+			e.asyncFactCheck(ctx, ev, q)
+		}(evCopy, out.verifyQuery)
+	}
+	return out.retEvent
+}
+
+type ingestOutcome struct {
+	retEvent     *model.IntelEvent
+	sinkAction   string
+	sinkEvent    *model.IntelEvent
+	updateNote   string
+	runFactCheck bool
+	verifyQuery  string
+}
+
+func (e *Engine) commitIngestLocked(
+	ctx context.Context,
+	raw model.RawItem,
+	scored model.ScoreResult,
+	queryVec []float32,
+	sdCfg config.SemanticDedupConfig,
+	recallStartTS int64,
+	isStale bool,
+	verdict string,
+	matched *model.IntelEvent,
+	updateNote string,
+) ingestOutcome {
 	e.ingestMu.Lock()
+	defer e.ingestMu.Unlock()
 
 	// Concurrency race guard (TOCTOU): catch sibling events inserted while our embedding/LLM judge ran
 	if verdict == "NEW" {
@@ -355,22 +405,22 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 				updated = u
 			}
 		}
-		e.ingestMu.Unlock()
 
 		if updated != nil {
-			if e.sink != nil {
-				switch {
-				case promotedToPush:
-					e.sink.OnEventCreated(ctx, updated)
-				case verdict == "UPDATE" && !isStale && shouldNotifyUpdate(sdCfg.NormalizedUpdateNotifyMode(), scored.Score, updated.Score, updated.PushStatus):
-					e.sink.OnEventMajorUpdate(ctx, updated, updateNote)
-				default:
-					e.sink.OnEventCorroborated(ctx, updated)
-				}
+			action := "corroborated"
+			if promotedToPush {
+				action = "created"
+			} else if verdict == "UPDATE" && !isStale && shouldNotifyUpdate(sdCfg.NormalizedUpdateNotifyMode(), scored.Score, updated.Score, updated.PushStatus) {
+				action = "major_update"
 			}
-			return updated
+			return ingestOutcome{
+				retEvent:   updated,
+				sinkAction: action,
+				sinkEvent:  updated,
+				updateNote: updateNote,
+			}
 		}
-		return matched
+		return ingestOutcome{retEvent: matched}
 	}
 
 	// L5: Severity tiering, stale-item archiving (>48h), & cooldown routing
@@ -408,9 +458,8 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 		PublishedAt:        raw.PublishedAt,
 	})
 	if err != nil {
-		e.ingestMu.Unlock()
 		log.Printf("[pipeline] insert event failed: %v", err)
-		return nil
+		return ingestOutcome{}
 	}
 
 	// Persist dense vector and update hot cache while still under ingestMu so concurrent arrivals see it immediately
@@ -438,19 +487,28 @@ func (e *Engine) ProcessOne(ctx context.Context, raw model.RawItem) *model.Intel
 			}
 		}
 	}
-	e.ingestMu.Unlock()
 
-	if e.sink != nil {
-		e.sink.OnEventCreated(ctx, ev)
+	return ingestOutcome{
+		retEvent:     ev,
+		sinkAction:   "created",
+		sinkEvent:    ev,
+		runFactCheck: !cooled && verificationStatus == "pending" && e.enricher != nil && e.enricher.Enabled(),
+		verifyQuery:  scored.VerifyQuery,
 	}
+}
 
-	// Async multi-source cross-verification for 9-10 score breaking news
-	if !cooled && verificationStatus == "pending" && e.enricher != nil && e.enricher.Enabled() {
-		evCopy := *ev
-		go e.asyncFactCheck(ctx, evCopy, scored.VerifyQuery)
+func (e *Engine) applyFactCheckLocked(ctx context.Context, eventID int64, rawStatus, rawNote string) (*model.IntelEvent, error) {
+	e.ingestMu.Lock()
+	defer e.ingestMu.Unlock()
+
+	status, note := rawStatus, rawNote
+	if cur, err := e.store.GetEventByID(ctx, eventID); err == nil && cur != nil {
+		if cur.VerificationStatus == "confirmed" {
+			status = "confirmed"
+		}
+		note = mergeFactCheckNote(cur.VerificationNote, rawNote)
 	}
-
-	return ev
+	return e.store.UpdateEventVerification(ctx, eventID, status, note)
 }
 
 func (e *Engine) asyncFactCheck(ctx context.Context, ev model.IntelEvent, verifyQuery string) {
@@ -481,17 +539,8 @@ func (e *Engine) asyncFactCheck(ctx context.Context, ev model.IntelEvent, verify
 		}
 	}
 	rawStatus, rawNote := e.enricher.VerifyBreaking(vctx, truncateStr(query, 120))
-	status, note := rawStatus, rawNote
 
-	e.ingestMu.Lock()
-	if cur, err := e.store.GetEventByID(vctx, ev.ID); err == nil && cur != nil {
-		if cur.VerificationStatus == "confirmed" {
-			status = "confirmed"
-		}
-		note = mergeFactCheckNote(cur.VerificationNote, rawNote)
-	}
-	updated, err := e.store.UpdateEventVerification(vctx, ev.ID, status, note)
-	e.ingestMu.Unlock()
+	updated, err := e.applyFactCheckLocked(vctx, ev.ID, rawStatus, rawNote)
 	if err != nil || updated == nil {
 		return
 	}

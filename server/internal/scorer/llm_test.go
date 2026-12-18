@@ -3,9 +3,11 @@ package scorer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"intel-hub/internal/config"
@@ -199,5 +201,56 @@ func TestJudgeDuplicateVerdictsAndWhitelistGuardrail(t *testing.T) {
 	res2, _, err := c.JudgeDuplicate(context.Background(), newEv, raw, cands)
 	if err != nil || res2.Verdict != "NEW" || res2.MatchedCode != "" {
 		t.Fatalf("expected hallucinated code to fall back to NEW, got %+v err=%v", res2, err)
+	}
+}
+
+func TestBudgetGuardBlocksUpstreamCallsAndFallsBack(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	c := NewClient(config.LLMConfig{
+		Provider:      "opencode-go",
+		BaseURL:       srv.URL,
+		APIKey:        "test-key",
+		FastModel:     "deepseek-v4.1-flash",
+		FallbackModel: "qwen3.8-flash",
+		StrongModel:   "deepseek-v4-pro",
+	})
+	var scenes []string
+	c.SetBudgetGuard(func(_ context.Context, scene string) error {
+		scenes = append(scenes, scene)
+		return ErrBudgetExceeded
+	})
+
+	raw := model.RawItem{SourceName: "reuters", Title: "NVIDIA raises guidance on AI demand", CategoryHint: "finance"}
+	scored, toks, err := c.ScoreEvent(context.Background(), raw, "")
+	if !errors.Is(err, ErrBudgetExceeded) || toks != 0 || scored.Score <= 0 {
+		t.Fatalf("expected heuristic fallback with ErrBudgetExceeded, got score=%d toks=%d err=%v", scored.Score, toks, err)
+	}
+
+	_, _, err = c.JudgeDuplicate(context.Background(), scored, raw, []DedupJudgeCandidate{{EventCode: "EVT-1"}})
+	if !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded on JudgeDuplicate, got %v", err)
+	}
+
+	_, _, err = c.StreamAskWithScene(context.Background(), "translate_article", "sys", "user", nil, func(string) error { return nil })
+	if !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded on StreamAskWithScene, got %v", err)
+	}
+
+	_, _, err = c.GenerateDailyDigest(context.Background(), "2026-12-18", []model.IntelEvent{{Score: 9, ZhTitle: "test"}}, nil)
+	if !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatalf("expected ErrBudgetExceeded on GenerateDailyDigest, got %v", err)
+	}
+
+	if hits.Load() != 0 {
+		t.Fatalf("expected zero upstream HTTP calls when budget guard trips, got %d", hits.Load())
+	}
+	if len(scenes) != 4 {
+		t.Fatalf("expected 4 scene checks, got %v", scenes)
 	}
 }
