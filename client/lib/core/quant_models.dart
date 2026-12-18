@@ -394,3 +394,349 @@ class QuantOverviewPayload {
         updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
       );
 }
+
+class MarketFreshnessInfo {
+  final String market;
+  final String status; // FRESH | STALE | CLOSED
+  final int lastTickAt;
+  final String lastSymbol;
+  final int ageSec;
+  final int ttlSec;
+  final bool inSession;
+  final String reason;
+
+  const MarketFreshnessInfo({
+    required this.market,
+    required this.status,
+    required this.lastTickAt,
+    this.lastSymbol = '',
+    this.ageSec = 0,
+    this.ttlSec = 0,
+    this.inSession = false,
+    this.reason = '',
+  });
+
+  factory MarketFreshnessInfo.fromJson(Map<String, dynamic> j) => MarketFreshnessInfo(
+        market: (j['market'] as String?) ?? '',
+        status: (j['status'] as String?) ?? 'CLOSED',
+        lastTickAt: (j['last_tick_at'] as num?)?.toInt() ?? 0,
+        lastSymbol: (j['last_symbol'] as String?) ?? '',
+        ageSec: (j['age_sec'] as num?)?.toInt() ?? 0,
+        ttlSec: (j['ttl_sec'] as num?)?.toInt() ?? 0,
+        inSession: (j['in_session'] as bool?) ?? false,
+        reason: (j['reason'] as String?) ?? '',
+      );
+}
+
+class QuantAccountInfo {
+  final String accountId;
+  final String broker;
+  final String trdEnv;
+  final String baseCurrency;
+  final double equity;
+  final double cash;
+  final bool reconcileFrozen;
+  final String frozenReason;
+  final int lastReconciledAt;
+
+  const QuantAccountInfo({
+    required this.accountId,
+    required this.broker,
+    required this.trdEnv,
+    required this.baseCurrency,
+    required this.equity,
+    required this.cash,
+    this.reconcileFrozen = false,
+    this.frozenReason = '',
+    this.lastReconciledAt = 0,
+  });
+
+  factory QuantAccountInfo.fromJson(Map<String, dynamic> j) => QuantAccountInfo(
+        accountId: (j['account_id'] as String?) ?? '',
+        broker: (j['broker'] as String?) ?? '',
+        trdEnv: (j['trd_env'] as String?) ?? 'SIMULATE',
+        baseCurrency: (j['base_currency'] as String?) ?? 'USD',
+        equity: (j['equity'] as num?)?.toDouble() ?? 0,
+        cash: (j['cash'] as num?)?.toDouble() ?? 0,
+        reconcileFrozen: (j['reconcile_frozen'] as bool?) ?? false,
+        frozenReason: (j['frozen_reason'] as String?) ?? '',
+        lastReconciledAt: (j['last_reconciled_at'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class QuantOrderIntent {
+  final String intentId;
+  final String accountId;
+  final String symbol;
+  final String market;
+  final String side;
+  final double qty;
+  final double refPrice;
+  final double limitPrice;
+  final double stopLoss;
+  final double maxSlippagePct;
+  final String expectedTrdEnv;
+  final double riskAmountBase;
+  final double riskPct;
+  final String status;
+  final String rationale;
+  final String rejectReason;
+  final int expiresAt;
+  final int createdAt;
+
+  const QuantOrderIntent({
+    required this.intentId,
+    required this.accountId,
+    required this.symbol,
+    required this.market,
+    required this.side,
+    required this.qty,
+    required this.refPrice,
+    required this.limitPrice,
+    required this.stopLoss,
+    this.maxSlippagePct = 1.0,
+    this.expectedTrdEnv = 'SIMULATE',
+    this.riskAmountBase = 0,
+    this.riskPct = 0,
+    required this.status,
+    this.rationale = '',
+    this.rejectReason = '',
+    required this.expiresAt,
+    this.createdAt = 0,
+  });
+
+  factory QuantOrderIntent.fromJson(Map<String, dynamic> j) => QuantOrderIntent(
+        intentId: (j['intent_id'] as String?) ?? '',
+        accountId: (j['account_id'] as String?) ?? '',
+        symbol: (j['symbol'] as String?) ?? '',
+        market: (j['market'] as String?) ?? '',
+        side: (j['side'] as String?) ?? 'BUY',
+        qty: (j['qty'] as num?)?.toDouble() ?? 0,
+        refPrice: (j['ref_price'] as num?)?.toDouble() ?? 0,
+        limitPrice: (j['limit_price'] as num?)?.toDouble() ?? 0,
+        stopLoss: (j['stop_loss'] as num?)?.toDouble() ?? 0,
+        maxSlippagePct: (j['max_slippage_pct'] as num?)?.toDouble() ?? 1.0,
+        expectedTrdEnv: (j['expected_trd_env'] as String?) ?? 'SIMULATE',
+        riskAmountBase: (j['risk_amount_base'] as num?)?.toDouble() ?? 0,
+        riskPct: (j['risk_pct'] as num?)?.toDouble() ?? 0,
+        status: (j['status'] as String?) ?? 'PENDING',
+        rationale: (j['rationale'] as String?) ?? '',
+        rejectReason: (j['reject_reason'] as String?) ?? '',
+        expiresAt: (j['expires_at'] as num?)?.toInt() ?? 0,
+        createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class QuantPositionInfo {
+  final String accountId;
+  final String symbol;
+  final String market;
+  final String side;
+  final double qty;
+  final double avgCost;
+  final double stopLoss;
+
+  const QuantPositionInfo({
+    required this.accountId,
+    required this.symbol,
+    required this.market,
+    this.side = 'LONG',
+    required this.qty,
+    required this.avgCost,
+    this.stopLoss = 0,
+  });
+
+  factory QuantPositionInfo.fromJson(Map<String, dynamic> j) => QuantPositionInfo(
+        accountId: (j['account_id'] as String?) ?? '',
+        symbol: (j['symbol'] as String?) ?? '',
+        market: (j['market'] as String?) ?? '',
+        side: (j['side'] as String?) ?? 'LONG',
+        qty: (j['qty'] as num?)?.toDouble() ?? 0,
+        avgCost: (j['avg_cost'] as num?)?.toDouble() ?? 0,
+        stopLoss: (j['stop_loss'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class QuantPlatformSnapshot {
+  final bool haSafeMode;
+  final String haSafeModeReason;
+  final bool killSwitchActive;
+  final bool dryRunOnly;
+  final List<MarketFreshnessInfo> marketFreshness;
+  final List<QuantAccountInfo> accounts;
+  final List<QuantOrderIntent> pendingIntents;
+  final List<QuantPositionInfo> openPositions;
+  final int bufferedSymbols;
+  final int auditEntries;
+  final bool auditValid;
+  final int updatedAt;
+
+  const QuantPlatformSnapshot({
+    this.haSafeMode = false,
+    this.haSafeModeReason = '',
+    this.killSwitchActive = false,
+    this.dryRunOnly = true,
+    this.marketFreshness = const [],
+    this.accounts = const [],
+    this.pendingIntents = const [],
+    this.openPositions = const [],
+    this.bufferedSymbols = 0,
+    this.auditEntries = 0,
+    this.auditValid = false,
+    this.updatedAt = 0,
+  });
+
+  factory QuantPlatformSnapshot.fromJson(Map<String, dynamic> j) => QuantPlatformSnapshot(
+        haSafeMode: (j['ha_safe_mode'] as bool?) ?? false,
+        haSafeModeReason: (j['ha_safe_mode_reason'] as String?) ?? '',
+        killSwitchActive: (j['kill_switch_active'] as bool?) ?? false,
+        dryRunOnly: (j['dry_run_only'] as bool?) ?? true,
+        marketFreshness: ((j['market_freshness'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => MarketFreshnessInfo.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        accounts: ((j['accounts'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantAccountInfo.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        pendingIntents: ((j['pending_intents'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantOrderIntent.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        openPositions: ((j['open_positions'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantPositionInfo.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        bufferedSymbols: (j['buffered_symbols'] as num?)?.toInt() ?? 0,
+        auditEntries: (j['audit_entries'] as num?)?.toInt() ?? 0,
+        auditValid: (j['audit_valid'] as bool?) ?? false,
+        updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class FrozenSignalItem {
+  final String signalId;
+  final String symbol;
+  final String market;
+  final String sourceName;
+  final String bullCase;
+  final String invalidationRule;
+  final int confidence;
+  final double refPrice;
+  final int createdAt;
+
+  const FrozenSignalItem({
+    required this.signalId,
+    required this.symbol,
+    required this.market,
+    required this.sourceName,
+    required this.bullCase,
+    required this.invalidationRule,
+    required this.confidence,
+    required this.refPrice,
+    required this.createdAt,
+  });
+
+  factory FrozenSignalItem.fromJson(Map<String, dynamic> j) => FrozenSignalItem(
+        signalId: (j['signal_id'] as String?) ?? '',
+        symbol: (j['symbol'] as String?) ?? '',
+        market: (j['market'] as String?) ?? '',
+        sourceName: (j['source_name'] as String?) ?? '',
+        bullCase: (j['bull_case'] as String?) ?? '',
+        invalidationRule: (j['invalidation_rule'] as String?) ?? '',
+        confidence: (j['confidence'] as num?)?.toInt() ?? 0,
+        refPrice: (j['ref_price'] as num?)?.toDouble() ?? 0,
+        createdAt: (j['created_at'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class SourceWinRateItem {
+  final String sourceName;
+  final int horizonDays;
+  final int evaluatedCount;
+  final int winCount;
+  final double winRatePct;
+  final double avgExcessPct;
+
+  const SourceWinRateItem({
+    required this.sourceName,
+    required this.horizonDays,
+    required this.evaluatedCount,
+    required this.winCount,
+    required this.winRatePct,
+    required this.avgExcessPct,
+  });
+
+  factory SourceWinRateItem.fromJson(Map<String, dynamic> j) => SourceWinRateItem(
+        sourceName: (j['source_name'] as String?) ?? '',
+        horizonDays: (j['horizon_days'] as num?)?.toInt() ?? 5,
+        evaluatedCount: (j['evaluated_count'] as num?)?.toInt() ?? 0,
+        winCount: (j['win_count'] as num?)?.toInt() ?? 0,
+        winRatePct: (j['win_rate_pct'] as num?)?.toDouble() ?? 0,
+        avgExcessPct: (j['avg_excess_pct'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class QuantSignalsPayload {
+  final List<FrozenSignalItem> signals;
+  final List<SourceWinRateItem> leaderboard;
+  final int horizonDays;
+
+  const QuantSignalsPayload({
+    this.signals = const [],
+    this.leaderboard = const [],
+    this.horizonDays = 5,
+  });
+
+  factory QuantSignalsPayload.fromJson(Map<String, dynamic> j) => QuantSignalsPayload(
+        signals: ((j['signals'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => FrozenSignalItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        leaderboard: ((j['leaderboard'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => SourceWinRateItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        horizonDays: (j['horizon_days'] as num?)?.toInt() ?? 5,
+      );
+}
+
+class QuantEodReport {
+  final String reportDate;
+  final String accountId;
+  final double equity;
+  final double dailyPnl;
+  final double dailyReturnPct;
+  final double maxDrawdownPct;
+  final double winRatePct;
+  final double totalFees;
+  final bool needsLlmPostmortem;
+  final String summaryText;
+
+  const QuantEodReport({
+    required this.reportDate,
+    required this.accountId,
+    required this.equity,
+    required this.dailyPnl,
+    required this.dailyReturnPct,
+    required this.maxDrawdownPct,
+    required this.winRatePct,
+    required this.totalFees,
+    this.needsLlmPostmortem = false,
+    this.summaryText = '',
+  });
+
+  factory QuantEodReport.fromJson(Map<String, dynamic> j) => QuantEodReport(
+        reportDate: (j['report_date'] as String?) ?? '',
+        accountId: (j['account_id'] as String?) ?? '',
+        equity: (j['equity'] as num?)?.toDouble() ?? 0,
+        dailyPnl: (j['daily_pnl'] as num?)?.toDouble() ?? 0,
+        dailyReturnPct: (j['daily_return_pct'] as num?)?.toDouble() ?? 0,
+        maxDrawdownPct: (j['max_drawdown_pct'] as num?)?.toDouble() ?? 0,
+        winRatePct: (j['win_rate_pct'] as num?)?.toDouble() ?? 0,
+        totalFees: (j['total_fees'] as num?)?.toDouble() ?? 0,
+        needsLlmPostmortem: (j['needs_llm_postmortem'] as bool?) ?? false,
+        summaryText: (j['summary_text'] as String?) ?? '',
+      );
+}
+

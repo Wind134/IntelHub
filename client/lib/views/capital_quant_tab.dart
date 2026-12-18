@@ -8,6 +8,7 @@ import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../state/capital_store.dart';
+import '../widgets/quant_platform_cards.dart';
 import 'capital_view.dart';
 
 class CapitalQuantTab extends StatefulWidget {
@@ -203,6 +204,81 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     }
   }
 
+  Future<void> _confirmUnlockSafeMode(bool active) async {
+    final t = context.intelTokens;
+    bool? confirmed = active;
+    if (!active) {
+      const title = '确认解除 HA-SafeMode';
+      const body = '请确认网络与主节点已恢复正常且全网无第二个 FutuOpenD 进程在运行，否则解除后可能触发双主脑裂开仓。';
+      if (widget.isDesktop) {
+        confirmed = await showWinContentDialog<bool>(
+          context: context,
+          title: title,
+          maxWidth: 420,
+          content: Text(body, style: TextStyle(fontSize: 13.5, color: t.textSecondary)),
+          actions: [
+            WinButton(
+              variant: WinButtonVariant.subtle,
+              label: '取消',
+              onPressed: () => Navigator.of(context).pop(false),
+            ),
+            WinButton(
+              variant: WinButtonVariant.accent,
+              label: '确认已核验并解除',
+              onPressed: () => Navigator.of(context).pop(true),
+            ),
+          ],
+        );
+      } else {
+        confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text(title),
+            content: const Text(body),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认解除')),
+            ],
+          ),
+        );
+      }
+    }
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.capital.toggleHASafeMode(active, reason: active ? 'manual freeze' : 'verified normal');
+      widget.onShowToast(active ? '已开启 HA-SafeMode 禁开新仓' : '已解除 HA-SafeMode');
+    } catch (e) {
+      widget.onShowToast('HA-SafeMode 切换失败：$e');
+    }
+  }
+
+  Future<void> _handleApproveIntent(QuantOrderIntent it) async {
+    try {
+      await widget.capital.approveOrderIntent(it.intentId);
+      widget.onShowToast('已批准 ${it.symbol} (${it.side} ${it.qty})');
+    } catch (e) {
+      widget.onShowToast('审批拦截：$e');
+    }
+  }
+
+  Future<void> _handleRejectIntent(QuantOrderIntent it) async {
+    try {
+      await widget.capital.rejectOrderIntent(it.intentId, reason: '客户端手动拒绝');
+      widget.onShowToast('已拒绝意图 ${it.symbol}');
+    } catch (e) {
+      widget.onShowToast('拒绝失败：$e');
+    }
+  }
+
+  Future<void> _handleReconcileNow() async {
+    try {
+      final n = await widget.capital.triggerReconcile();
+      widget.onShowToast(n > 0 ? '已完成 $n 个外部侧车账户对账' : '当前仅影子账本运行，无可对账外部侧车');
+    } catch (e) {
+      widget.onShowToast('对账失败：$e');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
@@ -278,6 +354,36 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final closedTradesCard = _buildRecentTradesCard(context, data);
     final logsCard = _buildLiveLogsCard(context, data);
     final strategiesCard = _buildStrategiesCard(context, data.strategies, pol);
+    final platformSnap = cap.quantPlatform;
+    final freshnessCard = platformSnap == null
+        ? null
+        : MarketFreshnessHeaderCard(
+            snapshot: platformSnap,
+            busy: cap.mutatingQuant,
+            isDesktop: widget.isDesktop,
+            onToggleSafeMode: _confirmUnlockSafeMode,
+            onReconcile: _handleReconcileNow,
+          );
+    final intentCard = platformSnap == null
+        ? null
+        : OrderIntentApprovalSection(
+            intents: platformSnap.pendingIntents,
+            busy: cap.mutatingQuant,
+            isDesktop: widget.isDesktop,
+            onApprove: _handleApproveIntent,
+            onReject: _handleRejectIntent,
+          );
+    final accountsCard = platformSnap == null
+        ? null
+        : MultiAccountLedgerCard(
+            accounts: platformSnap.accounts,
+            eodReports: cap.quantEodReports,
+          );
+    final forwardCard = ForwardWinRateCard(
+      payload: cap.quantSignals,
+      selectedHorizon: cap.signalHorizonDays,
+      onSelectHorizon: (d) => unawaited(cap.setSignalHorizon(d)),
+    );
 
     if (widget.isDesktop) {
       return Padding(
@@ -299,6 +405,8 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _leftCtrl,
                         children: [
+                          if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+                          if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
                           tradesCard,
                           const SizedBox(height: 10),
                           logsCard,
@@ -316,6 +424,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _rightCtrl,
                         children: [
+                          if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+                          forwardCard,
+                          const SizedBox(height: 10),
                           signalsCard,
                           const SizedBox(height: 10),
                           strategiesCard,
@@ -341,6 +452,11 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           banner,
           const SizedBox(height: 8),
           kpiRow,
+          const SizedBox(height: 10),
+          if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+          if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+          if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+          forwardCard,
           const SizedBox(height: 10),
           tradesCard,
           const SizedBox(height: 10),

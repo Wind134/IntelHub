@@ -849,4 +849,81 @@ class IntelApiClient {
       throw HttpException(_extractErrorMessage(resp));
     }
   }
+
+  Future<QuantPlatformSnapshot> fetchQuantPlatform() async {
+    return QuantPlatformSnapshot.fromJson(await _capitalGet('/api/v1/quant/platform'));
+  }
+
+  Future<QuantSignalsPayload> fetchQuantSignals({int horizon = 5}) async {
+    return QuantSignalsPayload.fromJson(
+      await _capitalGet('/api/v1/quant/signals', query: {'horizon': '$horizon'}),
+    );
+  }
+
+  Future<List<QuantEodReport>> fetchQuantEod() async {
+    final data = await _capitalGet('/api/v1/quant/eod');
+    return ((data['reports'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => QuantEodReport.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<QuantOrderIntent> approveOrderIntent(String intentId, {double? currentPrice}) async {
+    final body = <String, dynamic>{
+      if (currentPrice != null && currentPrice > 0) 'current_price': currentPrice,
+    };
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/intents/$intentId/approve'),
+          headers: _headers,
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantOrderIntent.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<QuantOrderIntent> rejectOrderIntent(String intentId, {String reason = ''}) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/intents/$intentId/reject'),
+          headers: _headers,
+          body: jsonEncode({'reason': reason}),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantOrderIntent.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<void> setQuantHASafeMode(bool active, {String reason = ''}) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/ha-safemode'),
+          headers: _headers,
+          body: jsonEncode({'active': active, 'reason': reason}),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
+  Future<int> triggerQuantReconcile() async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/reconcile'),
+          headers: _headers,
+          body: jsonEncode(const <String, dynamic>{}),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    final data = _decodeJsonObject(resp);
+    return ((data['results'] as List?) ?? const []).length;
+  }
 }
