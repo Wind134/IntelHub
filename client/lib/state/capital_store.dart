@@ -45,6 +45,9 @@ class CapitalStore extends ChangeNotifier {
   QuantSignalsPayload? quantSignals;
   List<QuantEodReport> quantEodReports = [];
   int signalHorizonDays = 5;
+  String selectedQuantMarket = 'ALL'; // ALL | CN | HK | US | CRYPTO
+  QuantResonanceReport? lastResonance;
+  bool loadingResonance = false;
   List<CapitalWatchItem> watchlist = [];
 
   // Selection & detail state
@@ -420,6 +423,62 @@ class CapitalStore extends ChangeNotifier {
       quantSignals = await api.fetchQuantSignals(horizon: days);
       _safeNotify();
     } catch (_) {}
+  }
+
+  void setQuantMarket(String market) {
+    final m = market.trim().toUpperCase();
+    if (!const {'ALL', 'CN', 'HK', 'US', 'CRYPTO'}.contains(m)) return;
+    if (selectedQuantMarket == m) return;
+    selectedQuantMarket = m;
+    _safeNotify();
+  }
+
+  Future<QuantResonanceReport> queryResonance(String symbol) async {
+    loadingResonance = true;
+    _safeNotify();
+    try {
+      final rep = await api.fetchQuantResonance(symbol);
+      if (!_disposed) {
+        lastResonance = rep;
+      }
+      return rep;
+    } finally {
+      if (!_disposed) {
+        loadingResonance = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<QuantOrderIntent> proposeOrderIntent({
+    required String accountId,
+    required String symbol,
+    required String side,
+    required double refPrice,
+    required double stopLoss,
+    double? qty,
+    String rationale = '',
+  }) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      final created = await api.proposeOrderIntent(
+        accountId: accountId,
+        symbol: symbol,
+        side: side,
+        refPrice: refPrice,
+        stopLoss: stopLoss,
+        qty: qty,
+        rationale: rationale,
+      );
+      await _syncQuantPlatformExtras();
+      return created;
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
   }
 
   Future<void> selectUSStock(String symbol) async {

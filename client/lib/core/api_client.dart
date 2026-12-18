@@ -926,4 +926,41 @@ class IntelApiClient {
     final data = _decodeJsonObject(resp);
     return ((data['results'] as List?) ?? const []).length;
   }
+
+  Future<QuantResonanceReport> fetchQuantResonance(String symbol) async {
+    return QuantResonanceReport.fromJson(
+      await _capitalGet('/api/v1/quant/resonance', query: {'symbol': symbol.trim()}),
+    );
+  }
+
+  Future<QuantOrderIntent> proposeOrderIntent({
+    required String accountId,
+    required String symbol,
+    required String side,
+    required double refPrice,
+    required double stopLoss,
+    double? qty,
+    String rationale = '',
+  }) async {
+    final payload = <String, dynamic>{
+      'account_id': accountId.trim(),
+      'symbol': symbol.trim(),
+      'side': side.trim().toUpperCase(),
+      'ref_price': refPrice,
+      'stop_loss': stopLoss,
+      if (qty != null && qty > 0) 'qty': qty,
+      if (rationale.trim().isNotEmpty) 'rationale': rationale.trim(),
+    };
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/intents/propose'),
+          headers: _headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200 && resp.statusCode != 201) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantOrderIntent.fromJson(_decodeJsonObject(resp));
+  }
 }

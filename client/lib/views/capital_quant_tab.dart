@@ -279,6 +279,47 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     }
   }
 
+  Future<QuantResonanceReport> _handleScanResonance(String symbol) async {
+    try {
+      final rep = await widget.capital.queryResonance(symbol);
+      widget.onShowToast('已完成 ${rep.symbol} 多周期共振扫描 (${rep.score}/100)');
+      return rep;
+    } catch (e) {
+      widget.onShowToast('共振扫描失败：$e');
+      return QuantResonanceReport(symbol: symbol, market: widget.capital.selectedQuantMarket);
+    }
+  }
+
+  Future<void> _handleProposeIntent({
+    required String accountId,
+    required String symbol,
+    required String side,
+    required double refPrice,
+    required double stopLoss,
+    String rationale = '',
+  }) async {
+    try {
+      final created = await widget.capital.proposeOrderIntent(
+        accountId: accountId,
+        symbol: symbol,
+        side: side,
+        refPrice: refPrice,
+        stopLoss: stopLoss,
+        rationale: rationale,
+      );
+      widget.onShowToast('已生成 5m TTL 审批单：${created.symbol} 数量 ${created.qty}');
+    } catch (e) {
+      widget.onShowToast('风控护栏拦截：$e');
+    }
+  }
+
+  bool _accountMatchesMarket(QuantAccountInfo acc, String market) => switch (market) {
+        'CN' => acc.accountId == 'cn_shadow',
+        'HK' || 'US' => acc.accountId == 'futu_sim',
+        'CRYPTO' => acc.accountId == 'okx_paper',
+        _ => true,
+      };
+
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
@@ -355,6 +396,71 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final logsCard = _buildLiveLogsCard(context, data);
     final strategiesCard = _buildStrategiesCard(context, data.strategies, pol);
     final platformSnap = cap.quantPlatform;
+    final selectedMkt = cap.selectedQuantMarket;
+    final filteredAccounts = platformSnap == null
+        ? const <QuantAccountInfo>[]
+        : platformSnap.accounts.where((a) => _accountMatchesMarket(a, selectedMkt)).toList();
+    final filteredIntents = platformSnap == null
+        ? const <QuantOrderIntent>[]
+        : platformSnap.pendingIntents
+            .where((it) => selectedMkt == 'ALL' || it.market == selectedMkt)
+            .toList();
+    final filteredEod = cap.quantEodReports
+        .where((r) =>
+            selectedMkt == 'ALL' ||
+            (selectedMkt == 'CN' && r.accountId == 'cn_shadow') ||
+            ((selectedMkt == 'HK' || selectedMkt == 'US') && r.accountId == 'futu_sim') ||
+            (selectedMkt == 'CRYPTO' && r.accountId == 'okx_paper'))
+        .toList();
+    final filteredSignalsPayload = cap.quantSignals == null
+        ? null
+        : QuantSignalsPayload(
+            horizonDays: cap.quantSignals!.horizonDays,
+            leaderboard: cap.quantSignals!.leaderboard,
+            signals: cap.quantSignals!.signals
+                .where((s) => selectedMkt == 'ALL' || s.market == selectedMkt)
+                .toList(),
+          );
+
+    final marketSwitcher = Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: CapitalSegmentedToggle<String>(
+              value: selectedMkt,
+              onChanged: cap.setQuantMarket,
+              options: const [
+                ('ALL', '全部总览'),
+                ('CN', 'A股'),
+                ('HK', '港股'),
+                ('US', '美股'),
+                ('CRYPTO', '加密'),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final overviewStrip = (selectedMkt == 'ALL' && platformSnap != null)
+        ? QuantMarketOverviewStrip(
+            snapshot: platformSnap,
+            onSelectMarket: cap.setQuantMarket,
+          )
+        : null;
+    final marketWorkspace = selectedMkt == 'ALL'
+        ? null
+        : QuantMarketWorkspaceCard(
+            market: selectedMkt,
+            isDesktop: widget.isDesktop,
+            busy: cap.mutatingQuant,
+            loadingResonance: cap.loadingResonance,
+            resonance: cap.lastResonance,
+            onScanResonance: _handleScanResonance,
+            onProposeIntent: _handleProposeIntent,
+          );
+
     final freshnessCard = platformSnap == null
         ? null
         : MarketFreshnessHeaderCard(
@@ -367,7 +473,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final intentCard = platformSnap == null
         ? null
         : OrderIntentApprovalSection(
-            intents: platformSnap.pendingIntents,
+            intents: filteredIntents,
             busy: cap.mutatingQuant,
             isDesktop: widget.isDesktop,
             onApprove: _handleApproveIntent,
@@ -376,14 +482,15 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final accountsCard = platformSnap == null
         ? null
         : MultiAccountLedgerCard(
-            accounts: platformSnap.accounts,
-            eodReports: cap.quantEodReports,
+            accounts: filteredAccounts,
+            eodReports: filteredEod,
           );
     final forwardCard = ForwardWinRateCard(
-      payload: cap.quantSignals,
+      payload: filteredSignalsPayload,
       selectedHorizon: cap.signalHorizonDays,
       onSelectHorizon: (d) => unawaited(cap.setSignalHorizon(d)),
     );
+    final showCryptoSidecar = selectedMkt == 'ALL' || selectedMkt == 'CRYPTO';
 
     if (widget.isDesktop) {
       return Padding(
@@ -392,8 +499,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           children: [
             banner,
             const SizedBox(height: 8),
-            kpiRow,
-            const SizedBox(height: 10),
+            marketSwitcher,
+            const SizedBox(height: 8),
+            if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
+            if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -405,13 +514,16 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _leftCtrl,
                         children: [
+                          if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
                           if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
                           if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
-                          tradesCard,
-                          const SizedBox(height: 10),
-                          logsCard,
-                          const SizedBox(height: 10),
-                          closedTradesCard,
+                          if (showCryptoSidecar) ...[
+                            tradesCard,
+                            const SizedBox(height: 10),
+                            logsCard,
+                            const SizedBox(height: 10),
+                            closedTradesCard,
+                          ],
                         ],
                       ),
                     ),
@@ -426,10 +538,12 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                         children: [
                           if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
                           forwardCard,
-                          const SizedBox(height: 10),
-                          signalsCard,
-                          const SizedBox(height: 10),
-                          strategiesCard,
+                          if (showCryptoSidecar) ...[
+                            const SizedBox(height: 10),
+                            signalsCard,
+                            const SizedBox(height: 10),
+                            strategiesCard,
+                          ],
                         ],
                       ),
                     ),
@@ -451,22 +565,27 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         children: [
           banner,
           const SizedBox(height: 8),
-          kpiRow,
-          const SizedBox(height: 10),
+          marketSwitcher,
+          const SizedBox(height: 8),
+          if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
+          if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
+          if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
           if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
           if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
           if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
           forwardCard,
-          const SizedBox(height: 10),
-          tradesCard,
-          const SizedBox(height: 10),
-          logsCard,
-          const SizedBox(height: 10),
-          closedTradesCard,
-          const SizedBox(height: 10),
-          signalsCard,
-          const SizedBox(height: 10),
-          strategiesCard,
+          if (showCryptoSidecar) ...[
+            const SizedBox(height: 10),
+            tradesCard,
+            const SizedBox(height: 10),
+            logsCard,
+            const SizedBox(height: 10),
+            closedTradesCard,
+            const SizedBox(height: 10),
+            signalsCard,
+            const SizedBox(height: 10),
+            strategiesCard,
+          ],
         ],
       ),
     );

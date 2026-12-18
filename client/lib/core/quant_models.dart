@@ -740,3 +740,67 @@ class QuantEodReport {
       );
 }
 
+class QuantResonanceReport {
+  final String symbol;
+  final String market;
+  final int score;
+  final bool aligned;
+  final bool macroTrendUp;
+  final bool microSetupReady;
+  final double latestClose;
+  final double ema95m;
+  final double ema215m;
+  final double ema930m;
+  final double ema2130m;
+  final double atr;
+  final double adx;
+  final double suggestedStopLoss;
+  final int barsCount5m;
+  final int barsCount30m;
+  final int barsCount1d;
+  final List<String> reasons;
+
+  const QuantResonanceReport({
+    required this.symbol,
+    required this.market,
+    this.score = 0,
+    this.aligned = false,
+    this.macroTrendUp = false,
+    this.microSetupReady = false,
+    this.latestClose = 0,
+    this.ema95m = 0,
+    this.ema215m = 0,
+    this.ema930m = 0,
+    this.ema2130m = 0,
+    this.atr = 0,
+    this.adx = 0,
+    this.suggestedStopLoss = 0,
+    this.barsCount5m = 0,
+    this.barsCount30m = 0,
+    this.barsCount1d = 0,
+    this.reasons = const [],
+  });
+
+  factory QuantResonanceReport.fromJson(Map<String, dynamic> j) => QuantResonanceReport(
+        symbol: (j['symbol'] as String?) ?? '',
+        market: (j['market'] as String?) ?? '',
+        score: (j['score'] as num?)?.toInt() ?? 0,
+        aligned: (j['aligned'] as bool?) ?? false,
+        macroTrendUp: (j['macro_trend_up'] as bool?) ?? false,
+        microSetupReady: (j['micro_setup_ready'] as bool?) ?? false,
+        latestClose: (j['latest_close'] as num?)?.toDouble() ?? 0,
+        ema95m: (j['ema9_5m'] as num?)?.toDouble() ?? 0,
+        ema215m: (j['ema21_5m'] as num?)?.toDouble() ?? 0,
+        ema930m: (j['ema9_30m'] as num?)?.toDouble() ?? 0,
+        ema2130m: (j['ema21_30m'] as num?)?.toDouble() ?? 0,
+        atr: (j['atr'] as num?)?.toDouble() ?? 0,
+        adx: (j['adx'] as num?)?.toDouble() ?? 0,
+        suggestedStopLoss: (j['suggested_stop_loss'] as num?)?.toDouble() ?? 0,
+        barsCount5m: (j['bars_count_5m'] as num?)?.toInt() ?? 0,
+        barsCount30m: (j['bars_count_30m'] as num?)?.toInt() ?? 0,
+        barsCount1d: (j['bars_count_1d'] as num?)?.toInt() ?? 0,
+        reasons: ((j['reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      );
+}
+
+

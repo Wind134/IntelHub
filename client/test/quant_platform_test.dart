@@ -141,4 +141,84 @@ void main() {
     await tester.pump();
     expect(approved?.intentId, 'INT-LIVE');
   });
+
+  test('QuantResonanceReport deserializes accurately', () {
+    final rep = QuantResonanceReport.fromJson({
+      'symbol': 'US:AAPL.US',
+      'market': 'US',
+      'score': 85,
+      'aligned': true,
+      'macro_trend_up': true,
+      'micro_setup_ready': true,
+      'latest_close': 195.2,
+      'atr': 2.1,
+      'adx': 28.4,
+      'suggested_stop_loss': 191.0,
+      'bars_count_5m': 36,
+      'bars_count_30m': 6,
+      'bars_count_1d': 1,
+      'reasons': ['大周期结构保持多头'],
+    });
+    expect(rep.aligned, isTrue);
+    expect(rep.score, 85);
+    expect(rep.suggestedStopLoss, 191.0);
+  });
+
+  testWidgets('QuantMarketWorkspaceCard renders CN and US workbenches cleanly', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                QuantMarketWorkspaceCard(
+                  market: 'CN',
+                  isDesktop: true,
+                  busy: false,
+                  loadingResonance: false,
+                  resonance: null,
+                  onScanResonance: (s) async => QuantResonanceReport(symbol: s, market: 'CN', score: 80, aligned: true),
+                  onProposeIntent: ({
+                    required String accountId,
+                    required String symbol,
+                    required String side,
+                    required double refPrice,
+                    required double stopLoss,
+                    String rationale = '',
+                  }) async {},
+                ),
+                QuantMarketWorkspaceCard(
+                  market: 'US',
+                  isDesktop: true,
+                  busy: false,
+                  loadingResonance: false,
+                  resonance: const QuantResonanceReport(
+                    symbol: 'US:AAPL.US',
+                    market: 'US',
+                    score: 90,
+                    aligned: true,
+                    latestClose: 195.0,
+                    suggestedStopLoss: 190.0,
+                  ),
+                  onScanResonance: (s) async => QuantResonanceReport(symbol: s, market: 'US'),
+                  onProposeIntent: ({
+                    required String accountId,
+                    required String symbol,
+                    required String side,
+                    required double refPrice,
+                    required double stopLoss,
+                    String rationale = '',
+                  }) async {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('A 股量化 (CN-Edge + 影子账本)'), findsOneWidget);
+    expect(find.text('美股量化 (富途共享购买力 + PDT 护栏)'), findsOneWidget);
+    expect(find.text('共振成立 · 90/100'), findsOneWidget);
+  });
 }
