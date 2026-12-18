@@ -40,6 +40,7 @@ type ProposeRequest struct {
 	AccountID       string  `json:"account_id"`
 	Symbol          string  `json:"symbol"`
 	Side            string  `json:"side"` // BUY | SELL
+	Sector          string  `json:"sector,omitempty"`
 	Qty             float64 `json:"qty"`  // Required for SELL; optional for BUY (computed via ATR/risk if 0)
 	RefPrice        float64 `json:"ref_price"`
 	PrevClose       float64 `json:"prev_close"`
@@ -76,6 +77,10 @@ type Gateway struct {
 	cal              *market.Calendar
 	adapters         map[string]BrokerAdapter
 	fxRates          map[string]float64 // "FROM->TO": rate
+	marketRegimes    map[market.Market]RegimeExposure
+	sectorCrowding   map[string]float64
+	lossCooldowns    map[string]int64
+	exitCfg          ExitConfig
 	haSafeMode       atomic.Bool
 	haSafeModeReason string
 	nowFn            func() time.Time
@@ -98,7 +103,11 @@ func NewGateway(svc *Service, led *ledger.Repo, fg *market.FreshnessGuard, bars 
 		freshness: fg,
 		bars:      bars,
 		cal:       cal,
-		adapters:  make(map[string]BrokerAdapter),
+		adapters:       make(map[string]BrokerAdapter),
+		marketRegimes:  make(map[market.Market]RegimeExposure),
+		sectorCrowding: make(map[string]float64),
+		lossCooldowns:  make(map[string]int64),
+		exitCfg:        DefaultExitConfig(),
 		fxRates: map[string]float64{
 			"USD->HKD":  7.80,
 			"HKD->USD":  1.0 / 7.80,
@@ -166,6 +175,55 @@ func (g *Gateway) SetHASafeMode(active bool, reason string) {
 	g.haSafeMode.Store(active)
 	g.haSafeModeReason = strings.TrimSpace(reason)
 	g.mu.Unlock()
+}
+
+func (g *Gateway) SetMarketRegime(mkt market.Market, exp RegimeExposure) {
+	g.mu.Lock()
+	g.marketRegimes[mkt] = exp
+	g.mu.Unlock()
+}
+
+func (g *Gateway) SetSectorCrowding(sector string, pctile float64) {
+	k := strings.ToUpper(strings.TrimSpace(sector))
+	if k == "" {
+		return
+	}
+	g.mu.Lock()
+	g.sectorCrowding[k] = pctile
+	g.mu.Unlock()
+}
+
+func (g *Gateway) RecordLossCooldown(symbol string, d time.Duration) {
+	canon, _, _, err := market.NormalizeSymbol(symbol)
+	if err != nil {
+		canon = strings.ToUpper(strings.TrimSpace(symbol))
+	}
+	until := g.now().Add(d).Unix()
+	g.mu.Lock()
+	g.lossCooldowns[canon] = until
+	g.mu.Unlock()
+}
+
+// EvaluateExits runs KHunter fixed/ADX-elastic/stale exit rules against open positions of accountID.
+func (g *Gateway) EvaluateExits(ctx context.Context, accountID string, prices, highWater map[string]float64, adx float64) ([]ExitDecision, error) {
+	if g.ledger == nil {
+		return nil, fmt.Errorf("ledger repo unavailable")
+	}
+	positions, err := g.ledger.ListPositions(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	g.mu.RLock()
+	cfg := g.exitCfg
+	g.mu.RUnlock()
+	now := g.now()
+	out := make([]ExitDecision, 0, len(positions))
+	for _, pos := range positions {
+		px := prices[pos.Symbol]
+		hw := highWater[pos.Symbol]
+		out = append(out, EvaluatePositionExit(pos, px, hw, adx, now, cfg))
+	}
+	return out, nil
 }
 
 func (g *Gateway) IsHASafeMode() bool {
@@ -289,6 +347,31 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 	}
 	if acc.ReconcileFrozen && !req.IsEmergencyExit {
 		return ledger.OrderIntent{}, fmt.Errorf("%w: %s", ErrAccountFrozen, acc.FrozenReason)
+	}
+
+	// Phase 3 Orthogonal BUY risk gates: loss cooldown, sector crowding, and market ADX regime cap.
+	if side == "BUY" {
+		nowUnix := g.now().Unix()
+		g.mu.RLock()
+		coolUntil := g.lossCooldowns[canonSym]
+		crowdPct, hasCrowd := g.sectorCrowding[strings.ToUpper(strings.TrimSpace(req.Sector))]
+		reg, hasRegime := g.marketRegimes[mkt]
+		g.mu.RUnlock()
+		if coolUntil > nowUnix {
+			return ledger.OrderIntent{}, fmt.Errorf("%w until %s", ErrLossCooldown, time.Unix(coolUntil, 0).UTC().Format("2006-01-02"))
+		}
+		if hasCrowd {
+			if cd := EvaluateSectorCrowding(req.Sector, crowdPct); cd.BlockBuy {
+				return ledger.OrderIntent{}, fmt.Errorf("%w (%s pctile=%.1f)", ErrSectorCrowded, cd.Sector, cd.Percentile)
+			}
+		}
+		if hasRegime && acc.Equity > 0 {
+			investedRatio := math.Max(0, (acc.Equity-acc.Cash)/acc.Equity)
+			if reg.MaxExposurePct <= 0 || investedRatio >= reg.MaxExposurePct {
+				return ledger.OrderIntent{}, fmt.Errorf("%w: regime=%s cap=%.0f%% current=%.0f%%",
+					ErrRegimeExposureCap, reg.Regime, reg.MaxExposurePct*100, investedRatio*100)
+			}
+		}
 	}
 
 	// Single-market freshness check (STALE on one market never blocks another market).
@@ -545,6 +628,7 @@ func (g *Gateway) applyShadowFill(ctx context.Context, acc *ledger.Account, inte
 	}
 	fx := g.FXRate(instrCur, acc.BaseCurrency)
 	notionalBase := intent.Qty * fillPrice * fx
+	feeBase := ledger.EstimateTradeFee(intent.Market, intent.Side, notionalBase)
 	dayKey := g.cal.TradingDayKey(intent.Market, now.UTC())
 
 	pos, err := g.ledger.GetPosition(ctx, acc.AccountID, intent.Symbol)
@@ -552,10 +636,11 @@ func (g *Gateway) applyShadowFill(ctx context.Context, acc *ledger.Account, inte
 		return err
 	}
 	if intent.Side == "BUY" {
-		acc.Cash -= notionalBase
+		acc.Cash -= notionalBase + feeBase
 		if acc.Cash < 0 {
 			acc.Cash = 0
 		}
+		acc.Equity = math.Max(0, acc.Equity-feeBase)
 		newQty := intent.Qty
 		newAvg := fillPrice
 		openedDay := dayKey
@@ -587,9 +672,17 @@ func (g *Gateway) applyShadowFill(ctx context.Context, acc *ledger.Account, inte
 		if rem < 1e-8 {
 			rem = 0
 		}
-		acc.Cash += notionalBase
-		pnlBase := (fillPrice - pos.AvgCost) * intent.Qty * fx
+		acc.Cash += math.Max(0, notionalBase-feeBase)
+		pnlBase := (fillPrice-pos.AvgCost)*intent.Qty*fx - feeBase
 		acc.Equity += pnlBase
+		if pnlBase < 0 {
+			g.mu.RLock()
+			cdDays := g.exitCfg.LossCooldownDays
+			g.mu.RUnlock()
+			if cdDays > 0 {
+				g.RecordLossCooldown(intent.Symbol, time.Duration(cdDays)*24*time.Hour)
+			}
+		}
 		if err := g.ledger.UpsertPosition(ctx, ledger.Position{
 			AccountID:    acc.AccountID,
 			Symbol:       intent.Symbol,

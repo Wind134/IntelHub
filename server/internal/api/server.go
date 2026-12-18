@@ -66,6 +66,7 @@ type Server struct {
 	capEngine            *capital.Engine
 	quantSvc             *quant.Service
 	quantGw              *quant.Gateway
+	quantReconciler      *quant.Reconciler
 	onStockWatchChanged  func(context.Context)
 	wg                   sync.WaitGroup
 }
@@ -119,6 +120,14 @@ func (s *Server) SetCapitalEngine(e *capital.Engine) {
 // SetQuantGateway attaches the unified multi-market Quant Gateway (ledger, freshness, bars, HA-SafeMode).
 func (s *Server) SetQuantGateway(gw *quant.Gateway) {
 	s.quantGw = gw
+	if s.quantReconciler == nil && gw != nil {
+		s.quantReconciler = quant.NewReconciler(gw, 0, nil)
+	}
+}
+
+// SetQuantReconciler attaches the 5-minute position/equity reconciler.
+func (s *Server) SetQuantReconciler(r *quant.Reconciler) {
+	s.quantReconciler = r
 }
 
 // QuantService returns the underlying quant sidecar policy service.
@@ -169,6 +178,7 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 		},
 	}
 	s.quantGw = quant.NewGateway(s.quantSvc, ledger.NewRepo(st), nil, nil, nil)
+	s.quantReconciler = quant.NewReconciler(s.quantGw, 0, nil)
 	s.imageSignKey = s.initArticleImageSignKey()
 	return s
 }
@@ -553,6 +563,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/quant/signals", s.auth(s.handleQuantSignals))
 		mux.HandleFunc("POST /api/v1/quant/signals/freeze", s.auth(s.handleFreezeQuantSignal))
 		mux.HandleFunc("POST /api/v1/quant/signals/{id}/outcome", s.auth(s.handleRecordSignalOutcome))
+		mux.HandleFunc("GET /api/v1/quant/eod", s.auth(s.handleQuantEOD))
+		mux.HandleFunc("POST /api/v1/quant/eod/run", s.auth(s.handleRunQuantEOD))
+		mux.HandleFunc("POST /api/v1/quant/reconcile", s.auth(s.handleQuantReconcile))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1786,7 +1799,10 @@ func writeQuantDomainErrorWithIntent(w http.ResponseWriter, err error, intent le
 	case errors.Is(err, quant.ErrIntentExpired),
 		errors.Is(err, quant.ErrReverseConflict),
 		errors.Is(err, quant.ErrSlippageExceeded),
-		errors.Is(err, quant.ErrTrdEnvMismatch):
+		errors.Is(err, quant.ErrTrdEnvMismatch),
+		errors.Is(err, quant.ErrRegimeExposureCap),
+		errors.Is(err, quant.ErrSectorCrowded),
+		errors.Is(err, quant.ErrLossCooldown):
 		status = http.StatusConflict
 	}
 	resp := map[string]any{"error": err.Error()}
@@ -2038,4 +2054,45 @@ func (s *Server) handleRecordSignalOutcome(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleQuantEOD(w http.ResponseWriter, r *http.Request) {
+	accID := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	reports, err := s.quantGw.Ledger().ListEODReports(r.Context(), accID, 30)
+	if err != nil {
+		writeInternalError(w, "quant_eod", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+}
+
+func (s *Server) handleRunQuantEOD(w http.ResponseWriter, r *http.Request) {
+	var req ledger.EODInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	rep, err := s.quantGw.Ledger().ComputeEODSettlement(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	_, _ = s.quantGw.Ledger().AppendAudit(r.Context(), "eod_settlement", s.requestActor(r), rep)
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleQuantReconcile(w http.ResponseWriter, r *http.Request) {
+	if s.quantReconciler == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"results": []ledger.ReconcileResult{}})
+		return
+	}
+	results, err := s.quantReconciler.ReconcileOnce(r.Context())
+	if err != nil {
+		writeInternalError(w, "quant_reconcile", err)
+		return
+	}
+	if results == nil {
+		results = []ledger.ReconcileResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }

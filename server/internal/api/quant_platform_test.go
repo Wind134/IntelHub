@@ -293,4 +293,26 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	if len(sigResp.Signals) != 1 || len(sigResp.Leaderboard) != 1 || sigResp.Leaderboard[0].WinRatePct != 100.0 {
 		t.Fatalf("unexpected signals/leaderboard payload: %+v", sigResp)
 	}
+
+	// Phase 3 endpoints: zero-token EOD settlement + on-demand reconciliation
+	rrEodRun := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/eod/run", token, map[string]any{
+		"report_date": "2026-04-20",
+		"account_id":  "futu_sim",
+		"prev_equity": 9900,
+		"peak_equity": 10050,
+		"wins":        2,
+		"losses":      1,
+		"total_fees":  15.0,
+	})
+	if rrEodRun.Code != http.StatusOK {
+		t.Fatalf("expected 200 on eod/run, got %d %s", rrEodRun.Code, rrEodRun.Body.String())
+	}
+	rrEodList := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/eod?account_id=futu_sim", token, nil)
+	if rrEodList.Code != http.StatusOK {
+		t.Fatalf("expected 200 on eod list, got %d %s", rrEodList.Code, rrEodList.Body.String())
+	}
+	rrRec := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/reconcile", token, map[string]any{})
+	if rrRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on reconcile, got %d %s", rrRec.Code, rrRec.Body.String())
+	}
 }

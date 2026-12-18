@@ -322,6 +322,9 @@ func runServe(args []string) {
 		}
 	}
 	quantGw := quant.NewGateway(srv.QuantService(), ledRepo, fg, barStore, cal)
+	if futuURL := strings.TrimSpace(os.Getenv("BROKER_FUTU_URL")); futuURL != "" {
+		quantGw.RegisterAdapter("futu", quant.NewHTTPBrokerAdapter("futu", futuURL, os.Getenv("BROKER_FUTU_TOKEN")))
+	}
 	if cfg.IsStandby() {
 		quantGw.SetHASafeMode(true, "node configured as standby read-only")
 	} else if strings.TrimSpace(cfg.HA.StateFile) != "" {
@@ -330,6 +333,34 @@ func runServe(args []string) {
 		}
 	}
 	srv.SetQuantGateway(quantGw)
+	reconciler := quant.NewReconciler(quantGw, quant.DefaultReconcileInterval, func(rctx context.Context, res ledger.ReconcileResult) {
+		if st.IsReadOnly() {
+			return
+		}
+		ev := &model.IntelEvent{
+			EventCode:      fmt.Sprintf("RECONCILE-%s-%d", res.AccountID, res.CheckedAt),
+			SourceName:     "quant-reconciler",
+			Category:       "finance",
+			RawTitle:       fmt.Sprintf("Quant Reconcile Drift Frozen: %s", res.AccountID),
+			ZhTitle:        fmt.Sprintf("量化账户对账偏差冻结：%s", res.AccountID),
+			Summary:        res.DriftSummary,
+			ImpactAnalysis: "本地影子账本与经纪商实时回报存在偏差，系统已自动冻结该账户开仓权限，请核查后解除。",
+			CanonicalURL:   fmt.Sprintf("quant://reconcile/%s/%d", res.AccountID, res.CheckedAt),
+			Score:          9,
+			Tier:           "P1_CRITICAL",
+			PushStatus:     "pending",
+			PublishedAt:    res.CheckedAt,
+			CreatedAt:      res.CheckedAt,
+			UpdatedAt:      res.CheckedAt,
+		}
+		if saved, ierr := st.InsertEvent(rctx, ev); ierr == nil && saved != nil {
+			srv.OnEventCreated(rctx, saved)
+		}
+	})
+	srv.SetQuantReconciler(reconciler)
+	if !cfg.IsStandby() && !st.IsReadOnly() {
+		reconciler.Start(ctx)
+	}
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {
 		capWeb := capital.NewWebServer(cfg, st, capEngine)

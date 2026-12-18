@@ -150,6 +150,24 @@ CREATE TABLE IF NOT EXISTS q_reconcile_logs (
     checked_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_q_rec_acct ON q_reconcile_logs(account_id, checked_at DESC);
+
+CREATE TABLE IF NOT EXISTS q_eod_reports (
+    report_date             TEXT NOT NULL,
+    account_id              TEXT NOT NULL,
+    equity                  REAL NOT NULL,
+    cash                    REAL NOT NULL,
+    daily_pnl               REAL NOT NULL,
+    daily_return_pct        REAL NOT NULL,
+    max_drawdown_pct        REAL NOT NULL,
+    win_rate_pct            REAL NOT NULL,
+    total_fees              REAL NOT NULL,
+    consecutive_stop_losses INTEGER NOT NULL DEFAULT 0,
+    needs_llm_postmortem    INTEGER NOT NULL DEFAULT 0,
+    summary_text            TEXT NOT NULL DEFAULT '',
+    created_at              INTEGER NOT NULL,
+    PRIMARY KEY (report_date, account_id)
+);
+CREATE INDEX IF NOT EXISTS idx_q_eod_date ON q_eod_reports(report_date DESC);
 `
 	r.st.LockWrite()
 	defer r.st.UnlockWrite()
