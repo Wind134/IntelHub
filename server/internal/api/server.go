@@ -24,6 +24,7 @@ import (
 	"intel-hub/internal/capital"
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
+	"intel-hub/internal/ledger"
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
@@ -63,6 +64,7 @@ type Server struct {
 	articleFetchWait     map[int64]*articleFetchCall
 	capEngine            *capital.Engine
 	quantSvc             *quant.Service
+	quantGw              *quant.Gateway
 	onStockWatchChanged  func(context.Context)
 	wg                   sync.WaitGroup
 }
@@ -113,6 +115,16 @@ func (s *Server) SetCapitalEngine(e *capital.Engine) {
 	}
 }
 
+// SetQuantGateway attaches the unified multi-market Quant Gateway (ledger, freshness, bars, HA-SafeMode).
+func (s *Server) SetQuantGateway(gw *quant.Gateway) {
+	s.quantGw = gw
+}
+
+// QuantService returns the underlying quant sidecar policy service.
+func (s *Server) QuantService() *quant.Service {
+	return s.quantSvc
+}
+
 // SetOnStockWatchlistChanged registers a callback to refresh collectors when user stock watchlist mutates.
 func (s *Server) SetOnStockWatchlistChanged(fn func(context.Context)) {
 	s.onStockWatchChanged = fn
@@ -155,6 +167,7 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 			EnforceOnLLM:  true,
 		},
 	}
+	s.quantGw = quant.NewGateway(s.quantSvc, ledger.NewRepo(st), nil, nil, nil)
 	s.imageSignKey = s.initArticleImageSignKey()
 	return s
 }
@@ -525,6 +538,13 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("PATCH /api/v1/quant/risk", s.auth(s.handleUpdateQuantRisk))
 		mux.HandleFunc("POST /api/v1/quant/kill-switch", s.auth(s.handleQuantKillSwitch))
 		mux.HandleFunc("POST /api/v1/quant/control", s.auth(s.handleQuantControl))
+	}
+	if s.quantGw != nil {
+		mux.HandleFunc("GET /api/v1/quant/platform", s.auth(s.handleQuantPlatform))
+		mux.HandleFunc("POST /api/v1/quant/ha-safemode", s.auth(s.handleQuantHASafeMode))
+		mux.HandleFunc("POST /api/v1/quant/intents/propose", s.auth(s.handleQuantProposeIntent))
+		mux.HandleFunc("POST /api/v1/quant/intents/{id}/approve", s.auth(s.handleQuantApproveIntent))
+		mux.HandleFunc("POST /api/v1/quant/intents/{id}/reject", s.auth(s.handleQuantRejectIntent))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1639,12 +1659,133 @@ func (s *Server) handleQuantKillSwitch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	if req.Active && s.quantGw != nil {
+		err := s.quantGw.EngageGlobalKillSwitch(r.Context(), s.requestActor(r))
+		saved := s.quantSvc.LoadPolicy(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"policy": saved, "warning": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
+		return
+	}
 	saved, err := s.quantSvc.SetKillSwitch(r.Context(), req.Active)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"policy": saved, "warning": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
+}
+
+func (s *Server) requestActor(r *http.Request) string {
+	if p, ok := principalFromContext(r.Context()); ok && strings.TrimSpace(p.Username) != "" {
+		return strings.TrimSpace(p.Username)
+	}
+	return "api"
+}
+
+func (s *Server) handleQuantPlatform(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.quantGw.PlatformOverview(r.Context()))
+}
+
+func (s *Server) handleQuantHASafeMode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Active bool   `json:"active"`
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.quantGw.SetHASafeMode(req.Active, req.Reason)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ha_safe_mode": s.quantGw.IsHASafeMode(),
+		"reason":       strings.TrimSpace(req.Reason),
+	})
+}
+
+func (s *Server) handleQuantProposeIntent(w http.ResponseWriter, r *http.Request) {
+	var req quant.ProposeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	intent, err := s.quantGw.ProposeIntent(r.Context(), req)
+	if err != nil {
+		writeQuantDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, intent)
+}
+
+func (s *Server) handleQuantApproveIntent(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing intent id"})
+		return
+	}
+	var req struct {
+		CurrentPrice float64 `json:"current_price"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+	}
+	intent, err := s.quantGw.ApproveIntent(r.Context(), id, req.CurrentPrice, s.requestActor(r))
+	if err != nil {
+		writeQuantDomainErrorWithIntent(w, err, intent)
+		return
+	}
+	writeJSON(w, http.StatusOK, intent)
+}
+
+func (s *Server) handleQuantRejectIntent(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing intent id"})
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+	}
+	intent, err := s.quantGw.RejectIntent(r.Context(), id, req.Reason, s.requestActor(r))
+	if err != nil {
+		writeQuantDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, intent)
+}
+
+func writeQuantDomainError(w http.ResponseWriter, err error) {
+	writeQuantDomainErrorWithIntent(w, err, ledger.OrderIntent{})
+}
+
+func writeQuantDomainErrorWithIntent(w http.ResponseWriter, err error, intent ledger.OrderIntent) {
+	status := http.StatusBadRequest
+	switch {
+	case errors.Is(err, quant.ErrKillSwitchActive),
+		errors.Is(err, quant.ErrHASafeModeActive),
+		errors.Is(err, quant.ErrAccountFrozen):
+		status = http.StatusLocked
+	case errors.Is(err, quant.ErrIntentExpired),
+		errors.Is(err, quant.ErrReverseConflict),
+		errors.Is(err, quant.ErrSlippageExceeded),
+		errors.Is(err, quant.ErrTrdEnvMismatch):
+		status = http.StatusConflict
+	}
+	resp := map[string]any{"error": err.Error()}
+	if intent.IntentID != "" {
+		resp["intent"] = intent
+	}
+	writeJSON(w, status, resp)
 }
 
 func (s *Server) handleQuantControl(w http.ResponseWriter, r *http.Request) {

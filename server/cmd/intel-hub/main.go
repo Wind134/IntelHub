@@ -23,9 +23,12 @@ import (
 	"intel-hub/internal/collector"
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
+	"intel-hub/internal/ledger"
+	"intel-hub/internal/market"
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
+	"intel-hub/internal/quant"
 	"intel-hub/internal/scorer"
 	"intel-hub/internal/store"
 )
@@ -308,6 +311,25 @@ func runServe(args []string) {
 		capEngine.Start(ctx)
 	}
 	srv.SetCapitalEngine(capEngine)
+
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	barStore := market.NewBarStore(market.DefaultRingCapacity, cal)
+	ledRepo := ledger.NewRepo(st)
+	if !cfg.IsStandby() && !st.IsReadOnly() {
+		if err := ledRepo.Migrate(); err != nil {
+			log.Fatalf("quant ledger migrate failed: %v", err)
+		}
+	}
+	quantGw := quant.NewGateway(srv.QuantService(), ledRepo, fg, barStore, cal)
+	if cfg.IsStandby() {
+		quantGw.SetHASafeMode(true, "node configured as standby read-only")
+	} else if strings.TrimSpace(cfg.HA.StateFile) != "" {
+		if haSt, herr := ha.NewJSONStateRepo(cfg.HA.StateFile).Load(); herr == nil && haSt.Phase == model.PhaseStandbyActive {
+			quantGw.SetHASafeMode(true, "HA arbiter state is standby_active")
+		}
+	}
+	srv.SetQuantGateway(quantGw)
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {
 		capWeb := capital.NewWebServer(cfg, st, capEngine)
