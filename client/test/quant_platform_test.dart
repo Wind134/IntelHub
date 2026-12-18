@@ -1,7 +1,9 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:intel_hub_client/core/app_theme.dart';
+import 'package:intel_hub_client/core/fluid_motion.dart';
 import 'package:intel_hub_client/core/quant_models.dart';
 import 'package:intel_hub_client/widgets/quant_market_quote_card.dart';
 import 'package:intel_hub_client/widgets/quant_platform_cards.dart';
@@ -331,5 +333,48 @@ void main() {
     await tester.tap(find.text('查看说明'));
     await tester.pumpAndSettle();
     expect(find.text('详细说明内容'), findsOneWidget);
+  });
+
+  testWidgets('FluidScrollArea prevents double-scroll jumps and caps rapid mouse wheel bursts', (tester) async {
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SizedBox(
+            height: 400,
+            child: FluidScrollArea(
+              controller: ctrl,
+              forceWindowsOverride: true,
+              child: ListView.builder(
+                controller: ctrl,
+                itemExtent: 60,
+                itemCount: 40,
+                itemBuilder: (_, i) => Text('Item $i'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final center = tester.getCenter(find.byType(ListView));
+    for (int i = 0; i < 4; i++) {
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: center,
+          kind: PointerDeviceKind.mouse,
+          scrollDelta: const Offset(0, 120),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump(const Duration(milliseconds: 450));
+
+    // 4 wheel steps at max 220px clamped delta each (capped streakBoost <= 1.28) must not exceed ~680px
+    expect(ctrl.offset, greaterThan(200));
+    expect(ctrl.offset, lessThan(680));
   });
 }

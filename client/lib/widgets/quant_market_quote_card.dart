@@ -83,18 +83,26 @@ class SymbolMarketQuoteCard extends StatelessWidget {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: CapitalSegmentedToggle<String>(
-                  value: timeframe,
-                  onChanged: onChangeTimeframe,
-                  options: const [
-                    ('1m', '1m'),
-                    ('5m', '5m'),
-                    ('30m', '30m'),
-                    ('1d', '日线'),
-                  ],
-                ),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final tfToggle = CapitalSegmentedToggle<String>(
+                    value: timeframe,
+                    onChanged: onChangeTimeframe,
+                    options: const [
+                      ('1m', '1m'),
+                      ('5m', '5m'),
+                      ('30m', '30m'),
+                      ('1d', '日线'),
+                    ],
+                  );
+                  if (constraints.maxWidth >= 220) {
+                    return tfToggle;
+                  }
+                  return SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: tfToggle,
+                  );
+                },
               ),
               if (latest != null) ...[
                 Text(

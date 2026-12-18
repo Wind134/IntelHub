@@ -256,19 +256,27 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
             ),
             const SizedBox(height: 8),
           ],
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: CapitalSegmentedToggle<String>(
-              value: _styleFilter,
-              onChanged: (v) => setState(() => _styleFilter = v),
-              options: const [
-                ('ALL', '全部流派'),
-                ('趋势', '趋势动量'),
-                ('回调', '低吸反转'),
-                ('事件', '事件/资金'),
-                ('区间', '区间网格'),
-              ],
-            ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final toggle = CapitalSegmentedToggle<String>(
+                value: _styleFilter,
+                onChanged: (v) => setState(() => _styleFilter = v),
+                options: const [
+                  ('ALL', '全部流派'),
+                  ('趋势', '趋势动量'),
+                  ('回调', '低吸反转'),
+                  ('事件', '事件/资金'),
+                  ('区间', '区间网格'),
+                ],
+              );
+              if (constraints.maxWidth >= 340) {
+                return Align(alignment: Alignment.centerLeft, child: toggle);
+              }
+              return SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: toggle,
+              );
+            },
           ),
           const SizedBox(height: 10),
           if (filteredCatalog.isEmpty)

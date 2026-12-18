@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -29,15 +30,17 @@ ScrollPhysics fluidScrollPhysics(bool enabled, {bool alwaysScrollable = false}) 
   return alwaysScrollable ? AlwaysScrollableScrollPhysics(parent: base) : base;
 }
 
-/// Windows 高刷惯性滚轮容器：基于 vsync Ticker 的指数阻尼插值，支持连续拨轮叠加动量，无 animateTo 重启卡顿。
+/// Windows 高刷惯性滚轮容器：基于 vsync Ticker 的指数阻尼插值，屏蔽子 Scrollable 同帧二次跳变并限制连续倍增。
 class FluidScrollArea extends StatefulWidget {
   final ScrollController controller;
   final Widget child;
+  final bool? forceWindowsOverride;
 
   const FluidScrollArea({
     super.key,
     required this.controller,
     required this.child,
+    @visibleForTesting this.forceWindowsOverride,
   });
 
   @override
@@ -50,6 +53,8 @@ class _FluidScrollAreaState extends State<FluidScrollArea> with SingleTickerProv
   Duration _lastTick = Duration.zero;
   DateTime _lastWheelAt = DateTime.fromMillisecondsSinceEpoch(0);
   double _streakBoost = 1.0;
+  double _lastDirection = 0;
+  int _restoreEpoch = 0;
 
   @override
   void initState() {
@@ -69,6 +74,7 @@ class _FluidScrollAreaState extends State<FluidScrollArea> with SingleTickerProv
     }
     _lastTick = Duration.zero;
     _streakBoost = 1.0;
+    _lastDirection = 0;
   }
 
   void _onTick(Duration elapsed) {
@@ -94,43 +100,60 @@ class _FluidScrollAreaState extends State<FluidScrollArea> with SingleTickerProv
       return;
     }
 
-    // 帧率无关指数衰减（9.2 阻尼系数提供类似移动端惯性滑行收尾感）
-    final factor = 1.0 - math.exp(-9.2 * dt);
+    // 帧率无关指数衰减（11.5 阻尼保持跟手并避免尾段拖沓与突然飞跃）
+    final factor = 1.0 - math.exp(-11.5 * dt);
     final next = (pos.pixels + diff * factor).clamp(pos.minScrollExtent, pos.maxScrollExtent);
     widget.controller.jumpTo(next);
   }
 
   void _handlePointerSignal(PointerSignalEvent event, bool fluidEnabled) {
-    if (!fluidEnabled || !Platform.isWindows) return;
+    final isWin = widget.forceWindowsOverride ?? Platform.isWindows;
+    if (!fluidEnabled || !isWin) return;
     if (event is! PointerScrollEvent || event.kind != PointerDeviceKind.mouse) return;
     if (widget.controller.positions.length != 1) return;
+    if (event.scrollDelta.dy == 0) return;
 
     final pos = widget.controller.position;
+    final prePixels = pos.pixels;
+    final dir = event.scrollDelta.dy.sign;
     final now = DateTime.now();
     final gapMs = now.difference(_lastWheelAt).inMilliseconds;
     _lastWheelAt = now;
 
-    if (!_ticker.isActive || gapMs > 320) {
-      _targetOffset = pos.pixels;
+    // 反转方向或停顿超过 180ms 立即重置目标锚点与动量倍率，避免累积旧目标产生突跃
+    if (!_ticker.isActive || gapMs > 180 || (_lastDirection != 0 && dir != _lastDirection)) {
+      _targetOffset = prePixels;
       _streakBoost = 1.0;
-    } else if (gapMs < 130) {
-      // 连续快速拨轮渐进增强惯性距离，上限 1.85 倍
-      _streakBoost = (_streakBoost + 0.14).clamp(1.0, 1.85);
+    } else if (gapMs < 110) {
+      _streakBoost = (_streakBoost + 0.06).clamp(1.0, 1.28);
     }
+    _lastDirection = dir;
 
-    final delta = event.scrollDelta.dy * 1.42 * _streakBoost;
-    _targetOffset = (_targetOffset + delta).clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    final scaled = event.scrollDelta.dy * 1.05 * _streakBoost;
+    final clampedDelta = scaled.clamp(-220.0, 220.0);
+    _targetOffset = (_targetOffset + clampedDelta).clamp(pos.minScrollExtent, pos.maxScrollExtent);
 
-    if (!_ticker.isActive) {
-      _lastTick = Duration.zero;
-      _ticker.start();
-    }
+    // 子 Scrollable 会在 PointerSignalResolver.resolve 后同步调用 pointerScroll 修改 pos.pixels；
+    // 在本帧绘制前回退到 prePixels，确保仅由 _onTick 独占平滑驱动，杜绝一次滚轮触发双倍位移。
+    final epoch = ++_restoreEpoch;
+    scheduleMicrotask(() {
+      if (!mounted || epoch != _restoreEpoch || widget.controller.positions.length != 1) return;
+      final clampedPre = prePixels.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      if ((widget.controller.position.pixels - clampedPre).abs() > 0.01) {
+        widget.controller.jumpTo(clampedPre);
+      }
+      if (!_ticker.isActive) {
+        _lastTick = Duration.zero;
+        _ticker.start();
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final enabled = FluidMotionScope.of(context);
-    if (!Platform.isWindows || !enabled) {
+    final isWin = widget.forceWindowsOverride ?? Platform.isWindows;
+    if (!isWin || !enabled) {
       return widget.child;
     }
     return Listener(
