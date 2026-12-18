@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import time
 from typing import Any, Callable, Dict, List, Optional
+
+CN_TZ = timezone(timedelta(hours=8))
 
 
 class RateLimitError(RuntimeError):
@@ -96,9 +99,19 @@ def _to_baostock_code(sym: str) -> str:
     return body
 
 
+def parse_cn_timestamp_ms(raw: str, fmt: str = "") -> int:
+    """Parses naive China Standard Time (UTC+8) timestamps to UTC epoch milliseconds."""
+    text = raw.strip()
+    if not text:
+        return int(datetime.now(CN_TZ).timestamp() * 1000)
+    dt = datetime.strptime(text, fmt) if fmt else datetime.fromisoformat(text)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=CN_TZ)
+    return int(dt.timestamp() * 1000)
+
+
 def make_akshare_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # pragma: no cover
     """Returns a lazy AKShare 1m raw unadjusted provider callable for CN-Edge."""
-    from datetime import datetime, timezone
 
     def _fetch(symbols: List[str]) -> List[Dict[str, Any]]:
         try:
@@ -121,12 +134,11 @@ def make_akshare_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # p
                 continue
             row = df.iloc[-1]
             ts_str = str(row.get("时间", ""))
-            dt = datetime.fromisoformat(ts_str).replace(tzinfo=timezone.utc) if ts_str else datetime.now(timezone.utc)
             bars.append(
                 {
                     "symbol": f"CN:{body}",
                     "timeframe": "1m",
-                    "close_time_ms": int(dt.timestamp() * 1000),
+                    "close_time_ms": parse_cn_timestamp_ms(ts_str),
                     "open": float(row["开盘"]),
                     "high": float(row["最高"]),
                     "low": float(row["最低"]),
@@ -144,7 +156,6 @@ def make_akshare_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # p
 
 def make_baostock_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # pragma: no cover
     """Returns a lazy BaoStock unadjusted fallback provider callable for CN-Edge."""
-    from datetime import datetime, timezone
 
     def _fetch(symbols: List[str]) -> List[Dict[str, Any]]:
         try:
@@ -157,7 +168,7 @@ def make_baostock_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # 
             raise RuntimeError(f"baostock login failed: {lg.error_msg}")
         bars: List[Dict[str, Any]] = []
         try:
-            today = datetime.now().strftime("%Y-%m-%d")
+            today = datetime.now(CN_TZ).strftime("%Y-%m-%d")
             for sym in symbols:
                 body = _strip_cn_prefix(sym)
                 bs_code = _to_baostock_code(sym)
@@ -175,12 +186,11 @@ def make_baostock_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # 
                 if not rows:
                     continue
                 last = rows[-1]
-                dt = datetime.strptime(last[1][:14], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
                 bars.append(
                     {
                         "symbol": f"CN:{body}",
-                        "timeframe": "1m",
-                        "close_time_ms": int(dt.timestamp() * 1000),
+                        "timeframe": "5m",
+                        "close_time_ms": parse_cn_timestamp_ms(last[1][:14], "%Y%m%d%H%M%S"),
                         "open": float(last[2]),
                         "high": float(last[3]),
                         "low": float(last[4]),
@@ -188,7 +198,7 @@ def make_baostock_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # 
                         "volume": float(last[6] or 0.0),
                         "turnover": float(last[7] or 0.0),
                         "adjusted": False,
-                        "source": "baostock",
+                        "source": "baostock_5m",
                     }
                 )
         finally:

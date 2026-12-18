@@ -598,11 +598,14 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 		}
 		if hasBar && bar.Close > 0 {
 			age := now.Sub(time.UnixMilli(bar.CloseTimeMS))
-			if acc.TrdEnv == "REAL" && age > maxAge {
+			if age <= maxAge {
+				currentPrice = bar.Close
+			} else if acc.TrdEnv == "REAL" {
 				return *intent, fmt.Errorf("%w: %s bar age=%ds > %ds",
 					ErrMarketPriceStale, intent.Symbol, int64(age.Seconds()), int64(maxAge.Seconds()))
+			} else {
+				currentPrice = intent.RefPrice
 			}
-			currentPrice = bar.Close
 		} else if acc.TrdEnv == "REAL" {
 			return *intent, fmt.Errorf("%w: no live 1m bar for %s", ErrMarketPriceStale, intent.Symbol)
 		} else {
@@ -647,6 +650,8 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 	} else {
 		// Shadow execution update for simulated accounts without an external sidecar
 		if ferr := g.applyShadowFill(ctx, acc, intent, currentPrice, now); ferr != nil {
+			_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "REJECTED", ferr.Error(), 0)
+			_, _ = g.ledger.AppendAudit(ctx, "intent_shadow_fill_failed", actor, map[string]any{"intent_id": intentID, "error": ferr.Error()})
 			return *intent, ferr
 		}
 		_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "FILLED", "", execLimit)

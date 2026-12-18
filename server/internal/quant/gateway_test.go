@@ -282,7 +282,36 @@ func TestApproveIntentUsesLatestBarSlippageAndLotSafety(t *testing.T) {
 		t.Fatalf("expected FILLED using fresh RAM bar, got status=%s err=%v", filled.Status, err)
 	}
 
-	// 3. REAL account requires non-stale bar when currentPrice=0.
+	// 2b. SIMULATE account falls back to intent.RefPrice when cached RAM bar is stale (>TTL).
+	gwStaleSim, _, fgStaleSim, _, _ := setupPhase0Gateway(t, now)
+	fgStaleSim.RecordTick(market.MarketUS, "US:AAPL.US", now.Add(-5*time.Second))
+	_ = gwStaleSim.bars.IngestBar(market.Bar{
+		Symbol:      "US:AAPL.US",
+		Timeframe:   "1m",
+		CloseTimeMS: now.Add(-2 * time.Hour).UnixMilli(),
+		Open:        140.0,
+		High:        141.0,
+		Low:         139.0,
+		Close:       140.0,
+		Volume:      500,
+	})
+	itStaleSim, err := gwStaleSim.ProposeIntent(ctx, ProposeRequest{
+		IntentID:  "intent-stale-sim-fallback",
+		AccountID: "futu_sim",
+		Symbol:    "US:AAPL.US",
+		Side:      "BUY",
+		RefPrice:  102.0,
+		StopLoss:  100.0,
+	})
+	if err != nil {
+		t.Fatalf("ProposeIntent stale sim fallback: %v", err)
+	}
+	filledStaleSim, err := gwStaleSim.ApproveIntent(ctx, itStaleSim.IntentID, 0, "tester")
+	if err != nil || filledStaleSim.Status != "FILLED" {
+		t.Fatalf("expected SIMULATE stale bar fallback to fill, got status=%s err=%v", filledStaleSim.Status, err)
+	}
+
+	// 3. REAL account requires non-stale bar when currentPrice=0 (both missing and expired bars rejected).
 	_ = led.UpsertAccount(ctx, ledger.Account{
 		AccountID:    "futu_real",
 		Broker:       "futu",
@@ -307,6 +336,32 @@ func TestApproveIntentUsesLatestBarSlippageAndLotSafety(t *testing.T) {
 	}
 	if _, err := gw.ApproveIntent(ctx, itReal.IntentID, 0, "tester"); !errors.Is(err, ErrMarketPriceStale) {
 		t.Fatalf("expected ErrMarketPriceStale for REAL account without RAM bar, got %v", err)
+	}
+
+	fg.RecordTick(market.MarketUS, "US:SPY.US", now.Add(-5*time.Second))
+	_ = gw.bars.IngestBar(market.Bar{
+		Symbol:      "US:SPY.US",
+		Timeframe:   "1m",
+		CloseTimeMS: now.Add(-5 * time.Minute).UnixMilli(),
+		Open:        500.0,
+		High:        501.0,
+		Low:         499.0,
+		Close:       500.0,
+		Volume:      500,
+	})
+	itSpyExpired, err := gw.ProposeIntent(ctx, ProposeRequest{
+		IntentID:  "intent-real-spy-expired",
+		AccountID: "futu_real",
+		Symbol:    "US:SPY.US",
+		Side:      "BUY",
+		RefPrice:  500.0,
+		StopLoss:  490.0,
+	})
+	if err != nil {
+		t.Fatalf("ProposeIntent SPY REAL expired test: %v", err)
+	}
+	if _, err := gw.ApproveIntent(ctx, itSpyExpired.IntentID, 0, "tester"); !errors.Is(err, ErrMarketPriceStale) {
+		t.Fatalf("expected ErrMarketPriceStale for REAL account with -5m expired bar, got %v", err)
 	}
 
 	// 4. Unregistered HK BUY requires explicit instrument lot_size; unregistered CN BUY defaults to 100.

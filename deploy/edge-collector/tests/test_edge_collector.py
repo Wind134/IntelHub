@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import os
 import sys
 import tempfile
@@ -8,7 +9,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from collector import EdgeCollector, parse_symbols, run_loop
-from providers import CNDataRouter, RateLimitError
+from providers import CNDataRouter, RateLimitError, parse_cn_timestamp_ms
 from spool import DiskRingSpool
 
 
@@ -78,6 +79,10 @@ class EdgeCollectorTests(unittest.TestCase):
                 spool.close()
 
     def test_parse_symbols_and_run_loop_cycles(self) -> None:
+        expected_utc_ms = int(datetime(2026, 12, 18, 2, 30, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        self.assertEqual(parse_cn_timestamp_ms("2026-12-18 10:30:00"), expected_utc_ms)
+        self.assertEqual(parse_cn_timestamp_ms("20261218103000", "%Y%m%d%H%M%S"), expected_utc_ms)
+
         self.assertEqual(
             parse_symbols(" cn:600519.sh, CN:300750.SZ ; cn:510300.sh "),
             ["CN:600519.SH", "CN:300750.SZ", "CN:510300.SH"],

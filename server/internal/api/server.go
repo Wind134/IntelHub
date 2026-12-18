@@ -1802,6 +1802,7 @@ func writeQuantDomainErrorWithIntent(w http.ResponseWriter, err error, intent le
 	case errors.Is(err, quant.ErrIntentExpired),
 		errors.Is(err, quant.ErrReverseConflict),
 		errors.Is(err, quant.ErrSlippageExceeded),
+		errors.Is(err, quant.ErrMarketPriceStale),
 		errors.Is(err, quant.ErrTrdEnvMismatch),
 		errors.Is(err, quant.ErrRegimeExposureCap),
 		errors.Is(err, quant.ErrSectorCrowded),
