@@ -55,6 +55,10 @@ class _SettingsViewState extends State<SettingsView> {
   late final TextEditingController _urlCtrl;
   late final TextEditingController _tokenCtrl;
   late final TextEditingController _quietCtrl;
+  late final TextEditingController _monthlyCapCtrl;
+  late final TextEditingController _twitterCapCtrl;
+  double? _syncedMonthlyCap;
+  double? _syncedTwitterCap;
 
   _SettingsSectionId _activeSection = _SettingsSectionId.appearance;
   bool _savingLocal = false;
@@ -73,6 +77,26 @@ class _SettingsViewState extends State<SettingsView> {
     _urlCtrl = TextEditingController(text: widget.store.api.baseUrl);
     _tokenCtrl = TextEditingController(text: widget.store.isLegacyAuth ? widget.store.api.apiToken : '');
     _quietCtrl = TextEditingController(text: widget.store.quietHoursRange);
+    _monthlyCapCtrl = TextEditingController(text: _fmtBudgetInput(widget.store.budgetMonthlyCapUsd));
+    _twitterCapCtrl = TextEditingController(text: _fmtBudgetInput(widget.store.budgetTwitterCapUsd));
+    _syncedMonthlyCap = widget.store.budgetMonthlyCapUsd;
+    _syncedTwitterCap = widget.store.budgetTwitterCapUsd;
+  }
+
+  static String _fmtBudgetInput(double v) {
+    if (v <= 0) return '0';
+    return v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+  }
+
+  void _syncBudgetControllers(IntelWorkspaceStore store) {
+    if (_syncedMonthlyCap != store.budgetMonthlyCapUsd) {
+      _syncedMonthlyCap = store.budgetMonthlyCapUsd;
+      _monthlyCapCtrl.text = _fmtBudgetInput(store.budgetMonthlyCapUsd);
+    }
+    if (_syncedTwitterCap != store.budgetTwitterCapUsd) {
+      _syncedTwitterCap = store.budgetTwitterCapUsd;
+      _twitterCapCtrl.text = _fmtBudgetInput(store.budgetTwitterCapUsd);
+    }
   }
 
   @override
@@ -81,6 +105,8 @@ class _SettingsViewState extends State<SettingsView> {
     _urlCtrl.dispose();
     _tokenCtrl.dispose();
     _quietCtrl.dispose();
+    _monthlyCapCtrl.dispose();
+    _twitterCapCtrl.dispose();
     super.dispose();
   }
 
@@ -92,6 +118,7 @@ class _SettingsViewState extends State<SettingsView> {
     }
     if (section == _SettingsSectionId.ai) {
       widget.store.loadModelSettings();
+      widget.store.loadBudgetPolicy();
       widget.store.loadOverview();
     } else if (section == _SettingsSectionId.notifications) {
       widget.store.loadNotificationPolicy();
@@ -1384,6 +1411,320 @@ class _SettingsViewState extends State<SettingsView> {
     ];
   }
 
+  Future<void> _saveBudgetPolicy(IntelWorkspaceStore store) async {
+    final monthlyRaw = _monthlyCapCtrl.text.trim();
+    final twitterRaw = _twitterCapCtrl.text.trim();
+    final monthlyCap = monthlyRaw.isEmpty ? 0.0 : double.tryParse(monthlyRaw);
+    final twitterCap = twitterRaw.isEmpty ? 0.0 : double.tryParse(twitterRaw);
+    if (monthlyCap == null || twitterCap == null || monthlyCap < 0 || twitterCap < 0) {
+      widget.onShowToast('请输入有效的非负美元限额数字（填 0 表示不设上限）');
+      return;
+    }
+    try {
+      final msg = await store.saveBudgetPolicy(
+        enabled: store.budgetEnabled,
+        enforceOnLlm: store.budgetEnforceOnLlm,
+        monthlyCapUsd: monthlyCap,
+        twitterCapUsd: twitterCap,
+      );
+      _syncedMonthlyCap = store.budgetMonthlyCapUsd;
+      _syncedTwitterCap = store.budgetTwitterCapUsd;
+      _monthlyCapCtrl.text = _fmtBudgetInput(store.budgetMonthlyCapUsd);
+      _twitterCapCtrl.text = _fmtBudgetInput(store.budgetTwitterCapUsd);
+      widget.onShowToast(msg);
+    } catch (e) {
+      widget.onShowToast('保存预算策略失败：$e');
+    }
+  }
+
+  ({String label, Color bg, Color fg}) _budgetStatusBadge(IntelDesignTokens t, IntelWorkspaceStore store) {
+    final b = store.overview?.budget;
+    if (!store.budgetEnabled) {
+      return (label: '已关闭熔断', bg: t.neutralBadgeBg, fg: t.textSecondary);
+    }
+    if (b != null && b.tripped) {
+      return (label: '已触发熔断', bg: t.danger.withValues(alpha: 0.14), fg: t.danger);
+    }
+    return (label: '保护运行中', bg: t.green.withValues(alpha: 0.14), fg: t.green);
+  }
+
+  Widget _desktopBudgetCard(IntelDesignTokens t, IntelWorkspaceStore store) {
+    _syncBudgetControllers(store);
+    final badge = _budgetStatusBadge(t, store);
+    final spent = store.overview?.budget.totalUsd ?? 0;
+    final capLabel = store.budgetMonthlyCapUsd > 0 ? '\$${store.budgetMonthlyCapUsd.toStringAsFixed(2)}' : '不限';
+    const presets = <(String, String)>[('\$5', '5'), ('\$20', '20'), ('\$50', '50'), ('不限 (0)', '0')];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionHeading('月度预算熔断保护', t),
+        Container(
+          decoration: BoxDecoration(
+            color: t.cardBg,
+            borderRadius: BorderRadius.circular(8),
+            border: t.cardBorder(),
+          ),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: BoxDecoration(color: t.accentSoft, borderRadius: BorderRadius.circular(6)),
+                      alignment: Alignment.center,
+                      child: Icon(Icons.savings_outlined, size: 15, color: t.accent),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '启用月度预算熔断保护',
+                            style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '本月已预估消耗 \$${spent.toStringAsFixed(2)} / 当前上限 $capLabel（填 0 表示不限制）',
+                            style: TextStyle(fontSize: 12, color: t.textSecondary),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(color: badge.bg, borderRadius: BorderRadius.circular(5)),
+                      child: Text(badge.label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: badge.fg)),
+                    ),
+                    const SizedBox(width: 12),
+                    WinToggleSwitch(
+                      value: store.budgetEnabled,
+                      reducedMotion: store.reducedMotion,
+                      onChanged: (v) {
+                        store.budgetEnabled = v;
+                        store.notifyLocalChange();
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              if (store.budgetEnabled) ...[
+                Divider(height: 1, color: t.borderSubtle),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 42),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '对 LLM / Embedding 调用生效',
+                              style: TextStyle(fontSize: 13.5, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '若走包月订阅（如 OpenCode Go），可关闭此项以免被估算账本拦截，同时保留 TwitterAPI 额度限制',
+                              style: TextStyle(fontSize: 12, color: t.textSecondary),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      WinToggleSwitch(
+                        value: store.budgetEnforceOnLlm,
+                        reducedMotion: store.reducedMotion,
+                        onChanged: (v) {
+                          store.budgetEnforceOnLlm = v;
+                          store.notifyLocalChange();
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                Divider(height: 1, color: t.borderSubtle),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      const SizedBox(width: 42),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('月度总预算上限 (USD)', style: TextStyle(fontSize: 13, fontWeight: t.wSemiBold, color: t.textPrimary)),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final p in presets)
+                                  WinButton(
+                                    height: 26,
+                                    label: p.$1,
+                                    onPressed: () {
+                                      _monthlyCapCtrl.text = p.$2;
+                                      setState(() {});
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      SizedBox(width: 110, child: WinTextBox(controller: _monthlyCapCtrl, height: 32, placeholder: '0 = 不限')),
+                      const SizedBox(width: 18),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('TwitterAPI 上限', style: TextStyle(fontSize: 12.5, fontWeight: t.wSemiBold, color: t.textPrimary)),
+                          const SizedBox(height: 4),
+                          SizedBox(width: 100, child: WinTextBox(controller: _twitterCapCtrl, height: 32, placeholder: '2.50')),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                decoration: BoxDecoration(
+                  color: t.surfaceSubtle,
+                  borderRadius: const BorderRadius.vertical(bottom: Radius.circular(7)),
+                  border: Border(top: BorderSide(color: t.borderSubtle)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '支持实时开关或调整限额，保存后立即热生效并持久化至服务端 SQLite',
+                        style: TextStyle(fontSize: 12, color: t.textSecondary),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    WinButton(
+                      variant: WinButtonVariant.accent,
+                      icon: Icons.sync_rounded,
+                      label: store.savingBudgetPolicy ? '同步中…' : '热同步预算策略',
+                      onPressed: store.savingBudgetPolicy ? null : () => _saveBudgetPolicy(store),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _mobileBudgetCard(IntelDesignTokens t, IntelWorkspaceStore store) {
+    _syncBudgetControllers(store);
+    final badge = _budgetStatusBadge(t, store);
+    final spent = store.overview?.budget.totalUsd ?? 0;
+    final capLabel = store.budgetMonthlyCapUsd > 0 ? '\$${store.budgetMonthlyCapUsd.toStringAsFixed(2)}' : '不限';
+    const presets = <(String, String)>[('\$5', '5'), ('\$20', '20'), ('\$50', '50'), ('不限', '0')];
+
+    return _MobileSettingsCard(
+      title: '月度预算熔断保护',
+      icon: Icons.savings_outlined,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '本月预估消耗 \$${spent.toStringAsFixed(2)} / 上限 $capLabel',
+                style: TextStyle(fontSize: 12.5, color: t.textSecondary),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(color: badge.bg, borderRadius: BorderRadius.circular(999)),
+              child: Text(badge.label, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: badge.fg)),
+            ),
+          ],
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('启用月度预算熔断保护'),
+          subtitle: const Text('关闭后不再触发任何基于估算账本的熔断拦截'),
+          value: store.budgetEnabled,
+          onChanged: (v) {
+            store.budgetEnabled = v;
+            store.notifyLocalChange();
+          },
+        ),
+        if (store.budgetEnabled) ...[
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('对 LLM / Embedding 生效'),
+            subtitle: const Text('使用包月订阅模型时可关闭此项，避免评分/翻译被误拦截'),
+            value: store.budgetEnforceOnLlm,
+            onChanged: (v) {
+              store.budgetEnforceOnLlm = v;
+              store.notifyLocalChange();
+            },
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: _mobileLabeledInput(
+                  t: t,
+                  label: '月度总上限 (USD, 0=不限)',
+                  hint: '20',
+                  icon: Icons.attach_money_rounded,
+                  controller: _monthlyCapCtrl,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _mobileLabeledInput(
+                  t: t,
+                  label: 'TwitterAPI 上限 (USD)',
+                  hint: '2.50',
+                  icon: Icons.alternate_email_rounded,
+                  controller: _twitterCapCtrl,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final p in presets)
+                ActionChip(
+                  label: Text(p.$1, style: const TextStyle(fontSize: 12)),
+                  onPressed: () {
+                    _monthlyCapCtrl.text = p.$2;
+                    setState(() {});
+                  },
+                ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: store.savingBudgetPolicy ? null : () => _saveBudgetPolicy(store),
+            icon: const Icon(Icons.sync_rounded, size: 17),
+            label: Text(store.savingBudgetPolicy ? '正在同步…' : '热同步预算策略'),
+          ),
+        ),
+      ],
+    );
+  }
+
   List<Widget> _desktopAiModels(IntelDesignTokens t, IntelWorkspaceStore store) {
     final ms = store.modelSettings;
     final providers = ms?.providers ?? const [];
@@ -1549,6 +1890,8 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
       ),
+      const SizedBox(height: 22),
+      _desktopBudgetCard(t, store),
       if (store.overview != null) ...[
         const SizedBox(height: 22),
         AiUsageCard(
@@ -2394,6 +2737,8 @@ class _SettingsViewState extends State<SettingsView> {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          _mobileBudgetCard(t, store),
           if (store.overview != null) ...[
             const SizedBox(height: 12),
             AiUsageCard(

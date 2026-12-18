@@ -347,6 +347,11 @@ class IntelWorkspaceStore extends ChangeNotifier {
   String fallbackModel = 'qwen-plus-latest';
   String strongModel = 'qwen-max-latest';
   bool savingModels = false;
+  bool budgetEnabled = true;
+  bool budgetEnforceOnLlm = true;
+  double budgetMonthlyCapUsd = 2.8;
+  double budgetTwitterCapUsd = 2.5;
+  bool savingBudgetPolicy = false;
 
   // Local Notification & Device Sync Settings (existing keys preserved verbatim)
   int minPushScore = 8;
@@ -889,6 +894,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
           if (_disposed || navIndex != 4) return;
           unawaited(loadOverview());
           if (modelSettings == null) unawaited(loadModelSettings());
+          unawaited(loadBudgetPolicy());
           unawaited(loadNotificationPolicy());
         });
       }
@@ -1121,6 +1127,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     _startFallbackPoller();
     _startLatencyProbe();
     unawaited(loadModelSettings());
+    unawaited(loadBudgetPolicy());
     unawaited(loadNotificationPolicy());
     unawaited(loadStockWatchlist());
     unawaited(syncDeviceToServer());
@@ -2112,6 +2119,53 @@ class IntelWorkspaceStore extends ChangeNotifier {
     }
   }
 
+  Future<void> loadBudgetPolicy() async {
+    try {
+      final bp = await api.fetchBudgetPolicy();
+      if (_disposed) return;
+      budgetEnabled = bp.enabled;
+      budgetEnforceOnLlm = bp.enforceOnLlm;
+      budgetMonthlyCapUsd = bp.monthlyCapUsd;
+      budgetTwitterCapUsd = bp.twitterCapUsd;
+      _safeNotify();
+    } catch (_) {}
+  }
+
+  Future<String> saveBudgetPolicy({
+    required bool enabled,
+    required bool enforceOnLlm,
+    required double monthlyCapUsd,
+    required double twitterCapUsd,
+  }) async {
+    savingBudgetPolicy = true;
+    _safeNotify();
+    try {
+      final updated = await api.updateBudgetPolicy(BudgetPolicy(
+        enabled: enabled,
+        monthlyCapUsd: monthlyCapUsd < 0 ? 0 : monthlyCapUsd,
+        twitterCapUsd: twitterCapUsd < 0 ? 0 : twitterCapUsd,
+        enforceOnLlm: enforceOnLlm,
+      ));
+      if (!_disposed) {
+        budgetEnabled = updated.enabled;
+        budgetEnforceOnLlm = updated.enforceOnLlm;
+        budgetMonthlyCapUsd = updated.monthlyCapUsd;
+        budgetTwitterCapUsd = updated.twitterCapUsd;
+      }
+      unawaited(loadOverview());
+      if (!updated.enabled) {
+        return '月度预算熔断保护已关闭并热同步至后端';
+      }
+      final capStr = updated.monthlyCapUsd > 0 ? '\$${updated.monthlyCapUsd.toStringAsFixed(2)}/月' : '不限总额';
+      return '预算策略已热同步：$capStr（LLM熔断：${updated.enforceOnLlm ? '开启' : '关闭'}）';
+    } finally {
+      if (!_disposed) {
+        savingBudgetPolicy = false;
+        _safeNotify();
+      }
+    }
+  }
+
   Future<void> loadNotificationPolicy() async {
     try {
       final p = await api.fetchNotificationPolicy();
@@ -2259,6 +2313,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
       refreshLiveEvents(),
       loadOverview(),
       loadModelSettings(),
+      loadBudgetPolicy(),
       loadNotificationPolicy(),
       syncDeviceToServer(),
       pushCloudPreferences(),

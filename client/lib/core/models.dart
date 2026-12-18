@@ -432,6 +432,34 @@ class BudgetOverview {
       );
 }
 
+class BudgetPolicy {
+  final bool enabled;
+  final double monthlyCapUsd;
+  final double twitterCapUsd;
+  final bool enforceOnLlm;
+
+  const BudgetPolicy({
+    required this.enabled,
+    required this.monthlyCapUsd,
+    required this.twitterCapUsd,
+    required this.enforceOnLlm,
+  });
+
+  factory BudgetPolicy.fromJson(Map<String, dynamic> j) => BudgetPolicy(
+        enabled: (j['enabled'] as bool?) ?? true,
+        monthlyCapUsd: (j['monthly_cap_usd'] as num?)?.toDouble() ?? 2.8,
+        twitterCapUsd: (j['twitter_cap_usd'] as num?)?.toDouble() ?? 2.5,
+        enforceOnLlm: (j['enforce_on_llm'] as bool?) ?? true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'monthly_cap_usd': monthlyCapUsd,
+        'twitter_cap_usd': twitterCapUsd,
+        'enforce_on_llm': enforceOnLlm,
+      };
+}
+
 class LlmUsageBucket {
   final String key;
   final String label;

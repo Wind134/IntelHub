@@ -30,7 +30,30 @@ type TwitterAPICollector struct {
 	store      *store.Store
 	handler    Handler
 	httpClient *http.Client
+	policyMu   sync.RWMutex
+	policyFn   func() model.BudgetPolicy
 	wg         sync.WaitGroup
+}
+
+// SetBudgetPolicyFunc provides live budget policy overrides evaluated before each poll.
+func (t *TwitterAPICollector) SetBudgetPolicyFunc(fn func() model.BudgetPolicy) {
+	t.policyMu.Lock()
+	t.policyFn = fn
+	t.policyMu.Unlock()
+}
+
+func (t *TwitterAPICollector) effectiveBudget() model.BudgetPolicy {
+	t.policyMu.RLock()
+	fn := t.policyFn
+	t.policyMu.RUnlock()
+	if fn != nil {
+		return fn()
+	}
+	return model.BudgetPolicy{
+		Enabled:       true,
+		MonthlyCapUSD: t.budgetCfg.MonthlyCapUSD,
+		TwitterCapUSD: t.budgetCfg.TwitterCapUSD,
+	}
 }
 
 // Wait blocks until the polling goroutine spawned by TwitterAPICollector exits.
@@ -93,16 +116,21 @@ func (t *TwitterAPICollector) nextInterval() time.Duration {
 
 func (t *TwitterAPICollector) pollOnce(ctx context.Context) {
 	// Hard budget circuit breaker before spending a single credit.
-	budget, err := t.store.GetMonthlyBudget(ctx, t.budgetCfg.MonthlyCapUSD)
-	if err == nil {
-		if budget.Tripped {
-			log.Printf("[collector:twitterapi_io] monthly budget cap reached ($%.2f >= $%.2f), skipping", budget.TotalUSD, t.budgetCfg.MonthlyCapUSD)
-			return
-		}
-		for _, p := range budget.Providers {
-			if p.Provider == "twitterapi_io" && p.EstimatedUSD >= t.budgetCfg.TwitterCapUSD {
-				log.Printf("[collector:twitterapi_io] twitter cap reached ($%.2f >= $%.2f), skipping", p.EstimatedUSD, t.budgetCfg.TwitterCapUSD)
+	bp := t.effectiveBudget()
+	if bp.Enabled && (bp.MonthlyCapUSD > 0 || bp.TwitterCapUSD > 0) {
+		budget, err := t.store.GetMonthlyBudget(ctx, bp.MonthlyCapUSD)
+		if err == nil {
+			if bp.MonthlyCapUSD > 0 && budget.Tripped {
+				log.Printf("[collector:twitterapi_io] monthly budget cap reached ($%.2f >= $%.2f), skipping", budget.TotalUSD, bp.MonthlyCapUSD)
 				return
+			}
+			if bp.TwitterCapUSD > 0 {
+				for _, p := range budget.Providers {
+					if p.Provider == "twitterapi_io" && p.EstimatedUSD >= bp.TwitterCapUSD {
+						log.Printf("[collector:twitterapi_io] twitter cap reached ($%.2f >= $%.2f), skipping", p.EstimatedUSD, bp.TwitterCapUSD)
+						return
+					}
+				}
 			}
 		}
 	}

@@ -145,7 +145,7 @@ class _OtaUpdateDialogState extends State<_OtaUpdateDialog> {
         ),
         const SizedBox(height: 10),
         ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 230),
+          constraints: const BoxConstraints(maxHeight: 300),
           child: Container(
             width: double.infinity,
             padding: const EdgeInsets.all(12),
@@ -189,7 +189,7 @@ class _OtaUpdateDialogState extends State<_OtaUpdateDialog> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 500),
+          constraints: const BoxConstraints(maxWidth: 540),
           child: Container(
             decoration: BoxDecoration(
               color: t.layerBg,

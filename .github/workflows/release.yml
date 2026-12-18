@@ -223,14 +223,44 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: release-files
           merge-multiple: true
+      - name: Generate full release notes
+        env:
+          REL_TAG: ${{ needs.meta.outputs.tag }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG_BODY="$(git for-each-ref --format='%(contents)' "refs/tags/${REL_TAG}")"
+          LINE_CNT="$(printf '%s\n' "$TAG_BODY" | sed '/^[[:space:]]*$/d' | wc -l)"
+          if [ "$LINE_CNT" -gt 1 ]; then
+            printf '%s\n' "$TAG_BODY" > release-notes.md
+          else
+            PREV_TAG="$(git describe --tags --abbrev=0 "${REL_TAG}^" 2>/dev/null || true)"
+            {
+              echo "### 更新日志 (${REL_TAG})"
+              echo ""
+              if [ -n "$PREV_TAG" ]; then
+                git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..${REL_TAG}"
+                echo ""
+                echo ""
+                echo "**Full Changelog**: https://github.com/${REPO_SLUG}/compare/${PREV_TAG}...${REL_TAG}"
+              else
+                git log --no-merges -n 20 --pretty=format:'- %s' "${REL_TAG}"
+              fi
+              echo ""
+            } > release-notes.md
+          fi
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
           name: informationHub ${{ needs.meta.outputs.tag }}
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           files: release-files/*

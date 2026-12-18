@@ -159,6 +159,14 @@ type BudgetSummary struct {
 	Providers     []BudgetRecord `json:"providers"`
 }
 
+// BudgetPolicy controls runtime-adjustable monthly spend limits and circuit-breaker switches.
+type BudgetPolicy struct {
+	Enabled       bool    `json:"enabled"`
+	MonthlyCapUSD float64 `json:"monthly_cap_usd"`
+	TwitterCapUSD float64 `json:"twitter_cap_usd"`
+	EnforceOnLLM  bool    `json:"enforce_on_llm"`
+}
+
 // LLMUsageRecord represents a single LLM call's token accounting payload.
 type LLMUsageRecord struct {
 	Provider         string `json:"provider"`

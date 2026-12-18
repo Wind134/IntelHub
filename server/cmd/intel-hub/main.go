@@ -194,18 +194,30 @@ func runServe(args []string) {
 				p.MinPushScore, p.Categories, p.EnableFeishu, p.EnableDailyDigest)
 		}
 	}
+	if savedBudget, err := st.GetSetting(context.Background(), "budget_policy"); err == nil && savedBudget != "" {
+		var bp model.BudgetPolicy
+		if err := json.Unmarshal([]byte(savedBudget), &bp); err == nil {
+			srv.SetBudgetPolicy(bp)
+			log.Printf("[intel-hub] restored budget policy from SQLite: enabled=%v monthly_cap=%.2f twitter_cap=%.2f enforce_llm=%v",
+				bp.Enabled, bp.MonthlyCapUSD, bp.TwitterCapUSD, bp.EnforceOnLLM)
+		}
+	}
 	engine := pipeline.NewEngine(cfg, st, llm, enricher, srv)
 	if !st.IsReadOnly() && engine.Embedder() != nil {
 		engine.Embedder().SetUsageHook(func(rec model.LLMUsageRecord) {
 			_ = st.RecordLLMUsage(context.Background(), rec)
 		})
 	}
-	if !st.IsReadOnly() && cfg.Budget.MonthlyCapUSD > 0 {
+	if !st.IsReadOnly() {
 		budgetGuard := func(bctx context.Context, scene string) error {
-			budget, berr := st.GetMonthlyBudget(bctx, cfg.Budget.MonthlyCapUSD)
+			bp := srv.GetBudgetPolicy()
+			if !bp.Enabled || !bp.EnforceOnLLM || bp.MonthlyCapUSD <= 0 {
+				return nil
+			}
+			budget, berr := st.GetMonthlyBudget(bctx, bp.MonthlyCapUSD)
 			if berr == nil && budget.Tripped {
 				return fmt.Errorf("%w (%s: $%.2f >= $%.2f，本月 API 预算已达上限，已触发熔断保护)",
-					scorer.ErrBudgetExceeded, scene, budget.TotalUSD, cfg.Budget.MonthlyCapUSD)
+					scorer.ErrBudgetExceeded, scene, budget.TotalUSD, bp.MonthlyCapUSD)
 			}
 			return nil
 		}
@@ -251,6 +263,7 @@ func runServe(args []string) {
 		feedPoller.Start(ctx)
 
 		twCollector = collector.NewTwitterAPICollector(cfg.TwitterAPI, cfg.Budget, st, engine.ProcessBatch)
+		twCollector.SetBudgetPolicyFunc(srv.GetBudgetPolicy)
 		twCollector.Start(ctx)
 
 		fhCollector = collector.NewFinnhubCollector(cfg.Finnhub, st, engine.ProcessBatch)

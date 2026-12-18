@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"intel-hub/internal/authguard"
 	"intel-hub/internal/capital"
 	"intel-hub/internal/config"
+	"intel-hub/internal/model"
 	"intel-hub/internal/store"
 )
 
@@ -203,5 +205,77 @@ func TestSharedAuthLimiterAcrossListenersAndCapitalLogoutRevocation(t *testing.T
 	}
 	if revokedUserID != user.ID || revokedToken != tok {
 		t.Fatalf("expected onSessionRevoked(uid=%d, tok=%q), got uid=%d tok=%q", user.ID, tok, revokedUserID, revokedToken)
+	}
+}
+
+func TestBudgetPolicyUpdateAndOverviewTrippedState(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "budget.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Server.APIToken = "budget-secret-tok"
+	cfg.Budget.MonthlyCapUSD = 2.80
+	cfg.Budget.TwitterCapUSD = 2.50
+
+	if err := st.RecordAPIBudget(t.Context(), "llm_scorer", 10, 50000, 4.25); err != nil {
+		t.Fatalf("record budget: %v", err)
+	}
+
+	srv := NewServer(cfg, st, NewHub(), nil, nil, nil, nil)
+	h := srv.Handler()
+
+	// 1. Default policy trips overview at $4.25 >= $2.80
+	rr1 := doJSONReq(t, h, http.MethodGet, "/api/v1/system/overview", "budget-secret-tok", nil)
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("overview expected 200, got %d %s", rr1.Code, rr1.Body.String())
+	}
+	var ov1 model.SystemOverview
+	if err := json.Unmarshal(rr1.Body.Bytes(), &ov1); err != nil || !ov1.Budget.Tripped {
+		t.Fatalf("expected initial budget tripped, got %+v err=%v", ov1.Budget, err)
+	}
+
+	// 2. PATCH budget policy to raise monthly cap to $20 and disable LLM enforcement
+	rrPatch := doJSONReq(t, h, http.MethodPatch, "/api/v1/settings/budget", "budget-secret-tok", map[string]any{
+		"enabled":         true,
+		"monthly_cap_usd": 20.0,
+		"twitter_cap_usd": 5.0,
+		"enforce_on_llm":  false,
+	})
+	if rrPatch.Code != http.StatusOK {
+		t.Fatalf("patch budget expected 200, got %d %s", rrPatch.Code, rrPatch.Body.String())
+	}
+	var gotPol model.BudgetPolicy
+	if err := json.Unmarshal(rrPatch.Body.Bytes(), &gotPol); err != nil || gotPol.MonthlyCapUSD != 20.0 || gotPol.EnforceOnLLM {
+		t.Fatalf("unexpected patched budget policy: %+v err=%v", gotPol, err)
+	}
+
+	// 3. GET persisted setting & overview now untripped
+	rrGet := doJSONReq(t, h, http.MethodGet, "/api/v1/settings/budget", "budget-secret-tok", nil)
+	if rrGet.Code != http.StatusOK {
+		t.Fatalf("get budget expected 200, got %d", rrGet.Code)
+	}
+	rr2 := doJSONReq(t, h, http.MethodGet, "/api/v1/system/overview", "budget-secret-tok", nil)
+	var ov2 model.SystemOverview
+	if err := json.Unmarshal(rr2.Body.Bytes(), &ov2); err != nil || ov2.Budget.Tripped || ov2.Budget.MonthlyCapUSD != 20.0 {
+		t.Fatalf("expected untripped overview with 20.0 cap, got %+v err=%v", ov2.Budget, err)
+	}
+
+	// 4. Disabling circuit breaker sets effective cap to 0 and clears tripped even if cap is small
+	rrOff := doJSONReq(t, h, http.MethodPatch, "/api/v1/settings/budget", "budget-secret-tok", map[string]any{
+		"enabled":         false,
+		"monthly_cap_usd": 2.8,
+		"twitter_cap_usd": 2.5,
+		"enforce_on_llm":  true,
+	})
+	if rrOff.Code != http.StatusOK {
+		t.Fatalf("disable budget expected 200, got %d", rrOff.Code)
+	}
+	rr3 := doJSONReq(t, h, http.MethodGet, "/api/v1/system/overview", "budget-secret-tok", nil)
+	var ov3 model.SystemOverview
+	if err := json.Unmarshal(rr3.Body.Bytes(), &ov3); err != nil || ov3.Budget.Tripped || ov3.Budget.MonthlyCapUSD != 0 {
+		t.Fatalf("expected disabled breaker to untrip overview with 0 effective cap, got %+v err=%v", ov3.Budget, err)
 	}
 }

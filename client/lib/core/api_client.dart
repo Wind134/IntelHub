@@ -467,6 +467,26 @@ class IntelApiClient {
     return ModelSettingsResponse.fromJson(_decodeJsonObject(resp));
   }
 
+  Future<BudgetPolicy> fetchBudgetPolicy() async {
+    final resp = await _http
+        .get(Uri.parse('$_cleanBase/api/v1/settings/budget'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return BudgetPolicy.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<BudgetPolicy> updateBudgetPolicy(BudgetPolicy policy) async {
+    final resp = await _http
+        .patch(
+          Uri.parse('$_cleanBase/api/v1/settings/budget'),
+          headers: _headers,
+          body: jsonEncode(policy.toJson()),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) throw HttpException(_extractErrorMessage(resp));
+    return BudgetPolicy.fromJson(_decodeJsonObject(resp));
+  }
+
   Future<bool> syncDevice({
     required String deviceId,
     required String deviceName,

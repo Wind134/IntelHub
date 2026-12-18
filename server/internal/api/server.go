@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -49,6 +50,7 @@ type Server struct {
 
 	policyMu         sync.RWMutex
 	policy           model.NotificationPolicy
+	budgetPolicy     model.BudgetPolicy
 	authLimiter      *authguard.LoginLimiter
 	emailLimiter     *emailRateLimiter
 	streamTickets    *streamTicketStore
@@ -146,6 +148,12 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 			EnableDailyDigest:      true,
 			PushSourceScope:        "firsthand_plus_p1",
 		},
+		budgetPolicy: model.BudgetPolicy{
+			Enabled:       true,
+			MonthlyCapUSD: cfg.Budget.MonthlyCapUSD,
+			TwitterCapUSD: cfg.Budget.TwitterCapUSD,
+			EnforceOnLLM:  true,
+		},
 	}
 	s.imageSignKey = s.initArticleImageSignKey()
 	return s
@@ -172,6 +180,30 @@ func (s *Server) SetNotificationPolicy(p model.NotificationPolicy) {
 	p.PushSourceScope = model.NormalizePushSourceScope(p.PushSourceScope)
 	s.policyMu.Lock()
 	s.policy = p
+	s.policyMu.Unlock()
+}
+
+func clampBudgetUSD(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0
+	}
+	if v > 100000 {
+		return 100000
+	}
+	return math.Round(v*100) / 100
+}
+
+func (s *Server) GetBudgetPolicy() model.BudgetPolicy {
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	return s.budgetPolicy
+}
+
+func (s *Server) SetBudgetPolicy(p model.BudgetPolicy) {
+	p.MonthlyCapUSD = clampBudgetUSD(p.MonthlyCapUSD)
+	p.TwitterCapUSD = clampBudgetUSD(p.TwitterCapUSD)
+	s.policyMu.Lock()
+	s.budgetPolicy = p
 	s.policyMu.Unlock()
 }
 
@@ -474,6 +506,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/system/overview", s.auth(s.handleSystemOverview))
 	mux.HandleFunc("GET /api/v1/settings/models", s.auth(s.handleGetModels))
 	mux.HandleFunc("PATCH /api/v1/settings/models", s.auth(s.handleUpdateModels))
+	mux.HandleFunc("GET /api/v1/settings/budget", s.auth(s.handleGetBudgetPolicy))
+	mux.HandleFunc("PATCH /api/v1/settings/budget", s.auth(s.handleUpdateBudgetPolicy))
 	mux.HandleFunc("GET /api/v1/settings/notifications", s.auth(s.handleGetNotificationPolicy))
 	mux.HandleFunc("PATCH /api/v1/settings/notifications", s.auth(s.handleUpdateNotificationPolicy))
 	mux.HandleFunc("GET /api/v1/watchlist/stocks", s.auth(s.handleListStockWatchlist))
@@ -925,7 +959,12 @@ func (s *Server) handleTestFCM(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSystemOverview(w http.ResponseWriter, r *http.Request) {
-	ov, err := s.store.GetSystemOverview(r.Context(), s.cfg.Budget.MonthlyCapUSD, s.hub.ActiveCount())
+	bp := s.GetBudgetPolicy()
+	effectiveCap := 0.0
+	if bp.Enabled {
+		effectiveCap = bp.MonthlyCapUSD
+	}
+	ov, err := s.store.GetSystemOverview(r.Context(), effectiveCap, s.hub.ActiveCount())
 	if err != nil {
 		writeInternalError(w, "system.overview", err)
 		return
@@ -938,6 +977,28 @@ func (s *Server) handleSystemOverview(w http.ResponseWriter, r *http.Request) {
 		ov.LLMUsage.Quota = s.scorer.FetchSubscriptionQuota(r.Context(), forceQuota)
 	}
 	writeJSON(w, http.StatusOK, ov)
+}
+
+func (s *Server) handleGetBudgetPolicy(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.GetBudgetPolicy())
+}
+
+func (s *Server) handleUpdateBudgetPolicy(w http.ResponseWriter, r *http.Request) {
+	var p model.BudgetPolicy
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.SetBudgetPolicy(p)
+	active := s.GetBudgetPolicy()
+	raw, _ := json.Marshal(active)
+	if err := s.store.SetSetting(r.Context(), "budget_policy", string(raw)); err != nil {
+		writeInternalError(w, "settings.budget", err)
+		return
+	}
+	log.Printf("[settings] hot-updated budget policy: enabled=%v monthly_cap=%.2f twitter_cap=%.2f enforce_llm=%v",
+		active.Enabled, active.MonthlyCapUSD, active.TwitterCapUSD, active.EnforceOnLLM)
+	writeJSON(w, http.StatusOK, active)
 }
 
 func (s *Server) handleGetModels(w http.ResponseWriter, r *http.Request) {
