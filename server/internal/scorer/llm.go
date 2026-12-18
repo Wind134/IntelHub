@@ -36,9 +36,12 @@ type Client struct {
 	streamClient *http.Client
 	usageHook    func(model.LLMUsageRecord)
 	budgetGuard  BudgetGuard
-	quotaMu      sync.Mutex
-	quotaCache   *model.SubscriptionQuota
-	quotaCacheAt time.Time
+	quotaMu       sync.Mutex
+	quotaCache    *model.SubscriptionQuota
+	quotaCacheAt  time.Time
+	critiqueMu    sync.Mutex
+	critiqueDay   string
+	critiqueCount int
 }
 
 func NewClient(cfg config.LLMConfig) *Client {

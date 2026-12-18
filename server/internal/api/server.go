@@ -549,6 +549,10 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/market/bars", s.auth(s.handleIngestMarketBars))
 		mux.HandleFunc("GET /api/v1/market/bars", s.auth(s.handleQueryMarketBars))
 		mux.HandleFunc("GET /api/v1/market/freshness", s.auth(s.handleMarketFreshness))
+		mux.HandleFunc("GET /api/v1/quant/resonance", s.auth(s.handleQuantResonance))
+		mux.HandleFunc("GET /api/v1/quant/signals", s.auth(s.handleQuantSignals))
+		mux.HandleFunc("POST /api/v1/quant/signals/freeze", s.auth(s.handleFreezeQuantSignal))
+		mux.HandleFunc("POST /api/v1/quant/signals/{id}/outcome", s.auth(s.handleRecordSignalOutcome))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1876,4 +1880,162 @@ func (s *Server) handleMarketFreshness(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"markets": s.quantGw.Freshness().Snapshot(),
 	})
+}
+
+func (s *Server) handleQuantResonance(w http.ResponseWriter, r *http.Request) {
+	symbol := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	if symbol == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
+		return
+	}
+	rep, err := market.AnalyzeResonance(s.quantGw.Bars(), symbol)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleQuantSignals(w http.ResponseWriter, r *http.Request) {
+	symbol := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	horizon := 5
+	if rawH := strings.TrimSpace(r.URL.Query().Get("horizon")); rawH != "" {
+		if h, err := strconv.Atoi(rawH); err == nil && (h == 1 || h == 5 || h == 20) {
+			horizon = h
+		}
+	}
+	signals, err := s.quantGw.Ledger().ListFrozenSignals(r.Context(), symbol, 50)
+	if err != nil {
+		writeInternalError(w, "quant_signals", err)
+		return
+	}
+	board, err := s.quantGw.Ledger().ListSourceLeaderboard(r.Context(), horizon)
+	if err != nil {
+		writeInternalError(w, "quant_leaderboard", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"signals":      signals,
+		"leaderboard":  board,
+		"horizon_days": horizon,
+	})
+}
+
+func (s *Server) handleFreezeQuantSignal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SignalID         string  `json:"signal_id"`
+		EventCode        string  `json:"event_code"`
+		Symbol           string  `json:"symbol"`
+		SourceName       string  `json:"source_name"`
+		Title            string  `json:"title"`
+		Summary          string  `json:"summary"`
+		BullCase         string  `json:"bull_case"`
+		InvalidationRule string  `json:"invalidation_rule"`
+		Confidence       int     `json:"confidence"`
+		RefPrice         float64 `json:"ref_price"`
+		RunCritique      bool    `json:"run_critique"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	canon, mkt, _, err := market.NormalizeSymbol(req.Symbol)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	resScore := 0
+	if rep, rerr := market.AnalyzeResonance(s.quantGw.Bars(), canon); rerr == nil {
+		resScore = rep.Score
+		if req.RefPrice <= 0 && rep.LatestClose > 0 {
+			req.RefPrice = rep.LatestClose
+		}
+	}
+	bull := strings.TrimSpace(req.BullCase)
+	inv := strings.TrimSpace(req.InvalidationRule)
+	conf := req.Confidence
+	var critique *scorer.CritiqueResult
+	if req.RunCritique {
+		if s.scorer == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "llm scorer not configured"})
+			return
+		}
+		cr, cerr := s.scorer.CritiqueCandidate(r.Context(), scorer.CandidateInput{
+			Symbol:         canon,
+			Market:         string(mkt),
+			EventCode:      req.EventCode,
+			SourceName:     req.SourceName,
+			Title:          req.Title,
+			Summary:        req.Summary,
+			ResonanceScore: resScore,
+		})
+		if cerr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(cerr, scorer.ErrBudgetExceeded) || errors.Is(cerr, scorer.ErrCritiqueDailyLimit) {
+				status = http.StatusTooManyRequests
+			}
+			writeJSON(w, status, map[string]string{"error": cerr.Error()})
+			return
+		}
+		critique = &cr
+		if bull == "" {
+			bull = cr.BullCase
+		}
+		if inv == "" {
+			inv = cr.InvalidationRule
+		}
+		if conf <= 0 {
+			conf = cr.Confidence
+		}
+	}
+	if strings.TrimSpace(req.SignalID) == "" {
+		req.SignalID = fmt.Sprintf("SIG-%d", time.Now().UnixNano())
+	}
+	saved, created, err := s.quantGw.Ledger().SaveFrozenSignal(r.Context(), ledger.FrozenSignal{
+		SignalID:         req.SignalID,
+		EventCode:        req.EventCode,
+		Symbol:           canon,
+		Market:           mkt,
+		SourceName:       req.SourceName,
+		BullCase:         bull,
+		InvalidationRule: inv,
+		Confidence:       conf,
+		RefPrice:         req.RefPrice,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if created {
+		_, _ = s.quantGw.Ledger().AppendAudit(r.Context(), "signal_frozen", s.requestActor(r), saved)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"signal":    saved,
+		"created":   created,
+		"critique":  critique,
+		"resonance": resScore,
+	})
+}
+
+func (s *Server) handleRecordSignalOutcome(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing signal id"})
+		return
+	}
+	var req struct {
+		HorizonDays        int     `json:"horizon_days"`
+		SignalReturnPct    float64 `json:"signal_return_pct"`
+		BenchmarkReturnPct float64 `json:"benchmark_return_pct"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	out, err := s.quantGw.Ledger().RecordForwardOutcome(r.Context(), id, req.HorizonDays, req.SignalReturnPct, req.BenchmarkReturnPct)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }

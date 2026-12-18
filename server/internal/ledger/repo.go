@@ -109,6 +109,18 @@ CREATE TABLE IF NOT EXISTS q_frozen_signals (
 );
 CREATE INDEX IF NOT EXISTS idx_q_frozen_created ON q_frozen_signals(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS q_signal_outcomes (
+    signal_id            TEXT NOT NULL,
+    horizon_days         INTEGER NOT NULL,
+    signal_return_pct    REAL NOT NULL,
+    benchmark_return_pct REAL NOT NULL,
+    excess_return_pct    REAL NOT NULL,
+    win                  INTEGER NOT NULL,
+    evaluated_at         INTEGER NOT NULL,
+    PRIMARY KEY (signal_id, horizon_days)
+);
+CREATE INDEX IF NOT EXISTS idx_q_outcomes_horizon ON q_signal_outcomes(horizon_days, evaluated_at DESC);
+
 CREATE TABLE IF NOT EXISTS q_pdt_events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     account_id TEXT NOT NULL,
@@ -485,27 +497,6 @@ func (r *Repo) ListOrderIntents(ctx context.Context, status string, limit int) (
 		out = append(out, it)
 	}
 	return out, rows.Err()
-}
-
-func (r *Repo) SaveFrozenSignal(ctx context.Context, sig FrozenSignal) error {
-	canon, mkt, _, err := market.NormalizeSymbol(sig.Symbol)
-	if err != nil {
-		return err
-	}
-	sig.Symbol = canon
-	if sig.Market == "" {
-		sig.Market = mkt
-	}
-	if sig.CreatedAt <= 0 {
-		sig.CreatedAt = time.Now().Unix()
-	}
-	r.st.LockWrite()
-	defer r.st.UnlockWrite()
-	_, err = r.st.WriteDB().ExecContext(ctx, `
-		INSERT OR IGNORE INTO q_frozen_signals(signal_id, event_code, symbol, market, source_name, bull_case, invalidation_rule, confidence, ref_price, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, sig.SignalID, sig.EventCode, sig.Symbol, string(sig.Market), sig.SourceName, sig.BullCase, sig.InvalidationRule, sig.Confidence, sig.RefPrice, sig.CreatedAt)
-	return err
 }
 
 func (r *Repo) RecordPDTEvent(ctx context.Context, accountID, symbol, dayKey string) error {

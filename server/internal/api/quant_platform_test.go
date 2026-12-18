@@ -255,4 +255,42 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	if byMkt[market.MarketHK] != "STALE" {
 		t.Fatalf("expected HK isolated as STALE while open without ticks, got %+v", byMkt)
 	}
+
+	// Phase 2 endpoints: resonance + freeze + forward outcome + leaderboard
+	rrRes := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/resonance?symbol=CN:600519.SH", token, nil)
+	if rrRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 on resonance, got %d %s", rrRes.Code, rrRes.Body.String())
+	}
+	rrFreeze := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/signals/freeze", token, map[string]any{
+		"signal_id":         "SIG-API-1",
+		"symbol":            "CN:600519.SH",
+		"source_name":       "official-cninfo",
+		"bull_case":         "Strong Q1 wholesale pricing",
+		"invalidation_rule": "Break below 1490",
+		"confidence":        80,
+		"ref_price":         1505,
+	})
+	if rrFreeze.Code != http.StatusCreated {
+		t.Fatalf("expected 201 freezing signal, got %d %s", rrFreeze.Code, rrFreeze.Body.String())
+	}
+	rrOut := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/signals/SIG-API-1/outcome", token, map[string]any{
+		"horizon_days":         5,
+		"signal_return_pct":    4.2,
+		"benchmark_return_pct": 0.8,
+	})
+	if rrOut.Code != http.StatusOK {
+		t.Fatalf("expected 200 recording outcome, got %d %s", rrOut.Code, rrOut.Body.String())
+	}
+	rrSigs := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/signals?horizon=5", token, nil)
+	if rrSigs.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing signals & leaderboard, got %d %s", rrSigs.Code, rrSigs.Body.String())
+	}
+	var sigResp struct {
+		Signals     []ledger.FrozenSignal     `json:"signals"`
+		Leaderboard []ledger.SourcePerformance `json:"leaderboard"`
+	}
+	_ = json.Unmarshal(rrSigs.Body.Bytes(), &sigResp)
+	if len(sigResp.Signals) != 1 || len(sigResp.Leaderboard) != 1 || sigResp.Leaderboard[0].WinRatePct != 100.0 {
+		t.Fatalf("unexpected signals/leaderboard payload: %+v", sigResp)
+	}
 }
