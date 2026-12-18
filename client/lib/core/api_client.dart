@@ -849,4 +849,185 @@ class IntelApiClient {
       throw HttpException(_extractErrorMessage(resp));
     }
   }
+
+  Future<QuantPlatformSnapshot> fetchQuantPlatform() async {
+    return QuantPlatformSnapshot.fromJson(await _capitalGet('/api/v1/quant/platform'));
+  }
+
+  Future<QuantSignalsPayload> fetchQuantSignals({int horizon = 5}) async {
+    return QuantSignalsPayload.fromJson(
+      await _capitalGet('/api/v1/quant/signals', query: {'horizon': '$horizon'}),
+    );
+  }
+
+  Future<List<QuantEodReport>> fetchQuantEod() async {
+    final data = await _capitalGet('/api/v1/quant/eod');
+    return ((data['reports'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => QuantEodReport.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<QuantOrderIntent> approveOrderIntent(String intentId, {double? currentPrice}) async {
+    final body = <String, dynamic>{
+      if (currentPrice != null && currentPrice > 0) 'current_price': currentPrice,
+    };
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/intents/$intentId/approve'),
+          headers: _headers,
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantOrderIntent.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<QuantOrderIntent> rejectOrderIntent(String intentId, {String reason = ''}) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/intents/$intentId/reject'),
+          headers: _headers,
+          body: jsonEncode({'reason': reason}),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantOrderIntent.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<void> setQuantHASafeMode(bool active, {String reason = ''}) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/ha-safemode'),
+          headers: _headers,
+          body: jsonEncode({'active': active, 'reason': reason}),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+  }
+
+  Future<int> triggerQuantReconcile() async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/reconcile'),
+          headers: _headers,
+          body: jsonEncode(const <String, dynamic>{}),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    final data = _decodeJsonObject(resp);
+    return ((data['results'] as List?) ?? const []).length;
+  }
+
+  Future<QuantResonanceReport> fetchQuantResonance(String symbol) async {
+    return QuantResonanceReport.fromJson(
+      await _capitalGet('/api/v1/quant/resonance', query: {'symbol': symbol.trim()}),
+    );
+  }
+
+  Future<QuantOrderIntent> proposeOrderIntent({
+    required String accountId,
+    required String symbol,
+    required String side,
+    required double refPrice,
+    required double stopLoss,
+    double? qty,
+    String rationale = '',
+  }) async {
+    final payload = <String, dynamic>{
+      'account_id': accountId.trim(),
+      'symbol': symbol.trim(),
+      'side': side.trim().toUpperCase(),
+      'ref_price': refPrice,
+      'stop_loss': stopLoss,
+      if (qty != null && qty > 0) 'qty': qty,
+      if (rationale.trim().isNotEmpty) 'rationale': rationale.trim(),
+    };
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/intents/propose'),
+          headers: _headers,
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200 && resp.statusCode != 201) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantOrderIntent.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<List<MarketBarItem>> fetchMarketBars(
+    String symbol, {
+    String timeframe = '5m',
+    int limit = 80,
+  }) async {
+    final data = await _capitalGet(
+      '/api/v1/market/bars',
+      query: {
+        'symbol': symbol.trim(),
+        'timeframe': timeframe,
+        'limit': '$limit',
+      },
+    );
+    return ((data['bars'] as List?) ?? const [])
+        .whereType<Map>()
+        .map((e) => MarketBarItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<QuantStrategiesPayload> fetchQuantStrategies({String? market}) async {
+    final q = (market != null && market.trim().isNotEmpty && market != 'ALL')
+        ? {'market': market.trim()}
+        : null;
+    return QuantStrategiesPayload.fromJson(
+      await _capitalGet('/api/v1/quant/strategies', query: q),
+    );
+  }
+
+  Future<QuantMarketStrategyState> activateMarketStrategy(String market, String strategyId) async {
+    final resp = await _http
+        .patch(
+          Uri.parse('$_cleanBase/api/v1/quant/strategies'),
+          headers: _headers,
+          body: jsonEncode({
+            'market': market.trim().toUpperCase(),
+            'strategy_id': strategyId.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantMarketStrategyState.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<QuantMarketStrategyState> toggleMarketStrategy(
+    String market,
+    String strategyId,
+    bool enabled,
+  ) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/strategies/toggle'),
+          headers: _headers,
+          body: jsonEncode({
+            'market': market.trim().toUpperCase(),
+            'strategy_id': strategyId.trim(),
+            'enabled': enabled,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantMarketStrategyState.fromJson(_decodeJsonObject(resp));
+  }
 }

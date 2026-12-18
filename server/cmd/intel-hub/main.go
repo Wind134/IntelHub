@@ -23,9 +23,12 @@ import (
 	"intel-hub/internal/collector"
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
+	"intel-hub/internal/ledger"
+	"intel-hub/internal/market"
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
+	"intel-hub/internal/quant"
 	"intel-hub/internal/scorer"
 	"intel-hub/internal/store"
 )
@@ -308,6 +311,63 @@ func runServe(args []string) {
 		capEngine.Start(ctx)
 	}
 	srv.SetCapitalEngine(capEngine)
+
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	barStore := market.NewBarStore(market.DefaultRingCapacity, cal)
+	ledRepo := ledger.NewRepo(st)
+	if !cfg.IsStandby() && !st.IsReadOnly() {
+		if err := ledRepo.Migrate(); err != nil {
+			log.Fatalf("quant ledger migrate failed: %v", err)
+		}
+	}
+	quantGw := quant.NewGateway(srv.QuantService(), ledRepo, fg, barStore, cal)
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("BROKER_FUTU_ENABLED")), "true") {
+		if futuURL := strings.TrimSpace(os.Getenv("BROKER_FUTU_URL")); futuURL != "" {
+			quantGw.RegisterAdapter("futu", quant.NewHTTPBrokerAdapter("futu", futuURL, os.Getenv("BROKER_FUTU_TOKEN")))
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("BROKER_QMT_ENABLED")), "true") {
+		if qmtURL := strings.TrimSpace(os.Getenv("BROKER_QMT_URL")); qmtURL != "" {
+			quantGw.RegisterAdapter("qmt", quant.NewHTTPBrokerAdapter("qmt", qmtURL, os.Getenv("BROKER_QMT_TOKEN")))
+		}
+	}
+	if cfg.IsStandby() {
+		quantGw.SetHASafeMode(true, "node configured as standby read-only")
+	} else if strings.TrimSpace(cfg.HA.StateFile) != "" {
+		if haSt, herr := ha.NewJSONStateRepo(cfg.HA.StateFile).Load(); herr == nil && haSt.Phase == model.PhaseStandbyActive {
+			quantGw.SetHASafeMode(true, "HA arbiter state is standby_active")
+		}
+	}
+	srv.SetQuantGateway(quantGw)
+	reconciler := quant.NewReconciler(quantGw, quant.DefaultReconcileInterval, func(rctx context.Context, res ledger.ReconcileResult) {
+		if st.IsReadOnly() {
+			return
+		}
+		ev := &model.IntelEvent{
+			EventCode:      fmt.Sprintf("RECONCILE-%s-%d", res.AccountID, res.CheckedAt),
+			SourceName:     "quant-reconciler",
+			Category:       "finance",
+			RawTitle:       fmt.Sprintf("Quant Reconcile Drift Frozen: %s", res.AccountID),
+			ZhTitle:        fmt.Sprintf("量化账户对账偏差冻结：%s", res.AccountID),
+			Summary:        res.DriftSummary,
+			ImpactAnalysis: "本地影子账本与经纪商实时回报存在偏差，系统已自动冻结该账户开仓权限，请核查后解除。",
+			CanonicalURL:   fmt.Sprintf("quant://reconcile/%s/%d", res.AccountID, res.CheckedAt),
+			Score:          9,
+			Tier:           "P1_CRITICAL",
+			PushStatus:     "pending",
+			PublishedAt:    res.CheckedAt,
+			CreatedAt:      res.CheckedAt,
+			UpdatedAt:      res.CheckedAt,
+		}
+		if saved, ierr := st.InsertEvent(rctx, ev); ierr == nil && saved != nil {
+			srv.OnEventCreated(rctx, saved)
+		}
+	})
+	srv.SetQuantReconciler(reconciler)
+	if !cfg.IsStandby() && !st.IsReadOnly() {
+		reconciler.Start(ctx)
+	}
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {
 		capWeb := capital.NewWebServer(cfg, st, capEngine)

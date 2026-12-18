@@ -24,6 +24,8 @@ import (
 	"intel-hub/internal/capital"
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
+	"intel-hub/internal/ledger"
+	"intel-hub/internal/market"
 	"intel-hub/internal/model"
 	"intel-hub/internal/notifier"
 	"intel-hub/internal/pipeline"
@@ -63,6 +65,8 @@ type Server struct {
 	articleFetchWait     map[int64]*articleFetchCall
 	capEngine            *capital.Engine
 	quantSvc             *quant.Service
+	quantGw              *quant.Gateway
+	quantReconciler      *quant.Reconciler
 	onStockWatchChanged  func(context.Context)
 	wg                   sync.WaitGroup
 }
@@ -113,6 +117,24 @@ func (s *Server) SetCapitalEngine(e *capital.Engine) {
 	}
 }
 
+// SetQuantGateway attaches the unified multi-market Quant Gateway (ledger, freshness, bars, HA-SafeMode).
+func (s *Server) SetQuantGateway(gw *quant.Gateway) {
+	s.quantGw = gw
+	if s.quantReconciler == nil && gw != nil {
+		s.quantReconciler = quant.NewReconciler(gw, 0, nil)
+	}
+}
+
+// SetQuantReconciler attaches the 5-minute position/equity reconciler.
+func (s *Server) SetQuantReconciler(r *quant.Reconciler) {
+	s.quantReconciler = r
+}
+
+// QuantService returns the underlying quant sidecar policy service.
+func (s *Server) QuantService() *quant.Service {
+	return s.quantSvc
+}
+
 // SetOnStockWatchlistChanged registers a callback to refresh collectors when user stock watchlist mutates.
 func (s *Server) SetOnStockWatchlistChanged(fn func(context.Context)) {
 	s.onStockWatchChanged = fn
@@ -155,6 +177,8 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 			EnforceOnLLM:  true,
 		},
 	}
+	s.quantGw = quant.NewGateway(s.quantSvc, ledger.NewRepo(st), nil, nil, nil)
+	s.quantReconciler = quant.NewReconciler(s.quantGw, 0, nil)
 	s.imageSignKey = s.initArticleImageSignKey()
 	return s
 }
@@ -525,6 +549,26 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("PATCH /api/v1/quant/risk", s.auth(s.handleUpdateQuantRisk))
 		mux.HandleFunc("POST /api/v1/quant/kill-switch", s.auth(s.handleQuantKillSwitch))
 		mux.HandleFunc("POST /api/v1/quant/control", s.auth(s.handleQuantControl))
+	}
+	if s.quantGw != nil {
+		mux.HandleFunc("GET /api/v1/quant/platform", s.auth(s.handleQuantPlatform))
+		mux.HandleFunc("POST /api/v1/quant/ha-safemode", s.auth(s.handleQuantHASafeMode))
+		mux.HandleFunc("POST /api/v1/quant/intents/propose", s.auth(s.handleQuantProposeIntent))
+		mux.HandleFunc("POST /api/v1/quant/intents/{id}/approve", s.auth(s.handleQuantApproveIntent))
+		mux.HandleFunc("POST /api/v1/quant/intents/{id}/reject", s.auth(s.handleQuantRejectIntent))
+		mux.HandleFunc("POST /api/v1/market/bars", s.auth(s.handleIngestMarketBars))
+		mux.HandleFunc("GET /api/v1/market/bars", s.auth(s.handleQueryMarketBars))
+		mux.HandleFunc("GET /api/v1/market/freshness", s.auth(s.handleMarketFreshness))
+		mux.HandleFunc("GET /api/v1/quant/resonance", s.auth(s.handleQuantResonance))
+		mux.HandleFunc("GET /api/v1/quant/signals", s.auth(s.handleQuantSignals))
+		mux.HandleFunc("POST /api/v1/quant/signals/freeze", s.auth(s.handleFreezeQuantSignal))
+		mux.HandleFunc("POST /api/v1/quant/signals/{id}/outcome", s.auth(s.handleRecordSignalOutcome))
+		mux.HandleFunc("GET /api/v1/quant/eod", s.auth(s.handleQuantEOD))
+		mux.HandleFunc("POST /api/v1/quant/eod/run", s.auth(s.handleRunQuantEOD))
+		mux.HandleFunc("POST /api/v1/quant/reconcile", s.auth(s.handleQuantReconcile))
+		mux.HandleFunc("GET /api/v1/quant/strategies", s.auth(s.handleGetQuantStrategies))
+		mux.HandleFunc("PATCH /api/v1/quant/strategies", s.auth(s.handleSetQuantStrategy))
+		mux.HandleFunc("POST /api/v1/quant/strategies/toggle", s.auth(s.handleToggleQuantStrategy))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1639,12 +1683,137 @@ func (s *Server) handleQuantKillSwitch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	if req.Active && s.quantGw != nil {
+		err := s.quantGw.EngageGlobalKillSwitch(r.Context(), s.requestActor(r))
+		saved := s.quantSvc.LoadPolicy(r.Context())
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"policy": saved, "warning": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
+		return
+	}
 	saved, err := s.quantSvc.SetKillSwitch(r.Context(), req.Active)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"policy": saved, "warning": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"policy": saved})
+}
+
+func (s *Server) requestActor(r *http.Request) string {
+	if p, ok := principalFromContext(r.Context()); ok && strings.TrimSpace(p.Username) != "" {
+		return strings.TrimSpace(p.Username)
+	}
+	return "api"
+}
+
+func (s *Server) handleQuantPlatform(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.quantGw.PlatformOverview(r.Context()))
+}
+
+func (s *Server) handleQuantHASafeMode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Active bool   `json:"active"`
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	s.quantGw.SetHASafeMode(req.Active, req.Reason)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ha_safe_mode": s.quantGw.IsHASafeMode(),
+		"reason":       strings.TrimSpace(req.Reason),
+	})
+}
+
+func (s *Server) handleQuantProposeIntent(w http.ResponseWriter, r *http.Request) {
+	var req quant.ProposeRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	intent, err := s.quantGw.ProposeIntent(r.Context(), req)
+	if err != nil {
+		writeQuantDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, intent)
+}
+
+func (s *Server) handleQuantApproveIntent(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing intent id"})
+		return
+	}
+	var req struct {
+		CurrentPrice float64 `json:"current_price"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+	}
+	intent, err := s.quantGw.ApproveIntent(r.Context(), id, req.CurrentPrice, s.requestActor(r))
+	if err != nil {
+		writeQuantDomainErrorWithIntent(w, err, intent)
+		return
+	}
+	writeJSON(w, http.StatusOK, intent)
+}
+
+func (s *Server) handleQuantRejectIntent(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing intent id"})
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+	}
+	intent, err := s.quantGw.RejectIntent(r.Context(), id, req.Reason, s.requestActor(r))
+	if err != nil {
+		writeQuantDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, intent)
+}
+
+func writeQuantDomainError(w http.ResponseWriter, err error) {
+	writeQuantDomainErrorWithIntent(w, err, ledger.OrderIntent{})
+}
+
+func writeQuantDomainErrorWithIntent(w http.ResponseWriter, err error, intent ledger.OrderIntent) {
+	status := http.StatusBadRequest
+	switch {
+	case errors.Is(err, quant.ErrKillSwitchActive),
+		errors.Is(err, quant.ErrHASafeModeActive),
+		errors.Is(err, quant.ErrAccountFrozen):
+		status = http.StatusLocked
+	case errors.Is(err, quant.ErrIntentExpired),
+		errors.Is(err, quant.ErrReverseConflict),
+		errors.Is(err, quant.ErrSlippageExceeded),
+		errors.Is(err, quant.ErrMarketPriceStale),
+		errors.Is(err, quant.ErrTrdEnvMismatch),
+		errors.Is(err, quant.ErrRegimeExposureCap),
+		errors.Is(err, quant.ErrSectorCrowded),
+		errors.Is(err, quant.ErrLossCooldown):
+		status = http.StatusConflict
+	}
+	resp := map[string]any{"error": err.Error()}
+	if intent.IntentID != "" {
+		resp["intent"] = intent
+	}
+	writeJSON(w, status, resp)
 }
 
 func (s *Server) handleQuantControl(w http.ResponseWriter, r *http.Request) {
@@ -1660,4 +1829,322 @@ func (s *Server) handleQuantControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleIngestMarketBars(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Bars []market.Bar `json:"bars"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if len(req.Bars) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bars slice is empty"})
+		return
+	}
+	if len(req.Bars) > 2000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "batch exceeds 2000 bars limit"})
+		return
+	}
+	accepted, err := s.quantGw.IngestBars(req.Bars)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "accepted": accepted})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accepted":         accepted,
+		"buffered_symbols": s.quantGw.Bars().SymbolCount(),
+	})
+}
+
+func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
+	symbol := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	if symbol == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
+		return
+	}
+	tf := strings.TrimSpace(r.URL.Query().Get("timeframe"))
+	if tf == "" {
+		tf = "1m"
+	}
+	limit := 200
+	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2400 {
+			limit = n
+		}
+	}
+	bars, err := s.quantGw.Bars().Synthesize(symbol, tf)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if bars == nil {
+		bars = []market.Bar{}
+	}
+	if len(bars) > limit {
+		bars = bars[len(bars)-limit:]
+	}
+	canon, _, _, _ := market.NormalizeSymbol(symbol)
+	if canon == "" {
+		canon = symbol
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"symbol":    canon,
+		"timeframe": tf,
+		"bars":      bars,
+	})
+}
+
+func (s *Server) handleMarketFreshness(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"markets": s.quantGw.Freshness().Snapshot(),
+	})
+}
+
+func (s *Server) handleQuantResonance(w http.ResponseWriter, r *http.Request) {
+	symbol := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	if symbol == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
+		return
+	}
+	rep, err := market.AnalyzeResonance(s.quantGw.Bars(), symbol)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleQuantSignals(w http.ResponseWriter, r *http.Request) {
+	symbol := strings.TrimSpace(r.URL.Query().Get("symbol"))
+	horizon := 5
+	if rawH := strings.TrimSpace(r.URL.Query().Get("horizon")); rawH != "" {
+		if h, err := strconv.Atoi(rawH); err == nil && (h == 1 || h == 5 || h == 20) {
+			horizon = h
+		}
+	}
+	signals, err := s.quantGw.Ledger().ListFrozenSignals(r.Context(), symbol, 50)
+	if err != nil {
+		writeInternalError(w, "quant_signals", err)
+		return
+	}
+	board, err := s.quantGw.Ledger().ListSourceLeaderboard(r.Context(), horizon)
+	if err != nil {
+		writeInternalError(w, "quant_leaderboard", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"signals":      signals,
+		"leaderboard":  board,
+		"horizon_days": horizon,
+	})
+}
+
+func (s *Server) handleFreezeQuantSignal(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SignalID         string  `json:"signal_id"`
+		EventCode        string  `json:"event_code"`
+		Symbol           string  `json:"symbol"`
+		SourceName       string  `json:"source_name"`
+		Title            string  `json:"title"`
+		Summary          string  `json:"summary"`
+		BullCase         string  `json:"bull_case"`
+		InvalidationRule string  `json:"invalidation_rule"`
+		Confidence       int     `json:"confidence"`
+		RefPrice         float64 `json:"ref_price"`
+		RunCritique      bool    `json:"run_critique"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	canon, mkt, _, err := market.NormalizeSymbol(req.Symbol)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	resScore := 0
+	if rep, rerr := market.AnalyzeResonance(s.quantGw.Bars(), canon); rerr == nil {
+		resScore = rep.Score
+		if req.RefPrice <= 0 && rep.LatestClose > 0 {
+			req.RefPrice = rep.LatestClose
+		}
+	}
+	bull := strings.TrimSpace(req.BullCase)
+	inv := strings.TrimSpace(req.InvalidationRule)
+	conf := req.Confidence
+	var critique *scorer.CritiqueResult
+	if req.RunCritique {
+		if s.scorer == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "llm scorer not configured"})
+			return
+		}
+		cr, cerr := s.scorer.CritiqueCandidate(r.Context(), scorer.CandidateInput{
+			Symbol:         canon,
+			Market:         string(mkt),
+			EventCode:      req.EventCode,
+			SourceName:     req.SourceName,
+			Title:          req.Title,
+			Summary:        req.Summary,
+			ResonanceScore: resScore,
+		})
+		if cerr != nil {
+			status := http.StatusBadRequest
+			if errors.Is(cerr, scorer.ErrBudgetExceeded) || errors.Is(cerr, scorer.ErrCritiqueDailyLimit) {
+				status = http.StatusTooManyRequests
+			}
+			writeJSON(w, status, map[string]string{"error": cerr.Error()})
+			return
+		}
+		critique = &cr
+		if bull == "" {
+			bull = cr.BullCase
+		}
+		if inv == "" {
+			inv = cr.InvalidationRule
+		}
+		if conf <= 0 {
+			conf = cr.Confidence
+		}
+	}
+	if strings.TrimSpace(req.SignalID) == "" {
+		req.SignalID = fmt.Sprintf("SIG-%d", time.Now().UnixNano())
+	}
+	saved, created, err := s.quantGw.Ledger().SaveFrozenSignal(r.Context(), ledger.FrozenSignal{
+		SignalID:         req.SignalID,
+		EventCode:        req.EventCode,
+		Symbol:           canon,
+		Market:           mkt,
+		SourceName:       req.SourceName,
+		BullCase:         bull,
+		InvalidationRule: inv,
+		Confidence:       conf,
+		RefPrice:         req.RefPrice,
+	})
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if created {
+		_, _ = s.quantGw.Ledger().AppendAudit(r.Context(), "signal_frozen", s.requestActor(r), saved)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"signal":    saved,
+		"created":   created,
+		"critique":  critique,
+		"resonance": resScore,
+	})
+}
+
+func (s *Server) handleRecordSignalOutcome(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing signal id"})
+		return
+	}
+	var req struct {
+		HorizonDays        int     `json:"horizon_days"`
+		SignalReturnPct    float64 `json:"signal_return_pct"`
+		BenchmarkReturnPct float64 `json:"benchmark_return_pct"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	out, err := s.quantGw.Ledger().RecordForwardOutcome(r.Context(), id, req.HorizonDays, req.SignalReturnPct, req.BenchmarkReturnPct)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleQuantEOD(w http.ResponseWriter, r *http.Request) {
+	accID := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	reports, err := s.quantGw.Ledger().ListEODReports(r.Context(), accID, 30)
+	if err != nil {
+		writeInternalError(w, "quant_eod", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": reports})
+}
+
+func (s *Server) handleRunQuantEOD(w http.ResponseWriter, r *http.Request) {
+	var req ledger.EODInput
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	rep, err := s.quantGw.Ledger().ComputeEODSettlement(r.Context(), req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	_, _ = s.quantGw.Ledger().AppendAudit(r.Context(), "eod_settlement", s.requestActor(r), rep)
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) handleQuantReconcile(w http.ResponseWriter, r *http.Request) {
+	if s.quantReconciler == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"results": []ledger.ReconcileResult{}})
+		return
+	}
+	results, err := s.quantReconciler.ReconcileOnce(r.Context())
+	if err != nil {
+		writeInternalError(w, "quant_reconcile", err)
+		return
+	}
+	if results == nil {
+		results = []ledger.ReconcileResult{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) handleGetQuantStrategies(w http.ResponseWriter, r *http.Request) {
+	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"catalog": quant.MarketStrategyCatalog(),
+		"states":  s.quantGw.ListMarketStrategyStates(r.Context(), mkt),
+	})
+}
+
+func (s *Server) handleSetQuantStrategy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Market      string   `json:"market"`
+		StrategyID  string   `json:"strategy_id"`
+		StrategyIDs []string `json:"strategy_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	ids := req.StrategyIDs
+	if len(ids) == 0 && strings.TrimSpace(req.StrategyID) != "" {
+		ids = []string{req.StrategyID}
+	}
+	st, err := s.quantGw.SetMarketStrategies(r.Context(), req.Market, ids)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleToggleQuantStrategy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Market     string `json:"market"`
+		StrategyID string `json:"strategy_id"`
+		Enabled    bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	st, err := s.quantGw.ToggleMarketStrategy(r.Context(), req.Market, req.StrategyID, req.Enabled)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }

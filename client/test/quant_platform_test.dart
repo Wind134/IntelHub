@@ -1,0 +1,380 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:intel_hub_client/core/app_theme.dart';
+import 'package:intel_hub_client/core/fluid_motion.dart';
+import 'package:intel_hub_client/core/quant_models.dart';
+import 'package:intel_hub_client/widgets/quant_market_quote_card.dart';
+import 'package:intel_hub_client/widgets/quant_platform_cards.dart';
+import 'package:intel_hub_client/widgets/quant_strategy_panel.dart';
+
+void main() {
+  test('QuantPlatformSnapshot and QuantSignalsPayload deserialize accurately', () {
+    final snap = QuantPlatformSnapshot.fromJson({
+      'ha_safe_mode': true,
+      'ha_safe_mode_reason': 'standby active',
+      'kill_switch_active': false,
+      'dry_run_only': true,
+      'audit_entries': 4,
+      'audit_valid': true,
+      'market_freshness': [
+        {'market': 'HK', 'status': 'FRESH', 'last_tick_at': 1000, 'last_symbol': 'HK:00700.HK', 'age_sec': 5},
+        {'market': 'CN', 'status': 'STALE', 'last_tick_at': 900, 'last_symbol': 'CN:600519.SH', 'age_sec': 120},
+      ],
+      'accounts': [
+        {
+          'account_id': 'futu_sim',
+          'broker': 'futu',
+          'trd_env': 'SIMULATE',
+          'base_currency': 'HKD',
+          'equity': 10000,
+          'cash': 10000,
+        },
+      ],
+      'pending_intents': [
+        {
+          'intent_id': 'INT-99',
+          'account_id': 'futu_sim',
+          'symbol': 'HK:00700.HK',
+          'market': 'HK',
+          'side': 'BUY',
+          'qty': 100,
+          'ref_price': 400.0,
+          'limit_price': 400.8,
+          'stop_loss': 390.0,
+          'max_slippage_pct': 1.0,
+          'risk_pct': 0.85,
+          'status': 'PENDING',
+          'expires_at': 2000,
+        },
+      ],
+    });
+    expect(snap.haSafeMode, isTrue);
+    expect(snap.auditValid, isTrue);
+    expect(snap.marketFreshness.length, 2);
+    expect(snap.accounts.single.accountId, 'futu_sim');
+    expect(snap.pendingIntents.single.qty, 100);
+
+    final sigs = QuantSignalsPayload.fromJson({
+      'horizon_days': 5,
+      'leaderboard': [
+        {
+          'source_name': 'sec-edgar',
+          'horizon_days': 5,
+          'evaluated_count': 4,
+          'win_count': 3,
+          'win_rate_pct': 75.0,
+          'avg_excess_pct': 2.1,
+        },
+      ],
+      'signals': [
+        {
+          'signal_id': 'SIG-1',
+          'symbol': 'US:AAPL.US',
+          'market': 'US',
+          'source_name': 'sec-edgar',
+          'bull_case': 'Buyback boost',
+          'invalidation_rule': 'Close < 180',
+          'confidence': 82,
+          'ref_price': 190.0,
+          'created_at': 1234,
+        },
+      ],
+    });
+    expect(sigs.leaderboard.single.winRatePct, 75.0);
+    expect(sigs.signals.single.invalidationRule, 'Close < 180');
+  });
+
+  testWidgets('OrderIntentApprovalSection enforces live TTL countdown and expired button lock', (tester) async {
+    const fixedNow = 1000;
+    QuantOrderIntent? approved;
+    final activeIntent = QuantOrderIntent(
+      intentId: 'INT-LIVE',
+      accountId: 'okx_paper',
+      symbol: 'CRYPTO:SOLUSDT',
+      market: 'CRYPTO',
+      side: 'BUY',
+      qty: 10,
+      refPrice: 150,
+      limitPrice: 150.3,
+      stopLoss: 145,
+      riskPct: 0.5,
+      status: 'PENDING',
+      rationale: '5m breakout resonance',
+      expiresAt: fixedNow + 185,
+    );
+    final expiredIntent = QuantOrderIntent(
+      intentId: 'INT-EXP',
+      accountId: 'futu_sim',
+      symbol: 'US:AAPL.US',
+      market: 'US',
+      side: 'BUY',
+      qty: 5,
+      refPrice: 200,
+      limitPrice: 200.4,
+      stopLoss: 195,
+      status: 'PENDING',
+      expiresAt: fixedNow - 10,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: OrderIntentApprovalSection(
+              intents: [activeIntent, expiredIntent],
+              busy: false,
+              isDesktop: false,
+              nowUnixProvider: () => fixedNow,
+              onApprove: (it) => approved = it,
+              onReject: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('剩余 03:05'), findsOneWidget);
+    expect(find.text('TTL 已过期'), findsOneWidget);
+    expect(find.text('批准下单'), findsOneWidget);
+    expect(find.text('已过期'), findsOneWidget);
+
+    await tester.tap(find.text('批准下单'));
+    await tester.pump();
+    expect(approved?.intentId, 'INT-LIVE');
+  });
+
+  test('QuantResonanceReport deserializes accurately', () {
+    final rep = QuantResonanceReport.fromJson({
+      'symbol': 'US:AAPL.US',
+      'market': 'US',
+      'score': 85,
+      'aligned': true,
+      'macro_trend_up': true,
+      'micro_setup_ready': true,
+      'latest_close': 195.2,
+      'atr': 2.1,
+      'adx': 28.4,
+      'suggested_stop_loss': 191.0,
+      'bars_count_5m': 36,
+      'bars_count_30m': 6,
+      'bars_count_1d': 1,
+      'reasons': ['大周期结构保持多头'],
+    });
+    expect(rep.aligned, isTrue);
+    expect(rep.score, 85);
+    expect(rep.suggestedStopLoss, 191.0);
+  });
+
+  testWidgets('QuantMarketWorkspaceCard renders CN and US workbenches cleanly', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                QuantMarketWorkspaceCard(
+                  market: 'CN',
+                  isDesktop: true,
+                  busy: false,
+                  loadingResonance: false,
+                  resonance: null,
+                  onScanResonance: (s) async => QuantResonanceReport(symbol: s, market: 'CN', score: 80, aligned: true),
+                  onProposeIntent: ({
+                    required String accountId,
+                    required String symbol,
+                    required String side,
+                    required double refPrice,
+                    required double stopLoss,
+                    String rationale = '',
+                  }) async {},
+                ),
+                QuantMarketWorkspaceCard(
+                  market: 'US',
+                  isDesktop: true,
+                  busy: false,
+                  loadingResonance: false,
+                  resonance: const QuantResonanceReport(
+                    symbol: 'US:AAPL.US',
+                    market: 'US',
+                    score: 90,
+                    aligned: true,
+                    latestClose: 195.0,
+                    suggestedStopLoss: 190.0,
+                  ),
+                  onScanResonance: (s) async => QuantResonanceReport(symbol: s, market: 'US'),
+                  onProposeIntent: ({
+                    required String accountId,
+                    required String symbol,
+                    required String side,
+                    required double refPrice,
+                    required double stopLoss,
+                    String rationale = '',
+                  }) async {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('A 股量化 (CN-Edge + 影子账本)'), findsOneWidget);
+    expect(find.text('美股量化 (富途共享购买力 + PDT 护栏)'), findsOneWidget);
+    expect(find.text('共振成立 · 90/100'), findsOneWidget);
+  });
+
+  testWidgets('SymbolMarketQuoteCard and MarketStrategyPanel render cleanly on narrow 360dp Android viewport',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final payload = QuantStrategiesPayload.fromJson({
+      'catalog': [
+        {
+          'id': 'CNFlowRotationTPlus1',
+          'name': 'A 股主力资金轮动 · T+1 波段',
+          'markets': ['CN'],
+          'style': '资金流共振',
+          'risk_level': '稳健',
+          'timeframes': '5m / 30m / 日线',
+          'summary': '结合主力资金流与 30m/5m 缩量回踩筛选 A 股标的',
+          'detail_guide': '详细说明内容',
+          'ev_rule': 'ADX>=25 满仓',
+          'sg_rule': '5m回踩EMA21',
+          'mm_rule': 'T+1+整手<=1%',
+          'st_tp_rule': '2xATR+弹性止盈',
+          'validation_status': 'Walk-Forward',
+        },
+      ],
+      'states': [
+        {
+          'market': 'CN',
+          'active_strategy_id': 'CNFlowRotationTPlus1',
+          'active_strategy_ids': ['CNFlowRotationTPlus1'],
+          'regime': {'regime': 'NEUTRAL', 'adx': 22.0, 'max_exposure_pct': 0.6},
+          'crowding_stop_pct': 96.0,
+          'crowding_trim_pct': 99.0,
+        },
+      ],
+    });
+
+    bool? toggled;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              children: [
+                SymbolMarketQuoteCard(
+                  symbol: 'CN:600519.SH',
+                  timeframe: '5m',
+                  bars: const [
+                    MarketBarItem(
+                      symbol: 'CN:600519.SH',
+                      timeframe: '5m',
+                      closeTimeMs: 1000,
+                      open: 1500,
+                      high: 1510,
+                      low: 1495,
+                      close: 1508,
+                      volume: 1200,
+                      source: 'edge-collector',
+                    ),
+                    MarketBarItem(
+                      symbol: 'CN:600519.SH',
+                      timeframe: '5m',
+                      closeTimeMs: 2000,
+                      open: 1508,
+                      high: 1525,
+                      low: 1505,
+                      close: 1522,
+                      volume: 1850,
+                      source: 'edge-collector',
+                    ),
+                  ],
+                  loading: false,
+                  onChangeTimeframe: (_) {},
+                  onRefresh: () {},
+                ),
+                const SizedBox(height: 10),
+                MarketStrategyPanel(
+                  market: 'CN',
+                  payload: payload,
+                  busy: false,
+                  isDesktop: false,
+                  onToggleStrategy: (_, __, enabled) async {
+                    toggled = enabled;
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('标的行情走势 · CN:600519.SH'), findsOneWidget);
+    expect(find.text('1522.00'), findsOneWidget);
+    expect(find.text('A 股主力资金轮动 · T+1 波段'), findsOneWidget);
+    expect(find.text('运行中'), findsOneWidget);
+    await tester.tap(find.text('暂停(CN)'));
+    await tester.pump();
+    expect(toggled, isFalse);
+
+    await tester.tap(find.text('查看说明'));
+    await tester.pumpAndSettle();
+    expect(find.text('详细说明内容'), findsOneWidget);
+  });
+
+  testWidgets('FluidScrollArea prevents double-scroll jumps and caps rapid mouse wheel bursts', (tester) async {
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SizedBox(
+            height: 400,
+            child: FluidScrollArea(
+              controller: ctrl,
+              forceWindowsOverride: true,
+              child: ListView.builder(
+                controller: ctrl,
+                itemExtent: 60,
+                itemCount: 40,
+                itemBuilder: (_, i) => Text('Item $i'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final center = tester.getCenter(find.byType(ListView));
+    for (int i = 0; i < 4; i++) {
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: center,
+          kind: PointerDeviceKind.mouse,
+          scrollDelta: const Offset(0, 120),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump(const Duration(milliseconds: 450));
+
+    // 4 wheel steps at max 220px clamped delta each (capped streakBoost <= 1.28) must not exceed ~680px
+    expect(ctrl.offset, greaterThan(200));
+    expect(ctrl.offset, lessThan(680));
+  });
+}

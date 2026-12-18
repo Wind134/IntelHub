@@ -41,6 +41,18 @@ class CapitalStore extends ChangeNotifier {
   USOverviewPayload? usData;
   CryptoOverviewPayload? cryptoData;
   QuantOverviewPayload? quantData;
+  QuantPlatformSnapshot? quantPlatform;
+  QuantSignalsPayload? quantSignals;
+  List<QuantEodReport> quantEodReports = [];
+  int signalHorizonDays = 5;
+  String selectedQuantMarket = 'ALL'; // ALL | CN | HK | US | CRYPTO
+  QuantResonanceReport? lastResonance;
+  bool loadingResonance = false;
+  QuantStrategiesPayload? quantStrategies;
+  String selectedQuoteSymbol = 'CN:600519.SH';
+  String selectedBarTimeframe = '5m';
+  List<MarketBarItem> selectedSymbolBars = [];
+  bool loadingSymbolBars = false;
   List<CapitalWatchItem> watchlist = [];
 
   // Selection & detail state
@@ -170,6 +182,7 @@ class CapitalStore extends ChangeNotifier {
         if (_disposed) return;
         quantData = res;
         lastQuantSyncAt = DateTime.now();
+        await _syncQuantPlatformExtras();
       case CapitalMarketTab.watchlist:
         final list = await api.fetchCapitalWatchlist();
         if (_disposed) return;
@@ -279,6 +292,22 @@ class CapitalStore extends ChangeNotifier {
     }
   }
 
+  Future<void> _syncQuantPlatformExtras() async {
+    try {
+      final results = await Future.wait([
+        api.fetchQuantPlatform().then<QuantPlatformSnapshot?>((v) => v).catchError((_) => quantPlatform),
+        api.fetchQuantSignals(horizon: signalHorizonDays).then<QuantSignalsPayload?>((v) => v).catchError((_) => quantSignals),
+        api.fetchQuantEod().catchError((_) => quantEodReports),
+        api.fetchQuantStrategies().then<QuantStrategiesPayload?>((v) => v).catchError((_) => quantStrategies),
+      ]);
+      if (_disposed) return;
+      quantPlatform = results[0] as QuantPlatformSnapshot?;
+      quantSignals = results[1] as QuantSignalsPayload?;
+      quantEodReports = results[2] as List<QuantEodReport>;
+      quantStrategies = results[3] as QuantStrategiesPayload?;
+    } catch (_) {}
+  }
+
   Future<void> refreshQuantSilent() async {
     if (_disposed || mutatingQuant || api.baseUrl.trim().isEmpty) return;
     try {
@@ -286,6 +315,7 @@ class CapitalStore extends ChangeNotifier {
       if (_disposed) return;
       quantData = res;
       lastQuantSyncAt = DateTime.now();
+      await _syncQuantPlatformExtras();
       _safeNotify();
     } catch (_) {}
   }
@@ -296,6 +326,7 @@ class CapitalStore extends ChangeNotifier {
     try {
       await api.updateQuantRisk(next);
       quantData = await api.fetchQuantOverview();
+      await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
         mutatingQuant = false;
@@ -310,6 +341,7 @@ class CapitalStore extends ChangeNotifier {
     try {
       await api.setQuantKillSwitch(active);
       quantData = await api.fetchQuantOverview();
+      await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
         mutatingQuant = false;
@@ -324,6 +356,198 @@ class CapitalStore extends ChangeNotifier {
     try {
       await api.sendQuantControl(action);
       quantData = await api.fetchQuantOverview();
+      await _syncQuantPlatformExtras();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> approveOrderIntent(String intentId, {double? currentPrice}) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.approveOrderIntent(intentId, currentPrice: currentPrice);
+      await _syncQuantPlatformExtras();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> rejectOrderIntent(String intentId, {String reason = ''}) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.rejectOrderIntent(intentId, reason: reason);
+      await _syncQuantPlatformExtras();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> toggleHASafeMode(bool active, {String reason = ''}) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.setQuantHASafeMode(active, reason: reason);
+      await _syncQuantPlatformExtras();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<int> triggerReconcile() async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      final count = await api.triggerQuantReconcile();
+      await _syncQuantPlatformExtras();
+      return count;
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> setSignalHorizon(int days) async {
+    if (days != 1 && days != 5 && days != 20) return;
+    signalHorizonDays = days;
+    _safeNotify();
+    try {
+      quantSignals = await api.fetchQuantSignals(horizon: days);
+      _safeNotify();
+    } catch (_) {}
+  }
+
+  void setQuantMarket(String market) {
+    final m = market.trim().toUpperCase();
+    if (!const {'ALL', 'CN', 'HK', 'US', 'CRYPTO'}.contains(m)) return;
+    if (selectedQuantMarket == m) return;
+    selectedQuantMarket = m;
+    final defaultSym = switch (m) {
+      'CN' => 'CN:600519.SH',
+      'HK' => 'HK:00700.HK',
+      'US' => 'US:AAPL.US',
+      'CRYPTO' => 'CRYPTO:SOLUSDT',
+      _ => selectedQuoteSymbol,
+    };
+    _safeNotify();
+    if (m != 'ALL') {
+      unawaited(loadSymbolQuote(defaultSym));
+    }
+  }
+
+  Future<void> loadSymbolQuote(String symbol, {String? timeframe}) async {
+    final sym = symbol.trim().toUpperCase();
+    if (sym.isEmpty) return;
+    final tf = (timeframe ?? selectedBarTimeframe).trim().toLowerCase();
+    selectedQuoteSymbol = sym;
+    selectedBarTimeframe = tf;
+    loadingSymbolBars = true;
+    _safeNotify();
+    try {
+      final bars = await api.fetchMarketBars(sym, timeframe: tf, limit: 80);
+      if (!_disposed && selectedQuoteSymbol == sym && selectedBarTimeframe == tf) {
+        selectedSymbolBars = bars;
+      }
+      if (!_disposed && api.baseUrl.trim().isNotEmpty) {
+        try {
+          lastResonance = await api.fetchQuantResonance(sym);
+        } catch (_) {}
+      }
+    } catch (_) {
+      if (!_disposed && selectedQuoteSymbol == sym) {
+        selectedSymbolBars = [];
+      }
+    } finally {
+      if (!_disposed) {
+        loadingSymbolBars = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> activateMarketStrategy(String market, String strategyId) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.activateMarketStrategy(market, strategyId);
+      quantStrategies = await api.fetchQuantStrategies();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> toggleMarketStrategy(String market, String strategyId, bool enabled) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.toggleMarketStrategy(market, strategyId, enabled);
+      quantStrategies = await api.fetchQuantStrategies();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<QuantResonanceReport> queryResonance(String symbol) async {
+    loadingResonance = true;
+    _safeNotify();
+    try {
+      final rep = await api.fetchQuantResonance(symbol);
+      if (!_disposed) {
+        lastResonance = rep;
+      }
+      return rep;
+    } finally {
+      if (!_disposed) {
+        loadingResonance = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<QuantOrderIntent> proposeOrderIntent({
+    required String accountId,
+    required String symbol,
+    required String side,
+    required double refPrice,
+    required double stopLoss,
+    double? qty,
+    String rationale = '',
+  }) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      final created = await api.proposeOrderIntent(
+        accountId: accountId,
+        symbol: symbol,
+        side: side,
+        refPrice: refPrice,
+        stopLoss: stopLoss,
+        qty: qty,
+        rationale: rationale,
+      );
+      await _syncQuantPlatformExtras();
+      return created;
     } finally {
       if (!_disposed) {
         mutatingQuant = false;

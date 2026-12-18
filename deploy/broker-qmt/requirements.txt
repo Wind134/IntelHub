@@ -1,0 +1,2 @@
+# Requires Eastmoney miniQMT Windows runtime (`xtquant` bundled with QMT client)
+# Install optional runtime package inside miniQMT venv when enabling QMT_ENABLED=true

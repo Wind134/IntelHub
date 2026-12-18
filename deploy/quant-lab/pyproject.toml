@@ -1,0 +1,13 @@
+[project]
+name = "intelhub-quant-lab"
+version = "0.1.0"
+description = "Offline DuckDB + Polars + czsc + vectorbt research lab (Point-in-Time unadjusted storage)"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "duckdb>=1.0.0",
+    "polars>=1.0.0",
+    "czsc>=0.9.4",
+    "vectorbt>=0.26.2",
+    "yfinance>=0.2.40",
+    "numpy>=1.26.0,<2.1.0",
+]

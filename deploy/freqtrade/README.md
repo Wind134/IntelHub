@@ -4,8 +4,8 @@
 
 ## 核心安全与风控约定
 1. **Paper / Dry-Run 优先**：`config.example.json`、`docker-compose.yml` 与 `freqtrade.service` 均默认开启 `--dry-run`（模拟账户 `10,000 USDT`）。
-2. **零提现权限 API Key**：若未来接入交易所实盘 API，务必仅勾选「读取 + 现货/合约交易」，严禁勾选「提现」，并绑定服务器出口 IP 白名单。
-3. **仅回环监听 (`127.0.0.1:8080`)**：Freqtrade Web/REST API 仅监听本机回环，由 IntelHub Go 服务端统一鉴权后代理控制，支持客户端一键触发 **Kill-Switch**（`/stopbuy` + `/forceexit all` + `/stop`）。
+2. **零提现权限 API Key**：若未来接入交易所实盘 API（如 OKX 或非美区节点的币安 `config.binance.example.json`），务必仅勾选「读取 + 现货/合约交易」，严禁勾选「提现」，绑定执行节点唯一静态 IP 白名单，且真实 `config.json` 已被 `.gitignore` 严格忽略，绝不入库。
+3. **仅回环监听 (`127.0.0.1:8080`)**：Freqtrade Web/REST API 仅监听本机回环，由 IntelHub Go 服务端统一鉴权后代理控制，支持客户端一键触发 **Kill-Switch**（`/stopbuy` + `/forceexit all` + `/stop`）。（注：美国 IP 直连币安主站交易接口会触发 `HTTP 451` 封锁，币安通道必须部署在东京/新加坡/欧洲等非受限区节点。）
 4. **策略来源**：
    - `MultiTimeframeTrendBreakout`（参考 GitHub `NostalgiaForInfinity` / 经典双均线突破）
    - `FundingRateMeanReversion`（参考 `freqtrade-strategies` 均值回归 + 资金费率过滤）

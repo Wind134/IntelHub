@@ -1,0 +1,844 @@
+package quant
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"intel-hub/internal/ledger"
+	"intel-hub/internal/market"
+)
+
+var (
+	ErrKillSwitchActive = errors.New("global kill-switch is active")
+	ErrHASafeModeActive = errors.New("HA-SafeMode blocks opening new positions on standby node")
+	ErrAccountFrozen    = errors.New("account frozen due to reconciliation drift")
+	ErrTrdEnvMismatch   = errors.New("sidecar TrdEnv/dry_run mismatches DryRunOnly risk policy")
+	ErrReverseConflict            = errors.New("reverse position conflict: close existing opposite side first")
+	ErrIntentExpired              = errors.New("order intent approval TTL expired")
+	ErrSlippageExceeded           = errors.New("current price drifted beyond max allowed slippage")
+	ErrMarketPriceStale           = errors.New("latest market bar stale or missing for live approval")
+	ErrInstrumentMetadataRequired = errors.New("instrument lot_size metadata required before buying")
+)
+
+// BrokerAdapter abstracts execution sidecars (broker-futu, freqtrade, or shadow ledger).
+type BrokerAdapter interface {
+	Name() string
+	LiveMode(ctx context.Context) (dryRun bool, trdEnv string, err error)
+	SubmitLimitOrder(ctx context.Context, intent ledger.OrderIntent) (brokerOrderID string, err error)
+	CancelAllOrders(ctx context.Context) error
+	FetchAccountState(ctx context.Context) (equity float64, positions map[string]float64, err error)
+}
+
+type ProposeRequest struct {
+	IntentID        string  `json:"intent_id"`
+	AccountID       string  `json:"account_id"`
+	Symbol          string  `json:"symbol"`
+	Side            string  `json:"side"` // BUY | SELL
+	Sector          string  `json:"sector,omitempty"`
+	Qty             float64 `json:"qty"`  // Required for SELL; optional for BUY (computed via ATR/risk if 0)
+	RefPrice        float64 `json:"ref_price"`
+	PrevClose       float64 `json:"prev_close"`
+	StopLoss        float64 `json:"stop_loss"`
+	ATR             float64 `json:"atr"`
+	MaxRiskPct      float64 `json:"max_risk_pct"`
+	MaxSlippagePct  float64 `json:"max_slippage_pct"`
+	Rationale       string  `json:"rationale"`
+	IsEmergencyExit bool    `json:"is_emergency_exit"`
+}
+
+type PlatformSnapshot struct {
+	HASafeMode       bool                     `json:"ha_safe_mode"`
+	HASafeModeReason string                   `json:"ha_safe_mode_reason,omitempty"`
+	KillSwitchActive bool                     `json:"kill_switch_active"`
+	DryRunOnly       bool                     `json:"dry_run_only"`
+	MarketFreshness  []market.MarketFreshness `json:"market_freshness"`
+	Accounts         []ledger.Account         `json:"accounts"`
+	PendingIntents   []ledger.OrderIntent     `json:"pending_intents"`
+	OpenPositions    []ledger.Position        `json:"open_positions"`
+	BufferedSymbols  int                      `json:"buffered_symbols"`
+	AuditEntries     int                      `json:"audit_entries"`
+	AuditValid       bool                     `json:"audit_valid"`
+	UpdatedAt        int64                    `json:"updated_at"`
+}
+
+// Gateway coordinates Phase 0+ multi-market safety gates, sizing, TTL approval, and fenced execution.
+type Gateway struct {
+	mu               sync.RWMutex
+	service          *Service
+	ledger           *ledger.Repo
+	freshness        *market.FreshnessGuard
+	bars             *market.BarStore
+	cal              *market.Calendar
+	adapters         map[string]BrokerAdapter
+	fxRates          map[string]float64 // "FROM->TO": rate
+	marketRegimes    map[market.Market]RegimeExposure
+	sectorCrowding   map[string]float64
+	lossCooldowns    map[string]int64
+	activeStrategies map[market.Market][]string
+	exitCfg          ExitConfig
+	haSafeMode       atomic.Bool
+	haSafeModeReason string
+	nowFn            func() time.Time
+	intentTTL        time.Duration
+}
+
+func NewGateway(svc *Service, led *ledger.Repo, fg *market.FreshnessGuard, bars *market.BarStore, cal *market.Calendar) *Gateway {
+	if cal == nil {
+		cal = market.NewCalendar()
+	}
+	if fg == nil {
+		fg = market.NewFreshnessGuard(cal)
+	}
+	if bars == nil {
+		bars = market.NewBarStore(market.DefaultRingCapacity, cal)
+	}
+	return &Gateway{
+		service:   svc,
+		ledger:    led,
+		freshness: fg,
+		bars:      bars,
+		cal:       cal,
+		adapters:         make(map[string]BrokerAdapter),
+		marketRegimes:    make(map[market.Market]RegimeExposure),
+		sectorCrowding:   make(map[string]float64),
+		lossCooldowns:    make(map[string]int64),
+		activeStrategies: make(map[market.Market][]string),
+		exitCfg:          DefaultExitConfig(),
+		fxRates: map[string]float64{
+			"USD->HKD":  7.80,
+			"HKD->USD":  1.0 / 7.80,
+			"RMB->HKD":  1.08,
+			"HKD->RMB":  1.0 / 1.08,
+			"USDT->USD": 1.0,
+			"USD->USDT": 1.0,
+			"RMB->USD":  1.0 / 7.20,
+			"USD->RMB":  7.20,
+		},
+		nowFn:     time.Now,
+		intentTTL: 5 * time.Minute,
+	}
+}
+
+func (g *Gateway) SetClock(fn func() time.Time) {
+	g.mu.Lock()
+	if fn != nil {
+		g.nowFn = fn
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gateway) SetIntentTTL(d time.Duration) {
+	g.mu.Lock()
+	if d > 0 {
+		g.intentTTL = d
+	}
+	g.mu.Unlock()
+}
+
+func (g *Gateway) SetFXRate(fromCur, toCur string, rate float64) {
+	if rate <= 0 {
+		return
+	}
+	k := strings.ToUpper(strings.TrimSpace(fromCur)) + "->" + strings.ToUpper(strings.TrimSpace(toCur))
+	g.mu.Lock()
+	g.fxRates[k] = rate
+	g.mu.Unlock()
+}
+
+func (g *Gateway) FXRate(fromCur, toCur string) float64 {
+	f := strings.ToUpper(strings.TrimSpace(fromCur))
+	t := strings.ToUpper(strings.TrimSpace(toCur))
+	if f == "" || t == "" || f == t {
+		return 1.0
+	}
+	g.mu.RLock()
+	rate, ok := g.fxRates[f+"->"+t]
+	g.mu.RUnlock()
+	if ok && rate > 0 {
+		return rate
+	}
+	return 1.0
+}
+
+func (g *Gateway) RegisterAdapter(broker string, a BrokerAdapter) {
+	g.mu.Lock()
+	g.adapters[strings.ToLower(strings.TrimSpace(broker))] = a
+	g.mu.Unlock()
+}
+
+func (g *Gateway) SetHASafeMode(active bool, reason string) {
+	g.mu.Lock()
+	g.haSafeMode.Store(active)
+	g.haSafeModeReason = strings.TrimSpace(reason)
+	g.mu.Unlock()
+}
+
+func (g *Gateway) SetMarketRegime(mkt market.Market, exp RegimeExposure) {
+	g.mu.Lock()
+	g.marketRegimes[mkt] = exp
+	g.mu.Unlock()
+}
+
+func (g *Gateway) SetSectorCrowding(sector string, pctile float64) {
+	k := strings.ToUpper(strings.TrimSpace(sector))
+	if k == "" {
+		return
+	}
+	g.mu.Lock()
+	g.sectorCrowding[k] = pctile
+	g.mu.Unlock()
+}
+
+func (g *Gateway) RecordLossCooldown(symbol string, d time.Duration) {
+	canon, _, _, err := market.NormalizeSymbol(symbol)
+	if err != nil {
+		canon = strings.ToUpper(strings.TrimSpace(symbol))
+	}
+	until := g.now().Add(d).Unix()
+	g.mu.Lock()
+	g.lossCooldowns[canon] = until
+	g.mu.Unlock()
+}
+
+// EvaluateExits runs KHunter fixed/ADX-elastic/stale exit rules against open positions of accountID.
+func (g *Gateway) EvaluateExits(ctx context.Context, accountID string, prices, highWater map[string]float64, adx float64) ([]ExitDecision, error) {
+	if g.ledger == nil {
+		return nil, fmt.Errorf("ledger repo unavailable")
+	}
+	positions, err := g.ledger.ListPositions(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	g.mu.RLock()
+	cfg := g.exitCfg
+	g.mu.RUnlock()
+	now := g.now()
+	out := make([]ExitDecision, 0, len(positions))
+	for _, pos := range positions {
+		px := prices[pos.Symbol]
+		hw := highWater[pos.Symbol]
+		out = append(out, EvaluatePositionExit(pos, px, hw, adx, now, cfg))
+	}
+	return out, nil
+}
+
+func (g *Gateway) IsHASafeMode() bool {
+	return g.haSafeMode.Load()
+}
+
+func (g *Gateway) Bars() *market.BarStore        { return g.bars }
+func (g *Gateway) Freshness() *market.FreshnessGuard { return g.freshness }
+func (g *Gateway) Ledger() *ledger.Repo          { return g.ledger }
+func (g *Gateway) Calendar() *market.Calendar    { return g.cal }
+
+// IngestBars validates raw unadjusted 1m bars, stores them in RAM ring buffer only,
+// and refreshes per-market liveness timestamps independently.
+func (g *Gateway) IngestBars(bars []market.Bar) (int, error) {
+	if len(bars) == 0 {
+		return 0, nil
+	}
+	latestByMkt := make(map[market.Market]struct {
+		sym string
+		ts  time.Time
+	})
+	accepted := 0
+	for _, b := range bars {
+		if b.Adjusted {
+			return accepted, fmt.Errorf("bar for %s is pre-adjusted; raw unadjusted OHLCV required", b.Symbol)
+		}
+		canon, mkt, _, err := market.NormalizeSymbol(b.Symbol)
+		if err != nil {
+			return accepted, err
+		}
+		b.Symbol = canon
+		if strings.TrimSpace(b.Timeframe) == "" {
+			b.Timeframe = "1m"
+		}
+		if err := g.bars.IngestBar(b); err != nil {
+			return accepted, err
+		}
+		ts := time.UnixMilli(b.CloseTimeMS).UTC()
+		cur, ok := latestByMkt[mkt]
+		if !ok || ts.After(cur.ts) {
+			latestByMkt[mkt] = struct {
+				sym string
+				ts  time.Time
+			}{sym: canon, ts: ts}
+		}
+		accepted++
+	}
+	for mkt, info := range latestByMkt {
+		g.freshness.RecordTick(mkt, info.sym, info.ts)
+	}
+	return accepted, nil
+}
+
+func (g *Gateway) now() time.Time {
+	g.mu.RLock()
+	fn := g.nowFn
+	g.mu.RUnlock()
+	return fn()
+}
+
+func (g *Gateway) checkPolicyAndAdapterEnv(ctx context.Context, acc *ledger.Account) error {
+	pol := DefaultRiskPolicy()
+	if g.service != nil {
+		pol = g.service.LoadPolicy(ctx)
+	}
+	if pol.DryRunOnly && strings.EqualFold(acc.TrdEnv, "REAL") {
+		return fmt.Errorf("%w: account %s is configured as REAL while DryRunOnly=true", ErrTrdEnvMismatch, acc.AccountID)
+	}
+
+	g.mu.RLock()
+	ad := g.adapters[strings.ToLower(acc.Broker)]
+	g.mu.RUnlock()
+	if ad != nil {
+		dryRun, trdEnv, err := ad.LiveMode(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: verify adapter %s mode failed: %v", ErrTrdEnvMismatch, ad.Name(), err)
+		}
+		if pol.DryRunOnly && (!dryRun || strings.EqualFold(trdEnv, "REAL")) {
+			return fmt.Errorf("%w: adapter %s running dryRun=%v trdEnv=%s while DryRunOnly=true",
+				ErrTrdEnvMismatch, ad.Name(), dryRun, trdEnv)
+		}
+	}
+	return nil
+}
+
+// ProposeIntent runs all Phase 0 pre-trade safety gates, computes lot-rounded sizing,
+// persists an idempotent PENDING intent with 5m TTL, and records a tamper-evident audit entry.
+func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger.OrderIntent, error) {
+	if g.ledger == nil {
+		return ledger.OrderIntent{}, fmt.Errorf("ledger repo unavailable")
+	}
+	canonSym, mkt, code, err := market.NormalizeSymbol(req.Symbol)
+	if err != nil {
+		return ledger.OrderIntent{}, err
+	}
+	side := strings.ToUpper(strings.TrimSpace(req.Side))
+	if side != "BUY" && side != "SELL" {
+		return ledger.OrderIntent{}, fmt.Errorf("invalid side %q (want BUY|SELL)", req.Side)
+	}
+	if req.RefPrice <= 0 {
+		return ledger.OrderIntent{}, fmt.Errorf("ref_price must be positive")
+	}
+
+	acc, err := g.ledger.GetAccount(ctx, req.AccountID)
+	if err != nil {
+		return ledger.OrderIntent{}, err
+	}
+	if acc == nil {
+		return ledger.OrderIntent{}, fmt.Errorf("account %q not found", req.AccountID)
+	}
+
+	pol := DefaultRiskPolicy()
+	if g.service != nil {
+		pol = g.service.LoadPolicy(ctx)
+	}
+	if pol.KillSwitchActive && !req.IsEmergencyExit {
+		return ledger.OrderIntent{}, ErrKillSwitchActive
+	}
+	if side == "BUY" && g.IsHASafeMode() {
+		return ledger.OrderIntent{}, fmt.Errorf("%w (%s)", ErrHASafeModeActive, g.haSafeModeReason)
+	}
+	if acc.ReconcileFrozen && !req.IsEmergencyExit {
+		return ledger.OrderIntent{}, fmt.Errorf("%w: %s", ErrAccountFrozen, acc.FrozenReason)
+	}
+
+	// Phase 3 Orthogonal BUY risk gates: loss cooldown, sector crowding, and market ADX regime cap.
+	if side == "BUY" {
+		nowUnix := g.now().Unix()
+		g.mu.RLock()
+		coolUntil := g.lossCooldowns[canonSym]
+		crowdPct, hasCrowd := g.sectorCrowding[strings.ToUpper(strings.TrimSpace(req.Sector))]
+		reg, hasRegime := g.marketRegimes[mkt]
+		g.mu.RUnlock()
+		if coolUntil > nowUnix {
+			return ledger.OrderIntent{}, fmt.Errorf("%w until %s", ErrLossCooldown, time.Unix(coolUntil, 0).UTC().Format("2006-01-02"))
+		}
+		if hasCrowd {
+			if cd := EvaluateSectorCrowding(req.Sector, crowdPct); cd.BlockBuy {
+				return ledger.OrderIntent{}, fmt.Errorf("%w (%s pctile=%.1f)", ErrSectorCrowded, cd.Sector, cd.Percentile)
+			}
+		}
+		if hasRegime && acc.Equity > 0 {
+			investedRatio := math.Max(0, (acc.Equity-acc.Cash)/acc.Equity)
+			if reg.MaxExposurePct <= 0 || investedRatio >= reg.MaxExposurePct {
+				return ledger.OrderIntent{}, fmt.Errorf("%w: regime=%s cap=%.0f%% current=%.0f%%",
+					ErrRegimeExposureCap, reg.Regime, reg.MaxExposurePct*100, investedRatio*100)
+			}
+		}
+	}
+
+	// Single-market freshness check (STALE on one market never blocks another market).
+	if !req.IsEmergencyExit {
+		if err := g.freshness.CheckOpenAndFresh(mkt); err != nil {
+			return ledger.OrderIntent{}, err
+		}
+	}
+
+	if err := g.checkPolicyAndAdapterEnv(ctx, acc); err != nil {
+		return ledger.OrderIntent{}, err
+	}
+
+	inst, err := g.ledger.GetInstrument(ctx, canonSym)
+	if err != nil {
+		return ledger.OrderIntent{}, err
+	}
+	if inst == nil {
+		defaultLot := 1.0
+		switch mkt {
+		case market.MarketCN:
+			defaultLot = 100.0
+		case market.MarketHK:
+			if side == "BUY" {
+				return ledger.OrderIntent{}, fmt.Errorf("%w: %s (register real HK board lot in q_instruments first)", ErrInstrumentMetadataRequired, canonSym)
+			}
+		case market.MarketUS:
+			defaultLot = 1.0
+		case market.MarketCrypto:
+			defaultLot = 0.001
+		}
+		inst = &market.Instrument{
+			Symbol:    canonSym,
+			Market:    mkt,
+			Code:      code,
+			LotSize:   defaultLot,
+			PriceStep: 0.01,
+			Currency:  market.DefaultCurrency(mkt),
+		}
+	}
+
+	pos, err := g.ledger.GetPosition(ctx, acc.AccountID, canonSym)
+	if err != nil {
+		return ledger.OrderIntent{}, err
+	}
+	if side == "BUY" && pos != nil && pos.Side == "SHORT" && pos.Qty > 0 {
+		return ledger.OrderIntent{}, fmt.Errorf("%w: existing SHORT qty=%.4f on %s", ErrReverseConflict, pos.Qty, canonSym)
+	}
+
+	now := g.now()
+	curDay := g.cal.TradingDayKey(mkt, now.UTC())
+	if mkt == market.MarketCN {
+		openedDay := ""
+		if pos != nil {
+			openedDay = pos.OpenedDayKey
+		}
+		if err := CheckCNTradingRules(side, openedDay, curDay, req.PrevClose, req.RefPrice); err != nil {
+			return ledger.OrderIntent{}, err
+		}
+	}
+
+	if mkt == market.MarketUS {
+		equityUSD := acc.Equity * g.FXRate(acc.BaseCurrency, "USD")
+		// Look back 7 calendar days (~5 business days) for rolling PDT counter.
+		minDay := g.cal.TradingDayKey(market.MarketUS, now.UTC().Add(-7*24*time.Hour))
+		usedPDT, _ := g.ledger.CountPDTWindow(ctx, acc.AccountID, minDay)
+		isClosingSameDay := side == "SELL" && pos != nil && pos.OpenedDayKey == curDay
+		if side == "BUY" || isClosingSameDay {
+			if err := CheckUSPDT(equityUSD, usedPDT, req.IsEmergencyExit); err != nil {
+				return ledger.OrderIntent{}, err
+			}
+		}
+	}
+
+	maxSlip := req.MaxSlippagePct
+	if maxSlip <= 0 || maxSlip > 5.0 {
+		maxSlip = 1.0
+	}
+
+	var qty, riskBase, riskPct, stopLoss float64
+	if side == "BUY" {
+		fx := g.FXRate(inst.Currency, acc.BaseCurrency)
+		sz, err := ComputePositionSize(SizingInput{
+			AccountEquityBase: acc.Equity,
+			AvailableCashBase: acc.Cash,
+			FXToBase:          fx,
+			EntryPrice:        req.RefPrice,
+			StopLoss:          req.StopLoss,
+			ATR:               req.ATR,
+			ATRMult:           2.0,
+			MaxRiskPct:        req.MaxRiskPct,
+			LotSize:           inst.LotSize,
+			MinOrderNotional:  inst.MinOrderNotional,
+		})
+		if err != nil {
+			return ledger.OrderIntent{}, err
+		}
+		qty = sz.Qty
+		stopLoss = sz.StopLoss
+		riskBase = sz.RiskAmountBase
+		riskPct = sz.RiskPct
+	} else {
+		if pos == nil || pos.Qty <= 0 {
+			return ledger.OrderIntent{}, fmt.Errorf("no open position to sell on %s", canonSym)
+		}
+		qty = req.Qty
+		if qty <= 0 || qty > pos.Qty {
+			qty = pos.Qty
+		}
+	}
+
+	limitPrice := req.RefPrice * 1.003
+	if side == "SELL" {
+		limitPrice = req.RefPrice * 0.997
+	}
+	if inst.PriceStep > 0 {
+		limitPrice = math.Round(limitPrice/inst.PriceStep) * inst.PriceStep
+	}
+
+	intentID := strings.TrimSpace(req.IntentID)
+	if intentID == "" {
+		intentID = randomIntentID()
+	}
+
+	g.mu.RLock()
+	ttl := g.intentTTL
+	g.mu.RUnlock()
+
+	intent := ledger.OrderIntent{
+		IntentID:       intentID,
+		AccountID:      acc.AccountID,
+		Symbol:         canonSym,
+		Market:         mkt,
+		Side:           side,
+		Qty:            qty,
+		RefPrice:       req.RefPrice,
+		LimitPrice:     limitPrice,
+		StopLoss:       stopLoss,
+		MaxSlippagePct: maxSlip,
+		ExpectedTrdEnv: acc.TrdEnv,
+		RiskAmountBase: riskBase,
+		RiskPct:        riskPct,
+		Status:         "PENDING",
+		Rationale:      strings.TrimSpace(req.Rationale),
+		ExpiresAt:      now.Add(ttl).Unix(),
+		CreatedAt:      now.Unix(),
+		UpdatedAt:      now.Unix(),
+	}
+	saved, created, err := g.ledger.CreateOrderIntent(ctx, intent)
+	if err != nil {
+		return ledger.OrderIntent{}, err
+	}
+	if created {
+		_, _ = g.ledger.AppendAudit(ctx, "intent_proposed", "quant-gateway", saved)
+	}
+	return saved, nil
+}
+
+// ApproveIntent enforces TTL expiration, slippage bounds, HA-SafeMode, and TrdEnv before execution.
+func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPrice float64, actor string) (ledger.OrderIntent, error) {
+	if g.ledger == nil {
+		return ledger.OrderIntent{}, fmt.Errorf("ledger repo unavailable")
+	}
+	intent, err := g.ledger.GetOrderIntent(ctx, intentID)
+	if err != nil {
+		return ledger.OrderIntent{}, err
+	}
+	if intent == nil {
+		return ledger.OrderIntent{}, fmt.Errorf("intent %q not found", intentID)
+	}
+	if intent.Status != "PENDING" {
+		return *intent, fmt.Errorf("intent %q already in status %s", intentID, intent.Status)
+	}
+
+	now := g.now()
+	if now.Unix() > intent.ExpiresAt {
+		_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "PENDING", "EXPIRED", "审批已超过 TTL 过期", 0)
+		_, _ = g.ledger.AppendAudit(ctx, "intent_expired", actor, map[string]any{"intent_id": intentID})
+		updated, _ := g.ledger.GetOrderIntent(ctx, intentID)
+		if updated != nil {
+			return *updated, ErrIntentExpired
+		}
+		return *intent, ErrIntentExpired
+	}
+
+	pol := DefaultRiskPolicy()
+	if g.service != nil {
+		pol = g.service.LoadPolicy(ctx)
+	}
+	if pol.KillSwitchActive {
+		return *intent, ErrKillSwitchActive
+	}
+	if intent.Side == "BUY" && g.IsHASafeMode() {
+		return *intent, fmt.Errorf("%w (%s)", ErrHASafeModeActive, g.haSafeModeReason)
+	}
+
+	acc, err := g.ledger.GetAccount(ctx, intent.AccountID)
+	if err != nil || acc == nil {
+		return *intent, fmt.Errorf("account %q unavailable", intent.AccountID)
+	}
+	if acc.ReconcileFrozen {
+		return *intent, fmt.Errorf("%w: %s", ErrAccountFrozen, acc.FrozenReason)
+	}
+	if err := g.checkPolicyAndAdapterEnv(ctx, acc); err != nil {
+		return *intent, err
+	}
+
+	if currentPrice <= 0 {
+		maxAge := market.DefaultStockFreshTTL
+		if intent.Market == market.MarketCrypto {
+			maxAge = market.DefaultCryptoFreshTTL
+		}
+		if g.freshness != nil {
+			maxAge = g.freshness.TTLFor(intent.Market)
+		}
+		var bar market.Bar
+		var hasBar bool
+		if g.bars != nil {
+			bar, hasBar = g.bars.LatestBar(intent.Symbol)
+		}
+		if hasBar && bar.Close > 0 {
+			age := now.Sub(time.UnixMilli(bar.CloseTimeMS))
+			if age <= maxAge {
+				currentPrice = bar.Close
+			} else if acc.TrdEnv == "REAL" {
+				return *intent, fmt.Errorf("%w: %s bar age=%ds > %ds",
+					ErrMarketPriceStale, intent.Symbol, int64(age.Seconds()), int64(maxAge.Seconds()))
+			} else {
+				currentPrice = intent.RefPrice
+			}
+		} else if acc.TrdEnv == "REAL" {
+			return *intent, fmt.Errorf("%w: no live 1m bar for %s", ErrMarketPriceStale, intent.Symbol)
+		} else {
+			currentPrice = intent.RefPrice
+		}
+	}
+	driftPct := math.Abs(currentPrice-intent.RefPrice) / intent.RefPrice * 100.0
+	if driftPct > intent.MaxSlippagePct {
+		reason := fmt.Sprintf("现价 %.4f 相对意图价 %.4f 偏离 %.2f%% > 阈值 %.2f%%",
+			currentPrice, intent.RefPrice, driftPct, intent.MaxSlippagePct)
+		_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "PENDING", "REJECTED", reason, 0)
+		_, _ = g.ledger.AppendAudit(ctx, "intent_slippage_rejected", actor, map[string]any{"intent_id": intentID, "reason": reason})
+		updated, _ := g.ledger.GetOrderIntent(ctx, intentID)
+		if updated != nil {
+			return *updated, fmt.Errorf("%w: %s", ErrSlippageExceeded, reason)
+		}
+		return *intent, ErrSlippageExceeded
+	}
+
+	execLimit := currentPrice * 1.002
+	if intent.Side == "SELL" {
+		execLimit = currentPrice * 0.998
+	}
+	ok, err := g.ledger.UpdateOrderIntentStatus(ctx, intentID, "PENDING", "APPROVED", "", execLimit)
+	if err != nil || !ok {
+		return *intent, fmt.Errorf("failed to transition intent %s to APPROVED", intentID)
+	}
+	intent.Status = "APPROVED"
+	intent.LimitPrice = execLimit
+
+	g.mu.RLock()
+	ad := g.adapters[strings.ToLower(acc.Broker)]
+	g.mu.RUnlock()
+	if ad != nil {
+		brokerID, serr := ad.SubmitLimitOrder(ctx, *intent)
+		if serr != nil {
+			_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "REJECTED", serr.Error(), 0)
+			_, _ = g.ledger.AppendAudit(ctx, "intent_submit_failed", actor, map[string]any{"intent_id": intentID, "error": serr.Error()})
+			return *intent, serr
+		}
+		_, _ = g.ledger.AppendAudit(ctx, "intent_submitted", actor, map[string]any{"intent_id": intentID, "broker_order_id": brokerID})
+	} else {
+		// Shadow execution update for simulated accounts without an external sidecar
+		if ferr := g.applyShadowFill(ctx, acc, intent, currentPrice, now); ferr != nil {
+			_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "REJECTED", ferr.Error(), 0)
+			_, _ = g.ledger.AppendAudit(ctx, "intent_shadow_fill_failed", actor, map[string]any{"intent_id": intentID, "error": ferr.Error()})
+			return *intent, ferr
+		}
+		_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "FILLED", "", execLimit)
+		intent.Status = "FILLED"
+		_, _ = g.ledger.AppendAudit(ctx, "intent_shadow_filled", actor, map[string]any{"intent_id": intentID, "fill_price": currentPrice})
+	}
+	updated, _ := g.ledger.GetOrderIntent(ctx, intentID)
+	if updated != nil {
+		return *updated, nil
+	}
+	return *intent, nil
+}
+
+func (g *Gateway) applyShadowFill(ctx context.Context, acc *ledger.Account, intent *ledger.OrderIntent, fillPrice float64, now time.Time) error {
+	inst, _ := g.ledger.GetInstrument(ctx, intent.Symbol)
+	instrCur := market.DefaultCurrency(intent.Market)
+	if inst != nil && inst.Currency != "" {
+		instrCur = inst.Currency
+	}
+	fx := g.FXRate(instrCur, acc.BaseCurrency)
+	notionalBase := intent.Qty * fillPrice * fx
+	feeBase := ledger.EstimateTradeFee(intent.Market, intent.Side, notionalBase)
+	dayKey := g.cal.TradingDayKey(intent.Market, now.UTC())
+
+	pos, err := g.ledger.GetPosition(ctx, acc.AccountID, intent.Symbol)
+	if err != nil {
+		return err
+	}
+	if intent.Side == "BUY" {
+		acc.Cash -= notionalBase + feeBase
+		if acc.Cash < 0 {
+			acc.Cash = 0
+		}
+		acc.Equity = math.Max(0, acc.Equity-feeBase)
+		newQty := intent.Qty
+		newAvg := fillPrice
+		openedDay := dayKey
+		if pos != nil && pos.Qty > 0 {
+			newQty = pos.Qty + intent.Qty
+			newAvg = (pos.Qty*pos.AvgCost + intent.Qty*fillPrice) / newQty
+			if pos.OpenedDayKey != "" {
+				openedDay = pos.OpenedDayKey
+			}
+		}
+		if err := g.ledger.UpsertPosition(ctx, ledger.Position{
+			AccountID:    acc.AccountID,
+			Symbol:       intent.Symbol,
+			Market:       intent.Market,
+			Side:         "LONG",
+			Qty:          newQty,
+			AvgCost:      newAvg,
+			StopLoss:     intent.StopLoss,
+			OpenedDayKey: openedDay,
+			UpdatedAt:    now.Unix(),
+		}); err != nil {
+			return err
+		}
+	} else if pos != nil && pos.Qty > 0 {
+		if intent.Market == market.MarketUS && pos.OpenedDayKey == dayKey {
+			_ = g.ledger.RecordPDTEvent(ctx, acc.AccountID, intent.Symbol, dayKey)
+		}
+		rem := pos.Qty - intent.Qty
+		if rem < 1e-8 {
+			rem = 0
+		}
+		acc.Cash += math.Max(0, notionalBase-feeBase)
+		pnlBase := (fillPrice-pos.AvgCost)*intent.Qty*fx - feeBase
+		acc.Equity += pnlBase
+		if pnlBase < 0 {
+			g.mu.RLock()
+			cdDays := g.exitCfg.LossCooldownDays
+			g.mu.RUnlock()
+			if cdDays > 0 {
+				g.RecordLossCooldown(intent.Symbol, time.Duration(cdDays)*24*time.Hour)
+			}
+		}
+		if err := g.ledger.UpsertPosition(ctx, ledger.Position{
+			AccountID:    acc.AccountID,
+			Symbol:       intent.Symbol,
+			Market:       intent.Market,
+			Side:         "LONG",
+			Qty:          rem,
+			AvgCost:      pos.AvgCost,
+			StopLoss:     pos.StopLoss,
+			OpenedDayKey: pos.OpenedDayKey,
+			UpdatedAt:    now.Unix(),
+		}); err != nil {
+			return err
+		}
+	}
+	acc.UpdatedAt = now.Unix()
+	return g.ledger.UpsertAccount(ctx, *acc)
+}
+
+func (g *Gateway) RejectIntent(ctx context.Context, intentID, reason, actor string) (ledger.OrderIntent, error) {
+	if g.ledger == nil {
+		return ledger.OrderIntent{}, fmt.Errorf("ledger repo unavailable")
+	}
+	ok, err := g.ledger.UpdateOrderIntentStatus(ctx, intentID, "PENDING", "REJECTED", strings.TrimSpace(reason), 0)
+	if err != nil {
+		return ledger.OrderIntent{}, err
+	}
+	if ok {
+		_, _ = g.ledger.AppendAudit(ctx, "intent_rejected", actor, map[string]any{"intent_id": intentID, "reason": reason})
+	}
+	it, err := g.ledger.GetOrderIntent(ctx, intentID)
+	if err != nil || it == nil {
+		return ledger.OrderIntent{}, fmt.Errorf("intent %q not found", intentID)
+	}
+	return *it, nil
+}
+
+// EngageGlobalKillSwitch activates Kill-Switch, cancels open orders across all registered adapters,
+// expires pending intents, and logs an audit entry.
+func (g *Gateway) EngageGlobalKillSwitch(ctx context.Context, actor string) error {
+	var errs []string
+	if g.service != nil {
+		if _, err := g.service.SetKillSwitch(ctx, true); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	g.mu.RLock()
+	ads := make([]BrokerAdapter, 0, len(g.adapters))
+	for _, a := range g.adapters {
+		ads = append(ads, a)
+	}
+	g.mu.RUnlock()
+	for _, a := range ads {
+		if err := a.CancelAllOrders(ctx); err != nil {
+			errs = append(errs, a.Name()+": "+err.Error())
+		}
+	}
+	if g.ledger != nil {
+		if pending, err := g.ledger.ListOrderIntents(ctx, "PENDING", 200); err == nil {
+			for _, p := range pending {
+				_, _ = g.ledger.UpdateOrderIntentStatus(ctx, p.IntentID, "PENDING", "EXPIRED", "Kill-Switch 全局熔断触发作废", 0)
+			}
+		}
+		_, _ = g.ledger.AppendAudit(ctx, "global_kill_switch", actor, map[string]any{"errors": errs})
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("kill-switch partial errors: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+func (g *Gateway) PlatformOverview(ctx context.Context) PlatformSnapshot {
+	pol := DefaultRiskPolicy()
+	if g.service != nil {
+		pol = g.service.LoadPolicy(ctx)
+	}
+	g.mu.RLock()
+	safeReason := g.haSafeModeReason
+	g.mu.RUnlock()
+
+	snap := PlatformSnapshot{
+		HASafeMode:       g.IsHASafeMode(),
+		HASafeModeReason: safeReason,
+		KillSwitchActive: pol.KillSwitchActive,
+		DryRunOnly:       pol.DryRunOnly,
+		MarketFreshness:  g.freshness.Snapshot(),
+		Accounts:         []ledger.Account{},
+		PendingIntents:   []ledger.OrderIntent{},
+		OpenPositions:    []ledger.Position{},
+		BufferedSymbols:  g.bars.SymbolCount(),
+		UpdatedAt:        g.now().Unix(),
+	}
+	if g.ledger != nil {
+		if accs, err := g.ledger.ListAccounts(ctx); err == nil && accs != nil {
+			snap.Accounts = accs
+		}
+		if pend, err := g.ledger.ListOrderIntents(ctx, "PENDING", 50); err == nil && pend != nil {
+			snap.PendingIntents = pend
+		}
+		if pos, err := g.ledger.ListPositions(ctx, ""); err == nil && pos != nil {
+			snap.OpenPositions = pos
+		}
+		if n, err := g.ledger.VerifyAuditChain(ctx); err == nil {
+			snap.AuditEntries = n
+			snap.AuditValid = true
+		}
+	}
+	return snap
+}
+
+func randomIntentID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("INT-%d-%s", time.Now().Unix(), hex.EncodeToString(b[:]))
+}

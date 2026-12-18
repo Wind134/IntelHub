@@ -8,6 +8,9 @@ import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../state/capital_store.dart';
+import '../widgets/quant_market_quote_card.dart';
+import '../widgets/quant_platform_cards.dart';
+import '../widgets/quant_strategy_panel.dart';
 import 'capital_view.dart';
 
 class CapitalQuantTab extends StatefulWidget {
@@ -203,6 +206,132 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     }
   }
 
+  Future<void> _confirmUnlockSafeMode(bool active) async {
+    final t = context.intelTokens;
+    bool? confirmed = active;
+    if (!active) {
+      const title = '确认解除 HA-SafeMode';
+      const body = '请确认网络与主节点已恢复正常且全网无第二个 FutuOpenD 进程在运行，否则解除后可能触发双主脑裂开仓。';
+      if (widget.isDesktop) {
+        confirmed = await showWinContentDialog<bool>(
+          context: context,
+          title: title,
+          maxWidth: 420,
+          content: Text(body, style: TextStyle(fontSize: 13.5, color: t.textSecondary)),
+          actions: [
+            WinButton(
+              variant: WinButtonVariant.subtle,
+              label: '取消',
+              onPressed: () => Navigator.of(context).pop(false),
+            ),
+            WinButton(
+              variant: WinButtonVariant.accent,
+              label: '确认已核验并解除',
+              onPressed: () => Navigator.of(context).pop(true),
+            ),
+          ],
+        );
+      } else {
+        confirmed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text(title),
+            content: const Text(body),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认解除')),
+            ],
+          ),
+        );
+      }
+    }
+    if (confirmed != true || !mounted) return;
+    try {
+      await widget.capital.toggleHASafeMode(active, reason: active ? 'manual freeze' : 'verified normal');
+      widget.onShowToast(active ? '已开启 HA-SafeMode 禁开新仓' : '已解除 HA-SafeMode');
+    } catch (e) {
+      widget.onShowToast('HA-SafeMode 切换失败：$e');
+    }
+  }
+
+  Future<void> _handleApproveIntent(QuantOrderIntent it) async {
+    try {
+      await widget.capital.approveOrderIntent(it.intentId);
+      widget.onShowToast('已批准 ${it.symbol} (${it.side} ${it.qty})');
+    } catch (e) {
+      widget.onShowToast('审批拦截：$e');
+    }
+  }
+
+  Future<void> _handleRejectIntent(QuantOrderIntent it) async {
+    try {
+      await widget.capital.rejectOrderIntent(it.intentId, reason: '客户端手动拒绝');
+      widget.onShowToast('已拒绝意图 ${it.symbol}');
+    } catch (e) {
+      widget.onShowToast('拒绝失败：$e');
+    }
+  }
+
+  Future<void> _handleReconcileNow() async {
+    try {
+      final n = await widget.capital.triggerReconcile();
+      widget.onShowToast(n > 0 ? '已完成 $n 个外部侧车账户对账' : '当前仅影子账本运行，无可对账外部侧车');
+    } catch (e) {
+      widget.onShowToast('对账失败：$e');
+    }
+  }
+
+  Future<QuantResonanceReport> _handleScanResonance(String symbol) async {
+    unawaited(widget.capital.loadSymbolQuote(symbol));
+    try {
+      final rep = await widget.capital.queryResonance(symbol);
+      widget.onShowToast('已完成 ${rep.symbol} 多周期共振扫描 (${rep.score}/100)');
+      return rep;
+    } catch (e) {
+      widget.onShowToast('共振扫描失败：$e');
+      return QuantResonanceReport(symbol: symbol, market: widget.capital.selectedQuantMarket);
+    }
+  }
+
+  Future<void> _handleToggleMarketStrategy(String market, String strategyId, bool enabled) async {
+    try {
+      await widget.capital.toggleMarketStrategy(market, strategyId, enabled);
+      widget.onShowToast(enabled ? '已在 $market 并发启用策略 $strategyId' : '已在 $market 暂停策略 $strategyId');
+    } catch (e) {
+      widget.onShowToast('切换策略失败：$e');
+    }
+  }
+
+  Future<void> _handleProposeIntent({
+    required String accountId,
+    required String symbol,
+    required String side,
+    required double refPrice,
+    required double stopLoss,
+    String rationale = '',
+  }) async {
+    try {
+      final created = await widget.capital.proposeOrderIntent(
+        accountId: accountId,
+        symbol: symbol,
+        side: side,
+        refPrice: refPrice,
+        stopLoss: stopLoss,
+        rationale: rationale,
+      );
+      widget.onShowToast('已生成 5m TTL 审批单：${created.symbol} 数量 ${created.qty}');
+    } catch (e) {
+      widget.onShowToast('风控护栏拦截：$e');
+    }
+  }
+
+  bool _accountMatchesMarket(QuantAccountInfo acc, String market) => switch (market) {
+        'CN' => acc.accountId == 'cn_shadow',
+        'HK' || 'US' => acc.accountId == 'futu_sim',
+        'CRYPTO' => acc.accountId == 'okx_paper',
+        _ => true,
+      };
+
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
@@ -278,6 +407,120 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final closedTradesCard = _buildRecentTradesCard(context, data);
     final logsCard = _buildLiveLogsCard(context, data);
     final strategiesCard = _buildStrategiesCard(context, data.strategies, pol);
+    final platformSnap = cap.quantPlatform;
+    final selectedMkt = cap.selectedQuantMarket;
+    final filteredAccounts = platformSnap == null
+        ? const <QuantAccountInfo>[]
+        : platformSnap.accounts.where((a) => _accountMatchesMarket(a, selectedMkt)).toList();
+    final filteredIntents = platformSnap == null
+        ? const <QuantOrderIntent>[]
+        : platformSnap.pendingIntents
+            .where((it) => selectedMkt == 'ALL' || it.market == selectedMkt)
+            .toList();
+    final filteredEod = cap.quantEodReports
+        .where((r) =>
+            selectedMkt == 'ALL' ||
+            (selectedMkt == 'CN' && r.accountId == 'cn_shadow') ||
+            ((selectedMkt == 'HK' || selectedMkt == 'US') && r.accountId == 'futu_sim') ||
+            (selectedMkt == 'CRYPTO' && r.accountId == 'okx_paper'))
+        .toList();
+    final filteredSignalsPayload = cap.quantSignals == null
+        ? null
+        : QuantSignalsPayload(
+            horizonDays: cap.quantSignals!.horizonDays,
+            leaderboard: cap.quantSignals!.leaderboard,
+            signals: cap.quantSignals!.signals
+                .where((s) => selectedMkt == 'ALL' || s.market == selectedMkt)
+                .toList(),
+          );
+
+    final marketSwitcher = Row(
+      children: [
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: CapitalSegmentedToggle<String>(
+              value: selectedMkt,
+              onChanged: cap.setQuantMarket,
+              options: const [
+                ('ALL', '全部总览'),
+                ('CN', 'A股'),
+                ('HK', '港股'),
+                ('US', '美股'),
+                ('CRYPTO', '加密'),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final overviewStrip = (selectedMkt == 'ALL' && platformSnap != null)
+        ? QuantMarketOverviewStrip(
+            snapshot: platformSnap,
+            onSelectMarket: cap.setQuantMarket,
+          )
+        : null;
+    final marketWorkspace = selectedMkt == 'ALL'
+        ? null
+        : QuantMarketWorkspaceCard(
+            market: selectedMkt,
+            isDesktop: widget.isDesktop,
+            busy: cap.mutatingQuant,
+            loadingResonance: cap.loadingResonance,
+            resonance: cap.lastResonance,
+            onSelectSymbol: (s) => unawaited(cap.loadSymbolQuote(s)),
+            onScanResonance: _handleScanResonance,
+            onProposeIntent: _handleProposeIntent,
+          );
+    final quoteCard = selectedMkt == 'ALL'
+        ? null
+        : SymbolMarketQuoteCard(
+            symbol: cap.selectedQuoteSymbol,
+            timeframe: cap.selectedBarTimeframe,
+            bars: cap.selectedSymbolBars,
+            loading: cap.loadingSymbolBars,
+            onChangeTimeframe: (tf) => unawaited(cap.loadSymbolQuote(cap.selectedQuoteSymbol, timeframe: tf)),
+            onRefresh: () => unawaited(cap.loadSymbolQuote(cap.selectedQuoteSymbol)),
+          );
+    final marketStrategyPanel = MarketStrategyPanel(
+      market: selectedMkt,
+      payload: cap.quantStrategies,
+      busy: cap.mutatingQuant,
+      isDesktop: widget.isDesktop,
+      onToggleStrategy: _handleToggleMarketStrategy,
+    );
+
+    final freshnessCard = platformSnap == null
+        ? null
+        : MarketFreshnessHeaderCard(
+            snapshot: platformSnap,
+            busy: cap.mutatingQuant,
+            isDesktop: widget.isDesktop,
+            onToggleSafeMode: _confirmUnlockSafeMode,
+            onReconcile: _handleReconcileNow,
+          );
+    final intentCard = platformSnap == null
+        ? null
+        : OrderIntentApprovalSection(
+            intents: filteredIntents,
+            busy: cap.mutatingQuant,
+            isDesktop: widget.isDesktop,
+            onApprove: _handleApproveIntent,
+            onReject: _handleRejectIntent,
+          );
+    final accountsCard = platformSnap == null
+        ? null
+        : MultiAccountLedgerCard(
+            accounts: filteredAccounts,
+            eodReports: filteredEod,
+          );
+    final forwardCard = ForwardWinRateCard(
+      payload: filteredSignalsPayload,
+      selectedHorizon: cap.signalHorizonDays,
+      onSelectHorizon: (d) => unawaited(cap.setSignalHorizon(d)),
+    );
+    final showCryptoSidecar = selectedMkt == 'ALL' || selectedMkt == 'CRYPTO';
 
     if (widget.isDesktop) {
       return Padding(
@@ -286,8 +529,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           children: [
             banner,
             const SizedBox(height: 8),
-            kpiRow,
-            const SizedBox(height: 10),
+            marketSwitcher,
+            const SizedBox(height: 8),
+            if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
+            if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
             Expanded(
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -299,11 +544,17 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _leftCtrl,
                         children: [
-                          tradesCard,
-                          const SizedBox(height: 10),
-                          logsCard,
-                          const SizedBox(height: 10),
-                          closedTradesCard,
+                          if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
+                          if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+                          if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+                          if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+                          if (showCryptoSidecar) ...[
+                            tradesCard,
+                            const SizedBox(height: 10),
+                            logsCard,
+                            const SizedBox(height: 10),
+                            closedTradesCard,
+                          ],
                         ],
                       ),
                     ),
@@ -316,9 +567,16 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _rightCtrl,
                         children: [
-                          signalsCard,
+                          if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+                          forwardCard,
                           const SizedBox(height: 10),
-                          strategiesCard,
+                          marketStrategyPanel,
+                          if (showCryptoSidecar) ...[
+                            const SizedBox(height: 10),
+                            signalsCard,
+                            const SizedBox(height: 10),
+                            strategiesCard,
+                          ],
                         ],
                       ),
                     ),
@@ -340,17 +598,30 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         children: [
           banner,
           const SizedBox(height: 8),
-          kpiRow,
+          marketSwitcher,
+          const SizedBox(height: 8),
+          if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
+          if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
+          if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+          if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
+          if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+          if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+          if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+          marketStrategyPanel,
           const SizedBox(height: 10),
-          tradesCard,
-          const SizedBox(height: 10),
-          logsCard,
-          const SizedBox(height: 10),
-          closedTradesCard,
-          const SizedBox(height: 10),
-          signalsCard,
-          const SizedBox(height: 10),
-          strategiesCard,
+          forwardCard,
+          if (showCryptoSidecar) ...[
+            const SizedBox(height: 10),
+            tradesCard,
+            const SizedBox(height: 10),
+            logsCard,
+            const SizedBox(height: 10),
+            closedTradesCard,
+            const SizedBox(height: 10),
+            signalsCard,
+            const SizedBox(height: 10),
+            strategiesCard,
+          ],
         ],
       ),
     );
