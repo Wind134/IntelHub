@@ -905,7 +905,15 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
             children: meta.presets.map((sym) {
               final active = _symbolCtrl.text.trim().toUpperCase() == sym;
               return ChoiceChip(
-                label: Text(sym, style: const TextStyle(fontSize: 11.5)),
+                label: Text(
+                  sym,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: active ? t.wSemiBold : t.wRegular,
+                    fontVariations: active ? t.varSemiBold : t.varRegular,
+                    color: t.textPrimary,
+                  ),
+                ),
                 selected: active,
                 onSelected: (_) {
                   setState(() {
@@ -938,7 +946,12 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                         labelText: '标准标的',
                         border: OutlineInputBorder(),
                       ),
-                      style: const TextStyle(fontSize: 12.5),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: t.wRegular,
+                        fontVariations: t.varRegular,
+                        color: t.textPrimary,
+                      ),
                     ),
                   ),
                   SizedBox(
@@ -951,7 +964,12 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                         labelText: '参考价',
                         border: OutlineInputBorder(),
                       ),
-                      style: const TextStyle(fontSize: 12.5),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: t.wRegular,
+                        fontVariations: t.varRegular,
+                        color: t.textPrimary,
+                      ),
                     ),
                   ),
                   SizedBox(
@@ -964,7 +982,12 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                         labelText: '硬止损',
                         border: OutlineInputBorder(),
                       ),
-                      style: const TextStyle(fontSize: 12.5),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: t.wRegular,
+                        fontVariations: t.varRegular,
+                        color: t.textPrimary,
+                      ),
                     ),
                   ),
                   if (widget.isDesktop) ...[
@@ -1016,7 +1039,12 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                       const SizedBox(width: 8),
                       Text(
                         '${rep.symbol} · 现价 ${rep.latestClose.toStringAsFixed(2)}',
-                        style: TextStyle(fontSize: 12.5, fontWeight: t.wSemiBold, color: t.textPrimary),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: t.wSemiBold,
+                          fontVariations: t.varSemiBold,
+                          color: t.textPrimary,
+                        ),
                       ),
                     ],
                   ),
@@ -1026,16 +1054,21 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                     runSpacing: 4,
                     children: [
                       Text('5m/30m/1d 样本: ${rep.barsCount5m}/${rep.barsCount30m}/${rep.barsCount1d}',
-                          style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
-                      Text('ATR: ${rep.atr.toStringAsFixed(2)}', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
-                      Text('ADX: ${rep.adx.toStringAsFixed(1)}', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                          style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.textSecondary)),
+                      Text('ATR: ${rep.atr.toStringAsFixed(2)}',
+                          style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.textSecondary)),
+                      Text('ADX: ${rep.adx.toStringAsFixed(1)}',
+                          style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.textSecondary)),
                       Text('建议止损: ${rep.suggestedStopLoss.toStringAsFixed(2)}',
-                          style: TextStyle(fontSize: 11.5, color: t.danger)),
+                          style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.danger)),
                     ],
                   ),
                   if (rep.reasons.isNotEmpty) ...[
                     const SizedBox(height: 4),
-                    Text(rep.reasons.join(' · '), style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                    Text(
+                      rep.reasons.join(' · '),
+                      style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.textSecondary),
+                    ),
                   ],
                 ],
               ),

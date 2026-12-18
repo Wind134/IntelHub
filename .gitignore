@@ -8,6 +8,12 @@ google-services.json
 *.keystore
 client/android/key.properties
 configs/config.yaml
+deploy/freqtrade/config.json
+deploy/freqtrade/config.*.json
+!deploy/freqtrade/*.example.json
+deploy/broker-futu/config.json
+deploy/broker-qmt/config.json
+*.lock
 *.pem
 *.key
 *.p12

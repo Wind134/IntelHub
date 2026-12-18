@@ -11,7 +11,7 @@ import signal
 import sys
 from typing import Any, Dict, Optional
 
-from futu_client import FutuBridge, SingleActiveLock
+from futu_client import FutuBridge, LiveFutuSDK, SingleActiveLock
 from quota_pool import QuotaExhaustedError, QuotaPool
 from snapshot_throttler import SnapshotThrottler
 from stop_watcher import SimulatedStopWatcher, WatchedPosition
@@ -171,11 +171,17 @@ def create_server(
     state: Optional[SidecarState] = None,
 ) -> ThreadingHTTPServer:
     if state is None:
+        enabled = os.getenv("FUTU_ENABLED", "false").strip().lower() == "true"
+        host = os.getenv("OPEND_HOST", "127.0.0.1")
+        port_num = int(os.getenv("OPEND_PORT", "11111"))
+        sdk = LiveFutuSDK(host, port_num) if enabled else None
         state = SidecarState(
             bridge=FutuBridge(
-                host=os.getenv("OPEND_HOST", "127.0.0.1"),
-                port=int(os.getenv("OPEND_PORT", "11111")),
+                host=host,
+                port=port_num,
                 trd_env=os.getenv("FUTU_TRD_ENV", "SIMULATE"),
+                sdk=sdk,
+                enabled=enabled,
             ),
             quota=QuotaPool(),
             throttler=SnapshotThrottler(),

@@ -255,6 +255,7 @@ void main() {
         {
           'market': 'CN',
           'active_strategy_id': 'CNFlowRotationTPlus1',
+          'active_strategy_ids': ['CNFlowRotationTPlus1'],
           'regime': {'regime': 'NEUTRAL', 'adx': 22.0, 'max_exposure_pct': 0.6},
           'crowding_stop_pct': 96.0,
           'crowding_trim_pct': 99.0,
@@ -262,6 +263,7 @@ void main() {
       ],
     });
 
+    bool? toggled;
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
@@ -307,7 +309,9 @@ void main() {
                   payload: payload,
                   busy: false,
                   isDesktop: false,
-                  onActivateStrategy: (_, __) async {},
+                  onToggleStrategy: (_, __, enabled) async {
+                    toggled = enabled;
+                  },
                 ),
               ],
             ),
@@ -319,7 +323,10 @@ void main() {
     expect(find.text('标的行情走势 · CN:600519.SH'), findsOneWidget);
     expect(find.text('1522.00'), findsOneWidget);
     expect(find.text('A 股主力资金轮动 · T+1 波段'), findsOneWidget);
-    expect(find.text('当前生效'), findsOneWidget);
+    expect(find.text('运行中'), findsOneWidget);
+    await tester.tap(find.text('暂停(CN)'));
+    await tester.pump();
+    expect(toggled, isFalse);
 
     await tester.tap(find.text('查看说明'));
     await tester.pumpAndSettle();

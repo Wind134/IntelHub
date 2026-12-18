@@ -90,7 +90,11 @@ class BrokerFutuTests(unittest.TestCase):
             def check_health(self):
                 return {"connected": True, "lv1_hk": True, "lv1_us": True, "captcha_required": False}
 
-        bridge = FutuBridge(trd_env="SIMULATE", sdk=MockSDK(), alert_fn=alerts.append)
+        bridge = FutuBridge(trd_env="SIMULATE", sdk=MockSDK(), enabled=True, alert_fn=alerts.append)
+        st_default_off = FutuBridge(sdk=MockSDK())
+        self.assertFalse(st_default_off.enabled)
+        self.assertIsNone(st_default_off.sdk)
+        self.assertFalse(st_default_off.live_mode().live_sdk_attached)
         state = SidecarState(
             bridge=bridge,
             quota=QuotaPool(),

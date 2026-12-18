@@ -890,6 +890,7 @@ class QuantMarketStrategySpec {
 class QuantMarketStrategyState {
   final String market;
   final String activeStrategyId;
+  final List<String> activeStrategyIds;
   final String regime;
   final double regimeAdx;
   final double maxExposurePct;
@@ -899,6 +900,7 @@ class QuantMarketStrategyState {
   const QuantMarketStrategyState({
     required this.market,
     required this.activeStrategyId,
+    this.activeStrategyIds = const [],
     this.regime = 'NEUTRAL',
     this.regimeAdx = 22.0,
     this.maxExposurePct = 0.6,
@@ -908,9 +910,15 @@ class QuantMarketStrategyState {
 
   factory QuantMarketStrategyState.fromJson(Map<String, dynamic> j) {
     final reg = j['regime'] is Map ? Map<String, dynamic>.from(j['regime'] as Map) : const <String, dynamic>{};
+    final single = (j['active_strategy_id'] as String?) ?? '';
+    final list = ((j['active_strategy_ids'] as List?) ?? const []).map((e) => e.toString()).toList();
+    if (list.isEmpty && single.isNotEmpty) {
+      list.add(single);
+    }
     return QuantMarketStrategyState(
       market: (j['market'] as String?) ?? '',
-      activeStrategyId: (j['active_strategy_id'] as String?) ?? '',
+      activeStrategyId: single.isNotEmpty ? single : (list.isNotEmpty ? list.first : ''),
+      activeStrategyIds: list,
       regime: (reg['regime'] as String?) ?? 'NEUTRAL',
       regimeAdx: (reg['adx'] as num?)?.toDouble() ?? 22.0,
       maxExposurePct: (reg['max_exposure_pct'] as num?)?.toDouble() ?? 0.6,

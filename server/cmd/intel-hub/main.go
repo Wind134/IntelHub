@@ -322,8 +322,15 @@ func runServe(args []string) {
 		}
 	}
 	quantGw := quant.NewGateway(srv.QuantService(), ledRepo, fg, barStore, cal)
-	if futuURL := strings.TrimSpace(os.Getenv("BROKER_FUTU_URL")); futuURL != "" {
-		quantGw.RegisterAdapter("futu", quant.NewHTTPBrokerAdapter("futu", futuURL, os.Getenv("BROKER_FUTU_TOKEN")))
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("BROKER_FUTU_ENABLED")), "true") {
+		if futuURL := strings.TrimSpace(os.Getenv("BROKER_FUTU_URL")); futuURL != "" {
+			quantGw.RegisterAdapter("futu", quant.NewHTTPBrokerAdapter("futu", futuURL, os.Getenv("BROKER_FUTU_TOKEN")))
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("BROKER_QMT_ENABLED")), "true") {
+		if qmtURL := strings.TrimSpace(os.Getenv("BROKER_QMT_URL")); qmtURL != "" {
+			quantGw.RegisterAdapter("qmt", quant.NewHTTPBrokerAdapter("qmt", qmtURL, os.Getenv("BROKER_QMT_TOKEN")))
+		}
 	}
 	if cfg.IsStandby() {
 		quantGw.SetHASafeMode(true, "node configured as standby read-only")

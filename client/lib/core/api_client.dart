@@ -1008,4 +1008,26 @@ class IntelApiClient {
     }
     return QuantMarketStrategyState.fromJson(_decodeJsonObject(resp));
   }
+
+  Future<QuantMarketStrategyState> toggleMarketStrategy(
+    String market,
+    String strategyId,
+    bool enabled,
+  ) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/strategies/toggle'),
+          headers: _headers,
+          body: jsonEncode({
+            'market': market.trim().toUpperCase(),
+            'strategy_id': strategyId.trim(),
+            'enabled': enabled,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantMarketStrategyState.fromJson(_decodeJsonObject(resp));
+  }
 }

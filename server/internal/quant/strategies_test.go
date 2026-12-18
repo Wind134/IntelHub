@@ -10,10 +10,10 @@ import (
 	"intel-hub/internal/store"
 )
 
-func TestMarketStrategyCatalogAndPersistence(t *testing.T) {
+func TestMarketStrategyCatalogAndConcurrentActivation(t *testing.T) {
 	cat := MarketStrategyCatalog()
-	if len(cat) < 5 {
-		t.Fatalf("expected >= 5 strategy templates, got %d", len(cat))
+	if len(cat) != 14 {
+		t.Fatalf("expected 14 curated strategy templates, got %d", len(cat))
 	}
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "strat.db"))
@@ -28,17 +28,23 @@ func TestMarketStrategyCatalogAndPersistence(t *testing.T) {
 	ctx := context.Background()
 
 	// Incompatible strategy for CRYPTO must fail cleanly
-	if _, err := gw.SetMarketStrategy(ctx, "CRYPTO", "CNFlowRotationTPlus1"); err == nil {
+	if _, err := gw.ToggleMarketStrategy(ctx, "CRYPTO", "CNFlowRotationTPlus1", true); err == nil {
 		t.Fatalf("expected incompatibility error assigning CN strategy to CRYPTO")
 	}
 
-	// Switch US strategy and verify persistence across reads
-	updated, err := gw.SetMarketStrategy(ctx, "US", "AICatalystPullbackAlpha")
-	if err != nil || updated.ActiveStrategyID != "AICatalystPullbackAlpha" {
-		t.Fatalf("unexpected SetMarketStrategy result: %+v err=%v", updated, err)
+	// Enable multiple strategies concurrently on US market
+	if _, err := gw.ToggleMarketStrategy(ctx, "US", "USVolSqueezeBreakout", true); err != nil {
+		t.Fatalf("toggle enable USVolSqueezeBreakout failed: %v", err)
 	}
-	states := gw.ListMarketStrategyStates(ctx, "US")
-	if len(states) != 1 || states[0].ActiveStrategyID != "AICatalystPullbackAlpha" {
-		t.Fatalf("expected persisted US strategy AICatalystPullbackAlpha, got %+v", states)
+	if _, err := gw.ToggleMarketStrategy(ctx, "US", "AICatalystPullbackAlpha", true); err != nil {
+		t.Fatalf("toggle enable AICatalystPullbackAlpha failed: %v", err)
+	}
+	// Disable one of the defaults and verify remaining concurrent IDs
+	updated, err := gw.ToggleMarketStrategy(ctx, "US", "HKUSAdxMomentumSwing", false)
+	if err != nil {
+		t.Fatalf("toggle disable HKUSAdxMomentumSwing failed: %v", err)
+	}
+	if len(updated.ActiveStrategyIDs) != 3 {
+		t.Fatalf("expected 3 concurrent US strategies active, got %+v", updated.ActiveStrategyIDs)
 	}
 }

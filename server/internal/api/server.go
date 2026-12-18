@@ -568,6 +568,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/quant/reconcile", s.auth(s.handleQuantReconcile))
 		mux.HandleFunc("GET /api/v1/quant/strategies", s.auth(s.handleGetQuantStrategies))
 		mux.HandleFunc("PATCH /api/v1/quant/strategies", s.auth(s.handleSetQuantStrategy))
+		mux.HandleFunc("POST /api/v1/quant/strategies/toggle", s.auth(s.handleToggleQuantStrategy))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -2109,14 +2110,37 @@ func (s *Server) handleGetQuantStrategies(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleSetQuantStrategy(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Market     string `json:"market"`
-		StrategyID string `json:"strategy_id"`
+		Market      string   `json:"market"`
+		StrategyID  string   `json:"strategy_id"`
+		StrategyIDs []string `json:"strategy_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	st, err := s.quantGw.SetMarketStrategy(r.Context(), req.Market, req.StrategyID)
+	ids := req.StrategyIDs
+	if len(ids) == 0 && strings.TrimSpace(req.StrategyID) != "" {
+		ids = []string{req.StrategyID}
+	}
+	st, err := s.quantGw.SetMarketStrategies(r.Context(), req.Market, ids)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleToggleQuantStrategy(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Market     string `json:"market"`
+		StrategyID string `json:"strategy_id"`
+		Enabled    bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	st, err := s.quantGw.ToggleMarketStrategy(r.Context(), req.Market, req.StrategyID, req.Enabled)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

@@ -327,4 +327,12 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	if rrStratSet.Code != http.StatusOK {
 		t.Fatalf("expected 200 on strategies PATCH, got %d %s", rrStratSet.Code, rrStratSet.Body.String())
 	}
+	rrStratToggle := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/strategies/toggle", token, map[string]any{
+		"market":      "CN",
+		"strategy_id": "CNETFMomentumRotation",
+		"enabled":     true,
+	})
+	if rrStratToggle.Code != http.StatusOK {
+		t.Fatalf("expected 200 on strategies/toggle POST, got %d %s", rrStratToggle.Code, rrStratToggle.Body.String())
+	}
 }

@@ -494,6 +494,20 @@ class CapitalStore extends ChangeNotifier {
     }
   }
 
+  Future<void> toggleMarketStrategy(String market, String strategyId, bool enabled) async {
+    mutatingQuant = true;
+    _safeNotify();
+    try {
+      await api.toggleMarketStrategy(market, strategyId, enabled);
+      quantStrategies = await api.fetchQuantStrategies();
+    } finally {
+      if (!_disposed) {
+        mutatingQuant = false;
+        _safeNotify();
+      }
+    }
+  }
+
   Future<QuantResonanceReport> queryResonance(String symbol) async {
     loadingResonance = true;
     _safeNotify();

@@ -293,10 +293,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     }
   }
 
-  Future<void> _handleActivateMarketStrategy(String market, String strategyId) async {
+  Future<void> _handleToggleMarketStrategy(String market, String strategyId, bool enabled) async {
     try {
-      await widget.capital.activateMarketStrategy(market, strategyId);
-      widget.onShowToast('已将 $market 市场策略切换为 $strategyId');
+      await widget.capital.toggleMarketStrategy(market, strategyId, enabled);
+      widget.onShowToast(enabled ? '已在 $market 并发启用策略 $strategyId' : '已在 $market 暂停策略 $strategyId');
     } catch (e) {
       widget.onShowToast('切换策略失败：$e');
     }
@@ -488,7 +488,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
       payload: cap.quantStrategies,
       busy: cap.mutatingQuant,
       isDesktop: widget.isDesktop,
-      onActivateStrategy: _handleActivateMarketStrategy,
+      onToggleStrategy: _handleToggleMarketStrategy,
     );
 
     final freshnessCard = platformSnap == null
