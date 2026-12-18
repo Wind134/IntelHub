@@ -76,6 +76,24 @@ def to_futu_code(canonical_symbol: str) -> str:
     return raw
 
 
+def from_futu_code(symbol: str) -> str:
+    """Converts Futu native `HK.00700` / `US.AAPL` / `SH.600519` back to canonical symbols."""
+    raw = symbol.strip().upper()
+    if ":" in raw:
+        return raw
+    if "." in raw:
+        prefix, code = raw.split(".", 1)
+        if prefix == "HK":
+            if code.isdigit():
+                code = code.zfill(5)
+            return f"HK:{code}.HK"
+        if prefix == "US":
+            return f"US:{code}.US"
+        if prefix in ("SH", "SZ"):
+            return f"CN:{code}.{prefix}"
+    return raw
+
+
 class LiveFutuSDK:
     """Official py-futu-api wrapper; instantiated ONLY when FUTU_ENABLED=true."""
 
@@ -154,7 +172,8 @@ class LiveFutuSDK:
                 for _, row in pdata.iterrows():
                     qty = float(row["qty"])
                     if qty > 0:
-                        positions[str(row["code"])] = qty
+                        canon = from_futu_code(str(row["code"]))
+                        positions[canon] = positions.get(canon, 0.0) + qty
         return equity, positions
 
 
@@ -184,28 +203,31 @@ class FutuBridge:
 
     def live_mode(self) -> TrdEnvStatus:
         """Reports actual active TrdEnv and dry_run flag for Go Gateway TrdEnv enforcement."""
-        connected = True
-        lv1_hk = True
-        lv1_us = True
+        connected = False
+        lv1_hk = False
+        lv1_us = False
         captcha = False
         err_msg = ""
 
-        if self.sdk is not None and hasattr(self.sdk, "check_health"):
-            try:
-                info = self.sdk.check_health()
-                connected = bool(info.get("connected", True))
-                lv1_hk = bool(info.get("lv1_hk", True))
-                lv1_us = bool(info.get("lv1_us", True))
-                captcha = bool(info.get("captcha_required", False))
-                if not connected or captcha:
-                    err_msg = "OpenD disconnected or captcha triggered"
+        if self.sdk is not None:
+            if hasattr(self.sdk, "check_health"):
+                try:
+                    info = self.sdk.check_health()
+                    connected = bool(info.get("connected", True))
+                    lv1_hk = bool(info.get("lv1_hk", True))
+                    lv1_us = bool(info.get("lv1_us", True))
+                    captcha = bool(info.get("captcha_required", False))
+                    if not connected or captcha:
+                        err_msg = "OpenD disconnected or captcha triggered"
+                        if self.alert_fn:
+                            self.alert_fn(err_msg)
+                except Exception as exc:  # pragma: no cover - defensive
+                    connected = False
+                    err_msg = str(exc)
                     if self.alert_fn:
-                        self.alert_fn(err_msg)
-            except Exception as exc:  # pragma: no cover - defensive
-                connected = False
-                err_msg = str(exc)
-                if self.alert_fn:
-                    self.alert_fn(f"OpenD health check error: {exc}")
+                        self.alert_fn(f"OpenD health check error: {exc}")
+            else:
+                connected = True
 
         return TrdEnvStatus(
             dry_run=(self.trd_env != "REAL"),
@@ -252,5 +274,10 @@ class FutuBridge:
 
     def fetch_account_state(self) -> Tuple[float, Dict[str, float]]:
         if self.sdk is not None and hasattr(self.sdk, "fetch_account_state"):
-            return self.sdk.fetch_account_state(trd_env=self.trd_env)
+            equity, raw_pos = self.sdk.fetch_account_state(trd_env=self.trd_env)
+            norm_pos: Dict[str, float] = {}
+            for k, qty in (raw_pos or {}).items():
+                canon = from_futu_code(str(k))
+                norm_pos[canon] = norm_pos.get(canon, 0.0) + float(qty)
+            return float(equity), norm_pos
         return self._sim_equity, dict(self._sim_positions)

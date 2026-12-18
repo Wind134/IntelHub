@@ -7,7 +7,7 @@ HERE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from collector import EdgeCollector
+from collector import EdgeCollector, parse_symbols, run_loop
 from providers import CNDataRouter, RateLimitError
 from spool import DiskRingSpool
 
@@ -74,6 +74,32 @@ class EdgeCollectorTests(unittest.TestCase):
                     [b["close_time_ms"] for b in pushed],
                     sorted(b["close_time_ms"] for b in pushed),
                 )
+            finally:
+                spool.close()
+
+    def test_parse_symbols_and_run_loop_cycles(self) -> None:
+        self.assertEqual(
+            parse_symbols(" cn:600519.sh, CN:300750.SZ ; cn:510300.sh "),
+            ["CN:600519.SH", "CN:300750.SZ", "CN:510300.SH"],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            spool = DiskRingSpool(os.path.join(tmp, "loop_spool.db"), max_rows=50)
+            try:
+                router = CNDataRouter(lambda syms: [])
+                ec = EdgeCollector(router, spool, push_fn=lambda bars: len(bars))
+                logs = []
+                sleeps = []
+                cycles = run_loop(
+                    ec,
+                    ["CN:600519.SH"],
+                    interval_sec=5.0,
+                    max_cycles=2,
+                    sleep_fn=sleeps.append,
+                    log_fn=logs.append,
+                )
+                self.assertEqual(cycles, 2)
+                self.assertEqual(len(logs), 2)
+                self.assertEqual(sleeps, [5.0])
             finally:
                 spool.close()
 

@@ -3,7 +3,7 @@ import os
 import sys
 import threading
 import unittest
-from urllib import request
+from urllib import error, request
 
 HERE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if HERE not in sys.path:
@@ -46,6 +46,40 @@ class BrokerQmtTests(unittest.TestCase):
             )
             self.assertEqual(code, 200)
             self.assertTrue(ord_res["broker_order_id"].startswith("QMT-SIM-"))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_qmt_offline_health_and_fail_closed_auth(self) -> None:
+        bridge = QmtBridge(trd_env="SIMULATE", sdk=object(), enabled=False)
+        self.assertFalse(bridge.live_mode().connected)
+
+        srv = create_server("127.0.0.1", 0, bridge=bridge, bearer_token="")
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                h = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(h["ok"])
+                self.assertFalse(h["trd_env"]["connected"])
+
+            with self.assertRaises(error.HTTPError) as ctx:
+                request.urlopen(f"http://127.0.0.1:{port}/trd-env", timeout=5)
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+
+            req = request.Request(
+                f"http://127.0.0.1:{port}/orders/limit",
+                data=b'{"symbol":"CN:600519.SH","qty":100,"limit_price":1500}',
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(error.HTTPError) as ctx2:
+                request.urlopen(req, timeout=5)
+            self.assertEqual(ctx2.exception.code, 401)
+            ctx2.exception.close()
         finally:
             srv.shutdown()
             srv.server_close()

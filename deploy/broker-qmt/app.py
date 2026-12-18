@@ -31,11 +31,13 @@ def create_server(
         )
         bridge = QmtBridge(trd_env=os.getenv("QMT_TRD_ENV", "SIMULATE"), sdk=sdk, enabled=enabled)
     token = (os.getenv("BROKER_QMT_TOKEN", "") if bearer_token is None else bearer_token).strip()
+    if bridge.enabled and not token:
+        raise ValueError("BROKER_QMT_TOKEN must be set when QMT_ENABLED=true")
 
     class Handler(BaseHTTPRequestHandler):
         def _authorized(self) -> bool:
             if not token:
-                return True
+                return False
             hdr = self.headers.get("Authorization", "")
             return hmac.compare_digest(hdr.encode("utf-8"), f"Bearer {token}".encode("utf-8"))
 
@@ -52,7 +54,8 @@ def create_server(
 
         def do_GET(self) -> None:
             if self.path == "/health":
-                self._send_json(200, {"ok": True, "trd_env": asdict(bridge.live_mode())})
+                st = bridge.live_mode()
+                self._send_json(200, {"ok": st.connected if st.enabled else True, "trd_env": asdict(st)})
                 return
             if not self._authorized():
                 self._send_json(401, {"error": "unauthorized"})

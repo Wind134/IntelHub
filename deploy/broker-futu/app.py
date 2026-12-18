@@ -37,7 +37,7 @@ def make_handler(state: SidecarState):
     class SidecarHandler(BaseHTTPRequestHandler):
         def _authorized(self) -> bool:
             if not state.bearer_token:
-                return True
+                return False
             hdr = self.headers.get("Authorization", "")
             expected = f"Bearer {state.bearer_token}"
             return hmac.compare_digest(hdr.encode("utf-8"), expected.encode("utf-8"))
@@ -66,7 +66,7 @@ def make_handler(state: SidecarState):
                 self._send_json(
                     200,
                     {
-                        "ok": st.opend_connected and not st.captcha_required,
+                        "ok": (st.opend_connected and not st.captcha_required) if st.enabled else True,
                         "trd_env": asdict(st),
                         "quota": asdict(state.quota.status()),
                         "watched_stops": len(state.stop_watcher.list_watched()),
@@ -172,13 +172,16 @@ def create_server(
 ) -> ThreadingHTTPServer:
     if state is None:
         enabled = os.getenv("FUTU_ENABLED", "false").strip().lower() == "true"
-        host = os.getenv("OPEND_HOST", "127.0.0.1")
-        port_num = int(os.getenv("OPEND_PORT", "11111"))
-        sdk = LiveFutuSDK(host, port_num) if enabled else None
+        token = os.getenv("BROKER_FUTU_TOKEN", "").strip()
+        if enabled and not token:
+            raise ValueError("BROKER_FUTU_TOKEN must be set when FUTU_ENABLED=true")
+        opend_host = os.getenv("OPEND_HOST", "127.0.0.1")
+        opend_port = int(os.getenv("OPEND_PORT", "11111"))
+        sdk = LiveFutuSDK(opend_host, opend_port) if enabled else None
         state = SidecarState(
             bridge=FutuBridge(
-                host=host,
-                port=port_num,
+                host=opend_host,
+                port=opend_port,
                 trd_env=os.getenv("FUTU_TRD_ENV", "SIMULATE"),
                 sdk=sdk,
                 enabled=enabled,
@@ -186,7 +189,7 @@ def create_server(
             quota=QuotaPool(),
             throttler=SnapshotThrottler(),
             stop_watcher=SimulatedStopWatcher(),
-            bearer_token=os.getenv("BROKER_FUTU_TOKEN", ""),
+            bearer_token=token,
         )
     return ThreadingHTTPServer((host, port), make_handler(state))
 

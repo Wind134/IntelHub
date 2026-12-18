@@ -21,9 +21,11 @@ var (
 	ErrHASafeModeActive = errors.New("HA-SafeMode blocks opening new positions on standby node")
 	ErrAccountFrozen    = errors.New("account frozen due to reconciliation drift")
 	ErrTrdEnvMismatch   = errors.New("sidecar TrdEnv/dry_run mismatches DryRunOnly risk policy")
-	ErrReverseConflict  = errors.New("reverse position conflict: close existing opposite side first")
-	ErrIntentExpired    = errors.New("order intent approval TTL expired")
-	ErrSlippageExceeded = errors.New("current price drifted beyond max allowed slippage")
+	ErrReverseConflict            = errors.New("reverse position conflict: close existing opposite side first")
+	ErrIntentExpired              = errors.New("order intent approval TTL expired")
+	ErrSlippageExceeded           = errors.New("current price drifted beyond max allowed slippage")
+	ErrMarketPriceStale           = errors.New("latest market bar stale or missing for live approval")
+	ErrInstrumentMetadataRequired = errors.New("instrument lot_size metadata required before buying")
 )
 
 // BrokerAdapter abstracts execution sidecars (broker-futu, freqtrade, or shadow ledger).
@@ -392,11 +394,24 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 		return ledger.OrderIntent{}, err
 	}
 	if inst == nil {
+		defaultLot := 1.0
+		switch mkt {
+		case market.MarketCN:
+			defaultLot = 100.0
+		case market.MarketHK:
+			if side == "BUY" {
+				return ledger.OrderIntent{}, fmt.Errorf("%w: %s (register real HK board lot in q_instruments first)", ErrInstrumentMetadataRequired, canonSym)
+			}
+		case market.MarketUS:
+			defaultLot = 1.0
+		case market.MarketCrypto:
+			defaultLot = 0.001
+		}
 		inst = &market.Instrument{
 			Symbol:    canonSym,
 			Market:    mkt,
 			Code:      code,
-			LotSize:   1,
+			LotSize:   defaultLot,
 			PriceStep: 0.01,
 			Currency:  market.DefaultCurrency(mkt),
 		}
@@ -569,7 +584,30 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 	}
 
 	if currentPrice <= 0 {
-		currentPrice = intent.RefPrice
+		maxAge := market.DefaultStockFreshTTL
+		if intent.Market == market.MarketCrypto {
+			maxAge = market.DefaultCryptoFreshTTL
+		}
+		if g.freshness != nil {
+			maxAge = g.freshness.TTLFor(intent.Market)
+		}
+		var bar market.Bar
+		var hasBar bool
+		if g.bars != nil {
+			bar, hasBar = g.bars.LatestBar(intent.Symbol)
+		}
+		if hasBar && bar.Close > 0 {
+			age := now.Sub(time.UnixMilli(bar.CloseTimeMS))
+			if acc.TrdEnv == "REAL" && age > maxAge {
+				return *intent, fmt.Errorf("%w: %s bar age=%ds > %ds",
+					ErrMarketPriceStale, intent.Symbol, int64(age.Seconds()), int64(maxAge.Seconds()))
+			}
+			currentPrice = bar.Close
+		} else if acc.TrdEnv == "REAL" {
+			return *intent, fmt.Errorf("%w: no live 1m bar for %s", ErrMarketPriceStale, intent.Symbol)
+		} else {
+			currentPrice = intent.RefPrice
+		}
 	}
 	driftPct := math.Abs(currentPrice-intent.RefPrice) / intent.RefPrice * 100.0
 	if driftPct > intent.MaxSlippagePct {

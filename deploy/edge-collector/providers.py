@@ -79,3 +79,120 @@ def _ensure_unadjusted(bars: List[Dict[str, Any]], source: str) -> List[Dict[str
         item.setdefault("source", source)
         out.append(item)
     return out
+
+
+def _strip_cn_prefix(sym: str) -> str:
+    raw = sym.strip().upper()
+    if raw.startswith("CN:"):
+        raw = raw.split(":", 1)[1]
+    return raw
+
+
+def _to_baostock_code(sym: str) -> str:
+    body = _strip_cn_prefix(sym)
+    if "." in body:
+        code, exch = body.split(".", 1)
+        return f"{exch.lower()}.{code}"
+    return body
+
+
+def make_akshare_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # pragma: no cover
+    """Returns a lazy AKShare 1m raw unadjusted provider callable for CN-Edge."""
+    from datetime import datetime, timezone
+
+    def _fetch(symbols: List[str]) -> List[Dict[str, Any]]:
+        try:
+            import akshare as ak  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("akshare not installed") from exc
+
+        bars: List[Dict[str, Any]] = []
+        for sym in symbols:
+            body = _strip_cn_prefix(sym)
+            code = body.split(".", 1)[0]
+            try:
+                df = ak.stock_zh_a_hist_min_em(symbol=code, period="1", adjust="")
+            except Exception as exc:
+                msg = str(exc).lower()
+                if "429" in msg or "rate" in msg or "freq" in msg:
+                    raise RateLimitError(f"akshare throttled: {exc}") from exc
+                raise
+            if df is None or len(df) == 0:
+                continue
+            row = df.iloc[-1]
+            ts_str = str(row.get("时间", ""))
+            dt = datetime.fromisoformat(ts_str).replace(tzinfo=timezone.utc) if ts_str else datetime.now(timezone.utc)
+            bars.append(
+                {
+                    "symbol": f"CN:{body}",
+                    "timeframe": "1m",
+                    "close_time_ms": int(dt.timestamp() * 1000),
+                    "open": float(row["开盘"]),
+                    "high": float(row["最高"]),
+                    "low": float(row["最低"]),
+                    "close": float(row["收盘"]),
+                    "volume": float(row.get("成交量", 0.0) or 0.0),
+                    "turnover": float(row.get("成交额", 0.0) or 0.0),
+                    "adjusted": False,
+                    "source": "akshare",
+                }
+            )
+        return bars
+
+    return _fetch
+
+
+def make_baostock_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # pragma: no cover
+    """Returns a lazy BaoStock unadjusted fallback provider callable for CN-Edge."""
+    from datetime import datetime, timezone
+
+    def _fetch(symbols: List[str]) -> List[Dict[str, Any]]:
+        try:
+            import baostock as bs  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("baostock not installed") from exc
+
+        lg = bs.login()
+        if lg.error_code != "0":
+            raise RuntimeError(f"baostock login failed: {lg.error_msg}")
+        bars: List[Dict[str, Any]] = []
+        try:
+            today = datetime.now().strftime("%Y-%m-%d")
+            for sym in symbols:
+                body = _strip_cn_prefix(sym)
+                bs_code = _to_baostock_code(sym)
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    "date,time,open,high,low,close,volume,amount",
+                    start_date=today,
+                    end_date=today,
+                    frequency="5",
+                    adjustflag="3",
+                )
+                rows = []
+                while rs.error_code == "0" and rs.next():
+                    rows.append(rs.get_row_data())
+                if not rows:
+                    continue
+                last = rows[-1]
+                dt = datetime.strptime(last[1][:14], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+                bars.append(
+                    {
+                        "symbol": f"CN:{body}",
+                        "timeframe": "1m",
+                        "close_time_ms": int(dt.timestamp() * 1000),
+                        "open": float(last[2]),
+                        "high": float(last[3]),
+                        "low": float(last[4]),
+                        "close": float(last[5]),
+                        "volume": float(last[6] or 0.0),
+                        "turnover": float(last[7] or 0.0),
+                        "adjusted": False,
+                        "source": "baostock",
+                    }
+                )
+        finally:
+            bs.logout()
+        return bars
+
+    return _fetch

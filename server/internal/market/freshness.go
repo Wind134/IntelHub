@@ -84,6 +84,13 @@ func (g *FreshnessGuard) ttlFor(m Market) time.Duration {
 	return g.stockTTL
 }
 
+// TTLFor returns the configured freshness threshold for the given market.
+func (g *FreshnessGuard) TTLFor(m Market) time.Duration {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.ttlFor(m)
+}
+
 // RecordTick updates the liveness timestamp strictly for the target market.
 func (g *FreshnessGuard) RecordTick(m Market, symbol string, at time.Time) {
 	if m == "" {

@@ -98,7 +98,7 @@ class QmtBridge:
             dry_run=(self.trd_env != "REAL"),
             trd_env=self.trd_env,
             enabled=self.enabled,
-            connected=True,
+            connected=(self.sdk is not None),
         )
 
     def submit_limit_order(self, intent: dict) -> str:

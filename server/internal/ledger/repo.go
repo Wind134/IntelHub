@@ -190,6 +190,30 @@ CREATE INDEX IF NOT EXISTS idx_q_eod_date ON q_eod_reports(report_date DESC);
 			return fmt.Errorf("seed account %s: %w", a.AccountID, err)
 		}
 	}
+
+	instSeeds := []market.Instrument{
+		{Symbol: "CN:600519.SH", Market: market.MarketCN, Code: "600519.SH", Name: "贵州茅台", LotSize: 100, PriceStep: 0.01, Currency: "RMB"},
+		{Symbol: "CN:300750.SZ", Market: market.MarketCN, Code: "300750.SZ", Name: "宁德时代", LotSize: 100, PriceStep: 0.01, Currency: "RMB"},
+		{Symbol: "CN:510300.SH", Market: market.MarketCN, Code: "510300.SH", Name: "沪深300ETF", LotSize: 100, PriceStep: 0.001, Currency: "RMB"},
+		{Symbol: "HK:00700.HK", Market: market.MarketHK, Code: "00700.HK", Name: "腾讯控股", LotSize: 100, PriceStep: 0.2, Currency: "HKD"},
+		{Symbol: "HK:09988.HK", Market: market.MarketHK, Code: "09988.HK", Name: "阿里巴巴-W", LotSize: 100, PriceStep: 0.1, Currency: "HKD"},
+		{Symbol: "HK:03690.HK", Market: market.MarketHK, Code: "03690.HK", Name: "美团-W", LotSize: 100, PriceStep: 0.1, Currency: "HKD"},
+		{Symbol: "US:AAPL.US", Market: market.MarketUS, Code: "AAPL.US", Name: "Apple", LotSize: 1, PriceStep: 0.01, Currency: "USD"},
+		{Symbol: "US:NVDA.US", Market: market.MarketUS, Code: "NVDA.US", Name: "NVIDIA", LotSize: 1, PriceStep: 0.01, Currency: "USD"},
+		{Symbol: "US:SPY.US", Market: market.MarketUS, Code: "SPY.US", Name: "SPDR S&P 500 ETF", LotSize: 1, PriceStep: 0.01, Currency: "USD"},
+		{Symbol: "CRYPTO:BTC/USDT", Market: market.MarketCrypto, Code: "BTC/USDT", Name: "Bitcoin", LotSize: 0.001, PriceStep: 0.1, Currency: "USDT"},
+		{Symbol: "CRYPTO:ETH/USDT", Market: market.MarketCrypto, Code: "ETH/USDT", Name: "Ethereum", LotSize: 0.01, PriceStep: 0.01, Currency: "USDT"},
+		{Symbol: "CRYPTO:SOL/USDT", Market: market.MarketCrypto, Code: "SOL/USDT", Name: "Solana", LotSize: 0.1, PriceStep: 0.01, Currency: "USDT"},
+	}
+	for _, inst := range instSeeds {
+		_, err := r.st.WriteDB().Exec(`
+			INSERT OR IGNORE INTO q_instruments(symbol, market, code, name, lot_size, price_step, currency, min_order_notional, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?)
+		`, inst.Symbol, string(inst.Market), inst.Code, inst.Name, inst.LotSize, inst.PriceStep, inst.Currency, now)
+		if err != nil {
+			return fmt.Errorf("seed instrument %s: %w", inst.Symbol, err)
+		}
+	}
 	return nil
 }
 
@@ -616,6 +640,31 @@ func (r *Repo) VerifyAuditChain(ctx context.Context) (int, error) {
 	return count, rows.Err()
 }
 
+func normalizeBrokerSymbol(raw string) string {
+	if canon, _, _, err := market.NormalizeSymbol(raw); err == nil {
+		return canon
+	}
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	if parts := strings.SplitN(s, ".", 2); len(parts) == 2 {
+		prefix, code := parts[0], parts[1]
+		var candidate string
+		switch prefix {
+		case "HK":
+			candidate = "HK:" + code
+		case "US":
+			candidate = "US:" + code
+		case "SH", "SZ":
+			candidate = fmt.Sprintf("CN:%s.%s", code, prefix)
+		}
+		if candidate != "" {
+			if canon, _, _, err := market.NormalizeSymbol(candidate); err == nil {
+				return canon
+			}
+		}
+	}
+	return s
+}
+
 // ReconcileAccount compares local shadow ledger equity/positions against live broker state
 // and automatically freezes the account on any drift.
 func (r *Repo) ReconcileAccount(ctx context.Context, accountID string, brokerEquity float64, brokerPositions map[string]float64, equityTol float64) (ReconcileResult, error) {
@@ -643,13 +692,19 @@ func (r *Repo) ReconcileAccount(ctx context.Context, accountID string, brokerEqu
 		drifts = append(drifts, fmt.Sprintf("equity local=%.2f broker=%.2f", acc.Equity, brokerEquity))
 	}
 
+	normBroker := make(map[string]float64, len(brokerPositions))
+	for k, v := range brokerPositions {
+		canon := normalizeBrokerSymbol(k)
+		normBroker[canon] += v
+	}
+
 	seen := make(map[string]bool)
 	var keys []string
 	for k := range localQty {
 		seen[k] = true
 		keys = append(keys, k)
 	}
-	for k := range brokerPositions {
+	for k := range normBroker {
 		if !seen[k] {
 			keys = append(keys, k)
 		}
@@ -657,7 +712,7 @@ func (r *Repo) ReconcileAccount(ctx context.Context, accountID string, brokerEqu
 	sort.Strings(keys)
 	for _, sym := range keys {
 		lq := localQty[sym]
-		bq := brokerPositions[sym]
+		bq := normBroker[sym]
 		if math.Abs(lq-bq) > 1e-6 {
 			drifts = append(drifts, fmt.Sprintf("%s qty local=%.4f broker=%.4f", sym, lq, bq))
 		}

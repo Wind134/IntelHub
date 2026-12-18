@@ -232,3 +232,112 @@ func TestPhase0ApprovalTTLExpirationSlippageAndAuditChain(t *testing.T) {
 		t.Fatalf("VerifyAuditChain failed: %v", err)
 	}
 }
+
+func TestApproveIntentUsesLatestBarSlippageAndLotSafety(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 18, 14, 35, 0, 0, time.UTC)
+	gw, led, fg, svc, _ := setupPhase0Gateway(t, now)
+	fg.RecordTick(market.MarketUS, "US:AAPL.US", now.Add(-5*time.Second))
+
+	// 1. When currentPrice=0, ApproveIntent reads latest RAM bar and rejects slippage drift > 1%.
+	itSlip, err := gw.ProposeIntent(ctx, ProposeRequest{
+		IntentID:  "intent-ram-slip",
+		AccountID: "futu_sim",
+		Symbol:    "US:AAPL.US",
+		Side:      "BUY",
+		RefPrice:  100.0,
+		StopLoss:  98.0,
+	})
+	if err != nil {
+		t.Fatalf("ProposeIntent slippage test: %v", err)
+	}
+	_ = gw.bars.IngestBar(market.Bar{
+		Symbol:      "US:AAPL.US",
+		Timeframe:   "1m",
+		CloseTimeMS: now.Add(-10 * time.Second).UnixMilli(),
+		Open:        102.0,
+		High:        102.5,
+		Low:         101.8,
+		Close:       102.2,
+		Volume:      1000,
+	})
+	if _, err := gw.ApproveIntent(ctx, itSlip.IntentID, 0, "tester"); !errors.Is(err, ErrSlippageExceeded) {
+		t.Fatalf("expected ErrSlippageExceeded from latest RAM bar when currentPrice=0, got %v", err)
+	}
+
+	// 2. When live bar is within 1%, ApproveIntent fills at live bar close when currentPrice=0.
+	itOk, err := gw.ProposeIntent(ctx, ProposeRequest{
+		IntentID:  "intent-ram-ok",
+		AccountID: "futu_sim",
+		Symbol:    "US:AAPL.US",
+		Side:      "BUY",
+		RefPrice:  102.0,
+		StopLoss:  100.0,
+	})
+	if err != nil {
+		t.Fatalf("ProposeIntent ok test: %v", err)
+	}
+	filled, err := gw.ApproveIntent(ctx, itOk.IntentID, 0, "tester")
+	if err != nil || filled.Status != "FILLED" {
+		t.Fatalf("expected FILLED using fresh RAM bar, got status=%s err=%v", filled.Status, err)
+	}
+
+	// 3. REAL account requires non-stale bar when currentPrice=0.
+	_ = led.UpsertAccount(ctx, ledger.Account{
+		AccountID:    "futu_real",
+		Broker:       "futu",
+		TrdEnv:       "REAL",
+		BaseCurrency: "USD",
+		Equity:       50000,
+		Cash:         50000,
+	})
+	_, _ = svc.SavePolicy(ctx, RiskPolicy{DryRunOnly: false})
+	gw.RegisterAdapter("futu", &mockBrokerAdapter{name: "futu", dryRun: false, trdEnv: "REAL"})
+	fg.RecordTick(market.MarketUS, "US:NVDA.US", now.Add(-5*time.Second))
+	itReal, err := gw.ProposeIntent(ctx, ProposeRequest{
+		IntentID:  "intent-real-stale",
+		AccountID: "futu_real",
+		Symbol:    "US:NVDA.US",
+		Side:      "BUY",
+		RefPrice:  130.0,
+		StopLoss:  125.0,
+	})
+	if err != nil {
+		t.Fatalf("ProposeIntent REAL test: %v", err)
+	}
+	if _, err := gw.ApproveIntent(ctx, itReal.IntentID, 0, "tester"); !errors.Is(err, ErrMarketPriceStale) {
+		t.Fatalf("expected ErrMarketPriceStale for REAL account without RAM bar, got %v", err)
+	}
+
+	// 4. Unregistered HK BUY requires explicit instrument lot_size; unregistered CN BUY defaults to 100.
+	hkTime := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC) // 10:00 HKT / CST
+	gwAsia, _, fgAsia, _, _ := setupPhase0Gateway(t, hkTime)
+	fgAsia.RecordTick(market.MarketHK, "HK:00005.HK", hkTime.Add(-5*time.Second))
+	fgAsia.RecordTick(market.MarketCN, "CN:000001.SZ", hkTime.Add(-5*time.Second))
+
+	if _, err := gwAsia.ProposeIntent(ctx, ProposeRequest{
+		IntentID:  "hk-no-meta",
+		AccountID: "futu_sim",
+		Symbol:    "HK:00005.HK",
+		Side:      "BUY",
+		RefPrice:  70.0,
+		StopLoss:  68.0,
+	}); !errors.Is(err, ErrInstrumentMetadataRequired) {
+		t.Fatalf("expected ErrInstrumentMetadataRequired for unregistered HK symbol, got %v", err)
+	}
+
+	cnIt, err := gwAsia.ProposeIntent(ctx, ProposeRequest{
+		IntentID:  "cn-default-lot",
+		AccountID: "cn_shadow",
+		Symbol:    "CN:000001.SZ",
+		Side:      "BUY",
+		RefPrice:  10.0,
+		StopLoss:  9.5,
+	})
+	if err != nil {
+		t.Fatalf("ProposeIntent CN unregistered failed: %v", err)
+	}
+	if int(cnIt.Qty)%100 != 0 || cnIt.Qty < 100 {
+		t.Fatalf("expected CN qty multiple of 100 board lot, got %.2f", cnIt.Qty)
+	}
+}

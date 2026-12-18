@@ -73,7 +73,7 @@ func TestLedgerMigrateAuditChainAndReconciliation(t *testing.T) {
 		t.Fatalf("expected 2 PDT events, got %d err=%v", cnt, err)
 	}
 
-	// Reconciliation drift automatically freezes account and appends audit record
+	// Reconciliation accepts Futu-native broker symbol format (HK.00700) for HK:00700.HK without false freeze.
 	_ = repo.UpsertPosition(ctx, Position{
 		AccountID: "futu_sim",
 		Symbol:    "HK:00700.HK",
@@ -82,6 +82,16 @@ func TestLedgerMigrateAuditChainAndReconciliation(t *testing.T) {
 		Qty:       100,
 		AvgCost:   380,
 	})
+	recMatch, err := repo.ReconcileAccount(ctx, "futu_sim", 10000, map[string]float64{"HK.00700": 100}, 1.0)
+	if err != nil || !recMatch.Matched {
+		t.Fatalf("expected normalized HK.00700 == HK:00700.HK match, got %+v err=%v", recMatch, err)
+	}
+	accBeforeDrift, _ := repo.GetAccount(ctx, "futu_sim")
+	if accBeforeDrift == nil || accBeforeDrift.ReconcileFrozen {
+		t.Fatalf("expected futu_sim to remain unfrozen when broker reports HK.00700 matching local HK:00700.HK")
+	}
+
+	// Reconciliation drift automatically freezes account and appends audit record
 	rec, err := repo.ReconcileAccount(ctx, "futu_sim", 10000, map[string]float64{"HK:00700.HK": 200}, 1.0)
 	if err != nil || rec.Matched || !strings.Contains(rec.DriftSummary, "qty") {
 		t.Fatalf("expected position drift detection, got %+v err=%v", rec, err)

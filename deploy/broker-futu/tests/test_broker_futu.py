@@ -4,14 +4,14 @@ import sys
 import tempfile
 import threading
 import unittest
-from urllib import request
+from urllib import error, request
 
 HERE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from app import SidecarState, create_server
-from futu_client import FutuBridge, SingleActiveLock, SingleActiveLockError
+from futu_client import FutuBridge, SingleActiveLock, SingleActiveLockError, from_futu_code, to_futu_code
 from quota_pool import QuotaExhaustedError, QuotaPool
 from snapshot_throttler import SnapshotThrottler
 from stop_watcher import SimulatedStopWatcher
@@ -94,7 +94,11 @@ class BrokerFutuTests(unittest.TestCase):
         st_default_off = FutuBridge(sdk=MockSDK())
         self.assertFalse(st_default_off.enabled)
         self.assertIsNone(st_default_off.sdk)
-        self.assertFalse(st_default_off.live_mode().live_sdk_attached)
+        off_mode = st_default_off.live_mode()
+        self.assertFalse(off_mode.live_sdk_attached)
+        self.assertFalse(off_mode.opend_connected)
+        self.assertFalse(off_mode.lv1_hk)
+        self.assertFalse(off_mode.lv1_us)
         state = SidecarState(
             bridge=bridge,
             quota=QuotaPool(),
@@ -142,6 +146,62 @@ class BrokerFutuTests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertTrue(tick_res["triggered"])
             self.assertEqual(len(tick_res["orders"]), 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_futu_symbol_normalization_and_fail_closed_auth(self) -> None:
+        self.assertEqual(to_futu_code("HK:00700.HK"), "HK.00700")
+        self.assertEqual(from_futu_code("HK.00700"), "HK:00700.HK")
+        self.assertEqual(from_futu_code("HK.700"), "HK:00700.HK")
+        self.assertEqual(from_futu_code("US.AAPL"), "US:AAPL.US")
+        self.assertEqual(from_futu_code("SH.600519"), "CN:600519.SH")
+        self.assertEqual(from_futu_code("SZ.300750"), "CN:300750.SZ")
+
+        class FakeStateSDK:
+            def fetch_account_state(self, trd_env="SIMULATE"):
+                return 25000.0, {"HK.00700": 100.0, "US.AAPL": 5.0}
+
+        bridge = FutuBridge(trd_env="SIMULATE", sdk=FakeStateSDK(), enabled=True)
+        eq, pos = bridge.fetch_account_state()
+        self.assertEqual(eq, 25000.0)
+        self.assertEqual(pos, {"HK:00700.HK": 100.0, "US:AAPL.US": 5.0})
+
+        # Empty bearer_token must fail closed (401 on protected routes, /health still accessible)
+        off_bridge = FutuBridge(enabled=False)
+        state = SidecarState(
+            bridge=off_bridge,
+            quota=QuotaPool(),
+            throttler=SnapshotThrottler(),
+            stop_watcher=SimulatedStopWatcher(),
+            bearer_token="",
+        )
+        srv = create_server("127.0.0.1", 0, state=state)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                h = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(h["ok"])
+                self.assertFalse(h["trd_env"]["opend_connected"])
+
+            with self.assertRaises(error.HTTPError) as ctx:
+                request.urlopen(f"http://127.0.0.1:{port}/trd-env", timeout=5)
+            self.assertEqual(ctx.exception.code, 401)
+            ctx.exception.close()
+
+            req = request.Request(
+                f"http://127.0.0.1:{port}/orders/limit",
+                data=b'{"symbol":"HK:00700.HK","qty":100,"limit_price":400}',
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with self.assertRaises(error.HTTPError) as ctx2:
+                request.urlopen(req, timeout=5)
+            self.assertEqual(ctx2.exception.code, 401)
+            ctx2.exception.close()
         finally:
             srv.shutdown()
             srv.server_close()
