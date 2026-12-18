@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"intel-hub/internal/authguard"
 	"intel-hub/internal/capital"
 	"intel-hub/internal/config"
 	"intel-hub/internal/store"
@@ -124,5 +125,83 @@ func TestCapitalWebSecurityHeadersAndCSRFRejection(t *testing.T) {
 	h.ServeHTTP(postRR, postReq)
 	if postRR.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 Forbidden for cross-site POST, got %d %s", postRR.Code, postRR.Body.String())
+	}
+}
+
+func TestSharedAuthLimiterAcrossListenersAndCapitalLogoutRevocation(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "shared_auth.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Server.APIToken = "setup-secret-123"
+	user, err := st.CreateUserWithEmail(t.Context(), "alice", "Alice", "alice@example.com", "strongPass123")
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	lim := authguard.NewLoginLimiter()
+	srv := NewServer(cfg, st, NewHub(), nil, nil, nil, nil)
+	srv.SetAuthLimiter(lim)
+	mainHandler := srv.Handler()
+
+	webSrv := capital.NewWebServer(cfg, st, nil)
+	webSrv.SetAuthLimiter(lim)
+	var revokedUserID int64
+	var revokedToken string
+	webSrv.SetOnSessionRevoked(func(uid int64, rawTok string) {
+		revokedUserID = uid
+		revokedToken = rawTok
+		srv.RevokeSessionRealtime(uid, rawTok)
+	})
+	capHandler := webSrv.Handler()
+
+	// 3 failed logins on main API + 2 failed logins on Capital Web = 5 failures -> shared lockout!
+	for i := 0; i < 3; i++ {
+		rr := doJSONReq(t, mainHandler, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
+			"username": "alice",
+			"password": "wrong",
+		})
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("main fail %d expected 401, got %d", i+1, rr.Code)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"alice","password":"wrong"}`))
+		req.RemoteAddr = "198.51.100.42:50000"
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		capHandler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("capital fail %d expected 401, got %d", i+1, rr.Code)
+		}
+	}
+	// Next attempt on main API with same account must hit shared 429 lockout even from a different IP.
+	lockReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"username":"alice","password":"strongPass123"}`))
+	lockReq.RemoteAddr = "203.0.113.99:40000"
+	lockReq.Header.Set("Content-Type", "application/json")
+	lockRR := httptest.NewRecorder()
+	mainHandler.ServeHTTP(lockRR, lockReq)
+	if lockRR.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected cross-listener 429 lockout, got %d %s", lockRR.Code, lockRR.Body.String())
+	}
+
+	// Verify Capital Web logout invokes onSessionRevoked with the active session's user ID & token.
+	tok, _, err := st.CreateSession(t.Context(), user.ID, "web", "web")
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	logoutReq := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logoutReq.Header.Set("Authorization", "Bearer "+tok)
+	logoutRR := httptest.NewRecorder()
+	capHandler.ServeHTTP(logoutRR, logoutReq)
+	if logoutRR.Code != http.StatusOK {
+		t.Fatalf("logout expected 200, got %d %s", logoutRR.Code, logoutRR.Body.String())
+	}
+	if revokedUserID != user.ID || revokedToken != tok {
+		t.Fatalf("expected onSessionRevoked(uid=%d, tok=%q), got uid=%d tok=%q", user.ID, tok, revokedUserID, revokedToken)
 	}
 }

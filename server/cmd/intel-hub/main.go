@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"intel-hub/internal/api"
+	"intel-hub/internal/authguard"
 	"intel-hub/internal/capital"
 	"intel-hub/internal/collector"
 	"intel-hub/internal/config"
@@ -181,7 +183,9 @@ func runServe(args []string) {
 		}
 	}
 
+	sharedAuthLimiter := authguard.NewLoginLimiter()
 	srv := api.NewServer(cfg, st, hub, llm, enricher, feishu, fcm)
+	srv.SetAuthLimiter(sharedAuthLimiter)
 	if savedPolicy, err := st.GetSetting(context.Background(), "notification_policy"); err == nil && savedPolicy != "" {
 		var p model.NotificationPolicy
 		if err := json.Unmarshal([]byte(savedPolicy), &p); err == nil {
@@ -196,16 +200,44 @@ func runServe(args []string) {
 			_ = st.RecordLLMUsage(context.Background(), rec)
 		})
 	}
+	if !st.IsReadOnly() && cfg.Budget.MonthlyCapUSD > 0 {
+		budgetGuard := func(bctx context.Context, scene string) error {
+			budget, berr := st.GetMonthlyBudget(bctx, cfg.Budget.MonthlyCapUSD)
+			if berr == nil && budget.Tripped {
+				return fmt.Errorf("%w (%s: $%.2f >= $%.2f，本月 API 预算已达上限，已触发熔断保护)",
+					scorer.ErrBudgetExceeded, scene, budget.TotalUSD, cfg.Budget.MonthlyCapUSD)
+			}
+			return nil
+		}
+		llm.SetBudgetGuard(budgetGuard)
+		if engine.Embedder() != nil {
+			engine.Embedder().SetBudgetGuard(budgetGuard)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	capRepo := capital.NewRepo(st)
-	var capEngine *capital.Engine
+	var (
+		capEngine   *capital.Engine
+		feedPoller  *collector.FeedPoller
+		twCollector *collector.TwitterAPICollector
+		fhCollector *collector.FinnhubCollector
+		bgWG        sync.WaitGroup
+	)
 	if cfg.IsStandby() {
 		log.Printf("[intel-hub] standby read-only mode enabled (collectors, migrations, and writes disabled; node=%s)", cfg.EffectiveNodeID())
 		capEngine = capital.NewEngine(capRepo, "", "")
 	} else {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			srv.PruneOldArticlesOnce(pctx)
+		}()
+
 		warmed := engine.WarmupVectors(ctx)
 		if cfg.Filters.SemanticDedup.IsEnabled() {
 			log.Printf("[semantic-dedup] ready (model=%s dims=%d cached=%d high=%.2f gray=%.2f notify=%s)",
@@ -214,14 +246,14 @@ func runServe(args []string) {
 				cfg.Filters.SemanticDedup.NormalizedUpdateNotifyMode())
 		}
 		// Start collectors only on primary active node
-		feedPoller := collector.NewFeedPoller(cfg.Feeds, st, engine.ProcessBatch)
+		feedPoller = collector.NewFeedPoller(cfg.Feeds, st, engine.ProcessBatch)
 		feedPoller.SetSECUserAgent(cfg.Server.SECUserAgent)
 		feedPoller.Start(ctx)
 
-		twCollector := collector.NewTwitterAPICollector(cfg.TwitterAPI, cfg.Budget, st, engine.ProcessBatch)
+		twCollector = collector.NewTwitterAPICollector(cfg.TwitterAPI, cfg.Budget, st, engine.ProcessBatch)
 		twCollector.Start(ctx)
 
-		fhCollector := collector.NewFinnhubCollector(cfg.Finnhub, st, engine.ProcessBatch)
+		fhCollector = collector.NewFinnhubCollector(cfg.Finnhub, st, engine.ProcessBatch)
 		syncStockWatch := func(sctx context.Context) {
 			feedPoller.InvalidateStockWatchCache()
 			items, err := st.ListStockWatchlist(sctx)
@@ -242,7 +274,11 @@ func runServe(args []string) {
 		fhCollector.Start(ctx)
 
 		// Daily maintenance loop: 21:00 UTC+8 executive digest + 03:30 UTC+8 backup & fingerprint prune.
-		go runMaintenanceLoop(ctx, cfg, st, srv)
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			runMaintenanceLoop(ctx, cfg, st, srv)
+		}()
 
 		// Capital Flow Web Dashboard (dedicated 127.0.0.1:8788 listener sharing SQLite WAL & encrypted auth)
 		if err := capRepo.Migrate(); err != nil {
@@ -262,6 +298,8 @@ func runServe(args []string) {
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {
 		capWeb := capital.NewWebServer(cfg, st, capEngine)
+		capWeb.SetAuthLimiter(sharedAuthLimiter)
+		capWeb.SetOnSessionRevoked(srv.RevokeSessionRealtime)
 		capSrv = &http.Server{
 			Addr:              cfg.Server.CapitalWebAddr,
 			Handler:           capWeb.Handler(),
@@ -318,6 +356,32 @@ func runServe(args []string) {
 	}
 	if haProbeSrv != nil {
 		_ = haProbeSrv.Shutdown(shutCtx)
+	}
+
+	drainDone := make(chan struct{})
+	go func() {
+		if feedPoller != nil {
+			feedPoller.Wait()
+		}
+		if twCollector != nil {
+			twCollector.Wait()
+		}
+		if fhCollector != nil {
+			fhCollector.Wait()
+		}
+		if capEngine != nil {
+			capEngine.Wait()
+		}
+		engine.Wait()
+		srv.Wait()
+		bgWG.Wait()
+		close(drainDone)
+	}()
+	select {
+	case <-drainDone:
+		log.Println("[intel-hub] all background tasks drained cleanly")
+	case <-time.After(6 * time.Second):
+		log.Println("[intel-hub] background task drain timed out after 6s; closing store")
 	}
 }
 

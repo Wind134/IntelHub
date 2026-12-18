@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"intel-hub/internal/authguard"
 	"intel-hub/internal/capital"
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
@@ -29,7 +31,10 @@ import (
 	"intel-hub/internal/store"
 )
 
-var shanghaiLoc = time.FixedZone("Asia/Shanghai", 8*3600)
+var (
+	shanghaiLoc       = time.FixedZone("Asia/Shanghai", 8*3600)
+	errNoDigestEvents = errors.New("过去 24 小时暂无可汇总的 5 分以上情报")
+)
 
 // Server exposes REST, Full Historical Search, Entity Timeline, WebSocket Stream, and SSE AI Ask APIs.
 type Server struct {
@@ -44,7 +49,7 @@ type Server struct {
 
 	policyMu         sync.RWMutex
 	policy           model.NotificationPolicy
-	authLimiter      *authRateLimiter
+	authLimiter      *authguard.LoginLimiter
 	emailLimiter     *emailRateLimiter
 	streamTickets    *streamTicketStore
 	digestMu         sync.Mutex
@@ -57,6 +62,45 @@ type Server struct {
 	capEngine            *capital.Engine
 	quantSvc             *quant.Service
 	onStockWatchChanged  func(context.Context)
+	wg                   sync.WaitGroup
+}
+
+// SetAuthLimiter overrides the brute-force login limiter (e.g., to share across listeners).
+func (s *Server) SetAuthLimiter(l *authguard.LoginLimiter) {
+	if l != nil {
+		s.authLimiter = l
+	}
+}
+
+// RevokeSessionRealtime invalidates stream tickets and active WebSockets for a revoked session.
+func (s *Server) RevokeSessionRealtime(userID int64, rawToken string) {
+	if userID <= 0 || rawToken == "" {
+		return
+	}
+	s.streamTickets.RevokeSession(userID, rawToken)
+	if s.hub != nil {
+		s.hub.DisconnectSession(userID, rawToken)
+	}
+}
+
+// Wait blocks until background notification goroutines launched by Server finish.
+func (s *Server) Wait() {
+	s.wg.Wait()
+}
+
+func (s *Server) trackGo(fn func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		fn()
+	}()
+}
+
+// PruneOldArticlesOnce removes expired cached articles when the store is writable.
+func (s *Server) PruneOldArticlesOnce(ctx context.Context) {
+	if s.store != nil && !s.store.IsReadOnly() {
+		_, _ = s.store.PruneOldArticles(ctx, articleCachePruneAge)
+	}
 }
 
 // SetCapitalEngine attaches the shared Capital Flow engine so /api/v1/capital/* routes can reuse it.
@@ -86,7 +130,7 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 		feishu:           feishu,
 		fcm:              fcm,
 		mailer:           notifier.NewResendMailer(cfg.Mail),
-		authLimiter:      newAuthRateLimiter(),
+		authLimiter:      authguard.NewLoginLimiter(),
 		emailLimiter:     newEmailRateLimiter(emailHourlyLimit, emailHourlyWindow),
 		streamTickets:    newStreamTicketStore(),
 		startedAt:        time.Now(),
@@ -104,13 +148,6 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 		},
 	}
 	s.imageSignKey = s.initArticleImageSignKey()
-	if st != nil && !st.IsReadOnly() {
-		go func() {
-			pctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, _ = st.PruneOldArticles(pctx, articleCachePruneAge)
-		}()
-	}
 	return s
 }
 
@@ -164,7 +201,7 @@ func (s *Server) GenerateTodayDigest(ctx context.Context) (model.DailyDigest, er
 		recentP2 = pendingP2
 	}
 	if len(p1Events) == 0 && len(recentP2) == 0 {
-		return model.DailyDigest{}, fmt.Errorf("过去 24 小时暂无可汇总的 5 分以上情报")
+		return model.DailyDigest{}, errNoDigestEvents
 	}
 
 	md, modelUsed, err := s.scorer.GenerateDailyDigest(ctx, dateStr, p1Events, recentP2)
@@ -192,13 +229,14 @@ func (s *Server) GenerateTodayDigest(ctx context.Context) (model.DailyDigest, er
 
 	policy := s.GetNotificationPolicy()
 	if policy.EnableFeishu && s.feishu != nil && s.feishu.Enabled() {
-		go func(d model.DailyDigest) {
+		d := digest
+		s.trackGo(func() {
 			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			if err := s.feishu.SendDigestCard(nctx, d); err != nil {
 				log.Printf("[feishu] digest card failed: %v", err)
 			}
-		}(digest)
+		})
 	}
 	return digest, nil
 }
@@ -225,7 +263,8 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 
 	// Feishu notification governed by live NotificationPolicy
 	if policy.EnableFeishu && ev.Score >= policy.MinPushScore && categoryAllowed(policy.Categories, ev.Category) && s.feishu != nil && s.feishu.Enabled() {
-		go func(e model.IntelEvent) {
+		e := *ev
+		s.trackGo(func() {
 			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			msgID, err := s.feishu.SendEventCard(nctx, &e)
@@ -236,19 +275,20 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 			if msgID != "" {
 				_ = s.store.SetFeishuMessageID(nctx, e.ID, msgID)
 			}
-		}(*ev)
+		})
 	}
 
 	// Android FCM wake-up push
 	if ev.Score >= policy.MinPushScore && s.fcm != nil && s.fcm.Enabled() {
-		go func(e model.IntelEvent) {
+		e := *ev
+		s.trackGo(func() {
 			nctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			eligible := s.collectEligibleFCMDevices(nctx, policy, &e)
 			if len(eligible) > 0 {
 				s.dispatchFCMToDevices(nctx, "fcm", eligible, &e)
 			}
-		}(*ev)
+		})
 	}
 }
 
@@ -347,16 +387,20 @@ func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, u
 		return
 	}
 	if policy.EnableFeishu && ev.Score >= policy.MinPushScore && categoryAllowed(policy.Categories, ev.Category) && s.feishu != nil && s.feishu.Enabled() {
-		go func(e model.IntelEvent, summary string) {
+		e := *ev
+		summary := updateSummary
+		s.trackGo(func() {
 			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			if err := s.feishu.SendProgressUpdate(nctx, &e, summary); err != nil {
 				log.Printf("[feishu] progress update failed: %v", err)
 			}
-		}(*ev, updateSummary)
+		})
 	}
 	if ev.Score >= policy.MinPushScore && s.fcm != nil && s.fcm.Enabled() {
-		go func(e model.IntelEvent, summary string) {
+		e := *ev
+		summary := updateSummary
+		s.trackGo(func() {
 			nctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			eligible := s.collectEligibleFCMDevices(nctx, policy, &e)
@@ -365,7 +409,7 @@ func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, u
 					return s.fcm.SendMajorUpdateToDevice(c, d, &e, summary)
 				})
 			}
-		}(*ev, updateSummary)
+		})
 	}
 }
 
@@ -390,11 +434,12 @@ func (s *Server) OnEventVerified(ctx context.Context, ev *model.IntelEvent) {
 		return
 	}
 	if policy.EnableFeishu && policy.EnableVerificationPush && s.feishu != nil && s.feishu.Enabled() && ev.Score >= policy.MinPushScore {
-		go func(e model.IntelEvent) {
+		e := *ev
+		s.trackGo(func() {
 			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			_ = s.feishu.SendVerificationUpdate(nctx, &e)
-		}(*ev)
+		})
 	}
 }
 
@@ -508,16 +553,16 @@ func (s *Server) authenticateRequestBearer(r *http.Request, tok string) (authPri
 	ip := ""
 	if isStaticAttempt {
 		ip = clientIP(r)
-		if ok, wait := s.authLimiter.allow(ip); !ok {
+		if ok, wait := s.authLimiter.Allow(ip); !ok {
 			return authPrincipal{}, http.StatusTooManyRequests, "尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试", false
 		}
 	}
 	principal, code, msg, ok := s.authenticateBearerToken(r.Context(), tok)
 	if isStaticAttempt {
 		if ok {
-			s.authLimiter.reset(ip)
+			s.authLimiter.Reset(ip)
 		} else if code == http.StatusUnauthorized {
-			s.authLimiter.recordFail(ip)
+			s.authLimiter.RecordFail(ip)
 		}
 	}
 	return principal, code, msg, ok
@@ -605,7 +650,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 	f := parseFilter(r)
 	events, err := s.store.ListEvents(r.Context(), f)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "events.list", err)
 		return
 	}
 	if events == nil {
@@ -621,7 +666,7 @@ func (s *Server) handleSearchEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	events, err := s.store.ListEvents(r.Context(), f)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "events.search", err)
 		return
 	}
 	if events == nil {
@@ -694,7 +739,7 @@ func (s *Server) handleEntityTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := s.store.GetEntityTimeline(r.Context(), name, fromTS, toTS, limit)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "entities.timeline", err)
 		return
 	}
 	if items == nil {
@@ -708,7 +753,7 @@ func (s *Server) handleListDigests(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	items, err := s.store.ListDigests(r.Context(), month, limit)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "digests.list", err)
 		return
 	}
 	if items == nil {
@@ -720,7 +765,15 @@ func (s *Server) handleListDigests(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGenerateDigest(w http.ResponseWriter, r *http.Request) {
 	digest, err := s.GenerateTodayDigest(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		if errors.Is(err, scorer.ErrBudgetExceeded) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "本月 API 预算已达上限，内参生成已触发熔断保护"})
+			return
+		}
+		if errors.Is(err, errNoDigestEvents) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeInternalError(w, "digests.generate", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, digest)
@@ -740,7 +793,7 @@ func (s *Server) handleUpdateNotificationPolicy(w http.ResponseWriter, r *http.R
 	active := s.GetNotificationPolicy()
 	raw, _ := json.Marshal(active)
 	if err := s.store.SetSetting(r.Context(), "notification_policy", string(raw)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "settings.notifications", err)
 		return
 	}
 	log.Printf("[settings] updated notification policy: min_score=%d scope=%s categories=%v feishu=%v verify=%v daily_digest=%v",
@@ -751,7 +804,7 @@ func (s *Server) handleUpdateNotificationPolicy(w http.ResponseWriter, r *http.R
 func (s *Server) handleListStockWatchlist(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListStockWatchlist(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "watchlist.list", err)
 		return
 	}
 	if items == nil {
@@ -797,7 +850,7 @@ func (s *Server) handleSyncDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.UpsertDevice(r.Context(), dev); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "devices.sync", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -825,7 +878,7 @@ func (s *Server) handleTestFCM(w http.ResponseWriter, r *http.Request) {
 	}
 	devices, err := s.store.ListFCMDevices(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "fcm.test.list", err)
 		return
 	}
 	var targets []model.ClientDevice
@@ -848,12 +901,14 @@ func (s *Server) handleTestFCM(w http.ResponseWriter, r *http.Request) {
 		Tier:           "P1_CRITICAL",
 	}
 	if req.DelaySec > 0 {
-		go func(list []model.ClientDevice, delay int) {
+		list := targets
+		delay := req.DelaySec
+		s.trackGo(func() {
 			time.Sleep(time.Duration(delay) * time.Second)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			s.dispatchFCMToDevices(ctx, "fcm:test", list, testEv)
-		}(targets, req.DelaySec)
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scheduled_delay_sec": req.DelaySec, "devices": len(targets)})
 		return
 	}
@@ -872,7 +927,7 @@ func (s *Server) handleTestFCM(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSystemOverview(w http.ResponseWriter, r *http.Request) {
 	ov, err := s.store.GetSystemOverview(r.Context(), s.cfg.Budget.MonthlyCapUSD, s.hub.ActiveCount())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "system.overview", err)
 		return
 	}
 	forceQuota := r.URL.Query().Get("refresh_quota") == "1" || r.URL.Query().Get("refresh_quota") == "true"
@@ -902,7 +957,7 @@ func (s *Server) handleUpdateModels(w http.ResponseWriter, r *http.Request) {
 	active := s.scorer.GetSelection()
 	raw, _ := json.Marshal(active)
 	if err := s.store.SetSetting(r.Context(), "llm_model_config", string(raw)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "settings.models", err)
 		return
 	}
 	log.Printf("[settings] hot-updated isolated LLM models: provider=%s fast=%s fallback=%s strong=%s",
@@ -1142,6 +1197,10 @@ func (s *Server) streamSSEWithPrep(
 	})
 	if err != nil {
 		log.Printf("[ask] stream error (model=%s): %v", modelUsed, err)
+		if errors.Is(err, scorer.ErrBudgetExceeded) {
+			_ = writeData(map[string]string{"error": "本月 API 预算已达上限，AI 追问已触发熔断保护"})
+			return
+		}
 		_ = writeData(map[string]string{"error": err.Error()})
 		return
 	}
@@ -1486,6 +1545,11 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeInternalError(w http.ResponseWriter, tag string, err error) {
+	log.Printf("[api:%s] internal error: %v", tag, err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "服务内部错误，请稍后重试"})
 }
 
 func (s *Server) handleQuantOverview(w http.ResponseWriter, r *http.Request) {

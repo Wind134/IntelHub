@@ -7,14 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
 
+	"intel-hub/internal/authguard"
 	"intel-hub/internal/config"
 	"intel-hub/internal/ha"
 	"intel-hub/internal/store"
@@ -27,168 +27,11 @@ const sessionCookieName = "infohub_capital_sid"
 
 // WebServer 提供独立端口（默认 127.0.0.1:8788）的三地资金流向 Web 看板与严格鉴权 API。
 type WebServer struct {
-	cfg     *config.Config
-	store   *store.Store
-	engine  *Engine
-	limiter *loginLimiter
-}
-
-type loginRateBucket struct {
-	fails       int
-	windowStart time.Time
-	lockedUntil time.Time
-}
-
-type loginLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*loginRateBucket
-}
-
-func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{buckets: make(map[string]*loginRateBucket)}
-}
-
-func normalizeCapitalRateKey(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || strings.HasPrefix(s, "acct:") {
-		return s
-	}
-	if addr, err := netip.ParseAddr(s); err == nil {
-		addr = addr.Unmap()
-		if addr.Is6() {
-			return netip.PrefixFrom(addr, 64).Masked().String()
-		}
-		return addr.String()
-	}
-	return s
-}
-
-func capitalAccountKey(ident string) string {
-	s := strings.ToLower(strings.TrimSpace(ident))
-	if s == "" {
-		return ""
-	}
-	return "acct:" + s
-}
-
-func (l *loginLimiter) allow(rawKey string) (bool, time.Duration) {
-	key := normalizeCapitalRateKey(rawKey)
-	if key == "" {
-		return true, 0
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	l.sweepLocked(now)
-	b, ok := l.buckets[key]
-	if !ok {
-		return true, 0
-	}
-	if now.Before(b.lockedUntil) {
-		return false, time.Until(b.lockedUntil)
-	}
-	if now.Sub(b.windowStart) > 15*time.Minute {
-		delete(l.buckets, key)
-	}
-	return true, 0
-}
-
-func (l *loginLimiter) allowKeys(keys ...string) (bool, time.Duration) {
-	var maxWait time.Duration
-	for _, k := range keys {
-		if k == "" {
-			continue
-		}
-		if ok, wait := l.allow(k); !ok && wait > maxWait {
-			maxWait = wait
-		}
-	}
-	if maxWait > 0 {
-		return false, maxWait
-	}
-	return true, 0
-}
-
-func (l *loginLimiter) sweepLocked(now time.Time) {
-	if len(l.buckets) <= 1024 {
-		return
-	}
-	for k, b := range l.buckets {
-		if !now.Before(b.lockedUntil) && (b.windowStart.IsZero() || now.Sub(b.windowStart) > 15*time.Minute) {
-			delete(l.buckets, k)
-		}
-	}
-	for len(l.buckets) > 1024 {
-		var oldestKey string
-		var oldest time.Time
-		for k, b := range l.buckets {
-			// Never evict an active lockout bucket.
-			if now.Before(b.lockedUntil) {
-				continue
-			}
-			if oldestKey == "" || b.windowStart.Before(oldest) {
-				oldestKey = k
-				oldest = b.windowStart
-			}
-		}
-		if oldestKey == "" {
-			break
-		}
-		delete(l.buckets, oldestKey)
-	}
-}
-
-func (l *loginLimiter) fail(rawKey string) {
-	key := normalizeCapitalRateKey(rawKey)
-	if key == "" {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := time.Now()
-	l.sweepLocked(now)
-	b, ok := l.buckets[key]
-	if !ok || now.Sub(b.windowStart) > 15*time.Minute {
-		b = &loginRateBucket{windowStart: now}
-		l.buckets[key] = b
-	}
-	b.fails++
-	if b.fails >= 5 {
-		b.lockedUntil = now.Add(15 * time.Minute)
-	}
-}
-
-func (l *loginLimiter) failKeys(keys ...string) {
-	seen := make(map[string]struct{}, len(keys))
-	for _, k := range keys {
-		nk := normalizeCapitalRateKey(k)
-		if nk == "" {
-			continue
-		}
-		if _, dup := seen[nk]; dup {
-			continue
-		}
-		seen[nk] = struct{}{}
-		l.fail(nk)
-	}
-}
-
-func (l *loginLimiter) reset(rawKey string) {
-	key := normalizeCapitalRateKey(rawKey)
-	if key == "" {
-		return
-	}
-	l.mu.Lock()
-	delete(l.buckets, key)
-	l.mu.Unlock()
-}
-
-func (l *loginLimiter) resetKeys(keys ...string) {
-	for _, k := range keys {
-		if k != "" {
-			l.reset(k)
-		}
-	}
+	cfg              *config.Config
+	store            *store.Store
+	engine           *Engine
+	limiter          *authguard.LoginLimiter
+	onSessionRevoked func(userID int64, rawToken string)
 }
 
 func NewWebServer(cfg *config.Config, st *store.Store, engine *Engine) *WebServer {
@@ -196,8 +39,20 @@ func NewWebServer(cfg *config.Config, st *store.Store, engine *Engine) *WebServe
 		cfg:     cfg,
 		store:   st,
 		engine:  engine,
-		limiter: newLoginLimiter(),
+		limiter: authguard.NewLoginLimiter(),
 	}
+}
+
+// SetAuthLimiter injects a shared login rate limiter across main and capital listeners.
+func (s *WebServer) SetAuthLimiter(l *authguard.LoginLimiter) {
+	if l != nil {
+		s.limiter = l
+	}
+}
+
+// SetOnSessionRevoked registers a callback notified when a session token is revoked via logout.
+func (s *WebServer) SetOnSessionRevoked(fn func(userID int64, rawToken string)) {
+	s.onSessionRevoked = fn
 }
 
 func withMaxBody(next http.Handler, n int64) http.Handler {
@@ -377,7 +232,7 @@ func (s *WebServer) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *WebServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := reqIP(r)
-	if ok, wait := s.limiter.allow(ip); !ok {
+	if ok, wait := s.limiter.Allow(ip); !ok {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试"})
 		return
 	}
@@ -389,8 +244,8 @@ func (s *WebServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效请求"})
 		return
 	}
-	acctKey := capitalAccountKey(req.Username)
-	if ok, wait := s.limiter.allowKeys(ip, acctKey); !ok {
+	acctKey := authguard.AccountKey(req.Username)
+	if ok, wait := s.limiter.AllowKeys(ip, acctKey); !ok {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试"})
 		return
 	}
@@ -399,9 +254,9 @@ func (s *WebServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	userAcctKey := ""
 	if err == nil && user != nil {
 		hashToVerify = user.PasswordHash
-		userAcctKey = capitalAccountKey(user.Username)
+		userAcctKey = authguard.AccountKey(user.Username)
 		if userAcctKey != "" && userAcctKey != acctKey {
-			if ok, wait := s.limiter.allow(userAcctKey); !ok {
+			if ok, wait := s.limiter.Allow(userAcctKey); !ok {
 				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "登录尝试过于频繁，请 " + wait.Round(time.Second).String() + " 后再试"})
 				return
 			}
@@ -409,7 +264,7 @@ func (s *WebServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	passwordOK := store.VerifyPasswordContext(r.Context(), req.Password, hashToVerify)
 	if err != nil || user == nil || !passwordOK {
-		s.limiter.failKeys(ip, acctKey, userAcctKey)
+		s.limiter.RecordFailKeys(ip, acctKey, userAcctKey)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "用户名或密码错误"})
 		return
 	}
@@ -418,14 +273,14 @@ func (s *WebServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "创建会话失败"})
 		return
 	}
-	s.limiter.resetKeys(ip, acctKey, userAcctKey)
+	s.limiter.ResetKeys(ip, acctKey, userAcctKey)
 	setSessionCookie(w, r, tok, exp)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": user})
 }
 
 func (s *WebServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	ip := reqIP(r)
-	if ok, wait := s.limiter.allow(ip); !ok {
+	if ok, wait := s.limiter.Allow(ip); !ok {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "操作过于频繁，请 " + wait.Round(time.Second).String() + " 后再试"})
 		return
 	}
@@ -445,7 +300,7 @@ func (s *WebServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	)
 	if expected != "" {
 		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.SetupKey)), []byte(expected)) != 1 {
-			s.limiter.fail(ip)
+			s.limiter.RecordFail(ip)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "注册邀请密钥（服务器 INTEL_API_TOKEN）校验失败"})
 			return
 		}
@@ -453,7 +308,7 @@ func (s *WebServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	} else {
 		user, err = s.store.CreateInitialUserWithEmail(r.Context(), req.Username, req.Username, "", req.Password)
 		if errors.Is(err, store.ErrInitialSetupComplete) {
-			s.limiter.fail(ip)
+			s.limiter.RecordFail(ip)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
 			return
 		}
@@ -467,14 +322,18 @@ func (s *WebServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "创建会话失败"})
 		return
 	}
-	s.limiter.reset(ip)
+	s.limiter.Reset(ip)
 	setSessionCookie(w, r, tok, exp)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "user": user})
 }
 
 func (s *WebServer) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if tok := s.extractToken(r); tok != "" {
+		sess, _ := s.store.ValidateSessionToken(r.Context(), tok)
 		_ = s.store.RevokeSessionToken(r.Context(), tok)
+		if sess != nil && sess.UserID > 0 && s.onSessionRevoked != nil {
+			s.onSessionRevoked(sess.UserID, tok)
+		}
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
@@ -572,7 +431,7 @@ func (s *WebServer) handleCNETFs(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := s.engine.Repo.ListCNETFSummaries(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "cn.etfs", err)
 		return
 	}
 	trend, _ := s.engine.Repo.GetCNFlowTrend(r.Context(), 90)
@@ -591,7 +450,7 @@ func (s *WebServer) handleCNETFDetail(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(r.PathValue("code"))
 	series, err := s.engine.Repo.GetCNETFSeries(r.Context(), code, 90)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "cn.etf.detail", err)
 		return
 	}
 	holders, _ := s.engine.Repo.GetCNETFHolders(r.Context(), code)
@@ -630,7 +489,7 @@ func (s *WebServer) handleUSInstitution(w http.ResponseWriter, r *http.Request) 
 	}
 	holdings, dates, err := s.engine.Repo.ListUSInstitutionHoldings(r.Context(), cik, reportDate, assetClass)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "us.institution", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -649,7 +508,7 @@ func (s *WebServer) handleUSStock(w http.ResponseWriter, r *http.Request) {
 	sym := strings.TrimSpace(r.PathValue("symbol"))
 	items, err := s.engine.Repo.ListUSStockByInstitutions(r.Context(), sym)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "us.stock", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -666,7 +525,7 @@ func (s *WebServer) handleHKSouthbound(w http.ResponseWriter, r *http.Request) {
 	}
 	items, latestDate, err := s.engine.Repo.ListLatestHKSouthbound(r.Context(), 120)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "hk.southbound", err)
 		return
 	}
 	watches, _ := s.engine.Repo.ListWatchlist(r.Context(), "hk_stock")
@@ -687,7 +546,7 @@ func (s *WebServer) handleHKStockDetail(w http.ResponseWriter, r *http.Request) 
 	code := padHKCode(r.PathValue("code"))
 	sb, snaps, brokers, err := s.engine.Repo.GetHKStockDetail(r.Context(), code)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "hk.detail", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -706,7 +565,7 @@ func (s *WebServer) handleCryptoOverview(w http.ResponseWriter, r *http.Request)
 	}
 	items, err := s.engine.Repo.ListCryptoSnapshots(r.Context())
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "crypto.overview", err)
 		return
 	}
 	if items == nil {
@@ -745,7 +604,7 @@ func (s *WebServer) handleCryptoDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := s.engine.Repo.GetCryptoSnapshot(r.Context(), sym)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "crypto.detail", err)
 		return
 	}
 	if snap == nil {
@@ -754,7 +613,7 @@ func (s *WebServer) handleCryptoDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	hist, err := s.engine.Repo.ListCryptoHistory(r.Context(), sym, 72)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "crypto.history", err)
 		return
 	}
 	if hist == nil {
@@ -774,7 +633,7 @@ func (s *WebServer) handleListWatchlist(w http.ResponseWriter, r *http.Request) 
 	market := strings.TrimSpace(r.URL.Query().Get("market"))
 	items, err := s.engine.Repo.ListWatchlist(r.Context(), market)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "watchlist.list", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -805,7 +664,7 @@ func (s *WebServer) handleDeleteWatchlist(w http.ResponseWriter, r *http.Request
 	market := strings.TrimSpace(r.PathValue("market"))
 	code := strings.TrimSpace(r.PathValue("code"))
 	if err := s.engine.Repo.DeleteWatchItem(r.Context(), market, code); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeInternalError(w, "watchlist.delete", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -890,4 +749,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeInternalError(w http.ResponseWriter, tag string, err error) {
+	log.Printf("[capital-web:%s] internal error: %v", tag, err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "服务内部错误，请稍后重试"})
 }

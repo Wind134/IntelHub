@@ -58,9 +58,14 @@ func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/show_config":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"state":     "running",
-				"strategy":  "MultiTimeframeTrendBreakout",
-				"timeframe": "1h",
+				"state":           "running",
+				"strategy":        "MultiTimeframeTrendBreakout",
+				"timeframe":       "1h",
+				"dry_run":         true,
+				"max_open_trades": 3,
+				"stake_amount":    300.0,
+				"stake_currency":  "USDT",
+				"exchange":        "okx",
 			})
 		case "/api/v1/status":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
@@ -180,5 +185,95 @@ func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
 	}
 	if err := svc.Control(ctx, "start"); err != nil {
 		t.Fatalf("expected start after kill-switch release, got %v", err)
+	}
+}
+
+func TestQuantControlBlocksStartWhenDryRunMismatches(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "quant_dryrun.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	var startCalled bool
+	ftSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/show_config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state":    "stopped",
+				"strategy": "MultiTimeframeTrendBreakout",
+				"dry_run":  false,
+			})
+		case "/api/v1/start":
+			startCalled = true
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		}
+	}))
+	defer ftSrv.Close()
+
+	svc := NewService(st, nil)
+	svc.ConfigureSidecar(ftSrv.URL, "", "")
+	ctx := context.Background()
+	_, _ = svc.SavePolicy(ctx, RiskPolicy{DryRunOnly: true, ActiveStrategy: "MultiTimeframeTrendBreakout", Exchange: "okx"})
+
+	if err := svc.Control(ctx, "start"); err == nil || !strings.Contains(err.Error(), "dry_run=false") {
+		t.Fatalf("expected hard block when sidecar is live mode, got err=%v", err)
+	}
+	if startCalled {
+		t.Fatalf("expected /api/v1/start NOT to be called on dry_run mismatch")
+	}
+}
+
+func TestQuantOverviewDetectsPolicyMismatches(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "quant_mismatch.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	ftSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/show_config":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"state":           "running",
+				"strategy":        "OtherStrategy",
+				"timeframe":       "15m",
+				"dry_run":         false,
+				"max_open_trades": 6,
+				"stake_amount":    "unlimited",
+				"exchange":        "binance",
+			})
+		case "/api/v1/status":
+			_ = json.NewEncoder(w).Encode([]any{})
+		case "/api/v1/trades":
+			_ = json.NewEncoder(w).Encode(map[string]any{"trades": []any{}})
+		case "/api/v1/logs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"logs": [][]any{}})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer ftSrv.Close()
+
+	svc := NewService(st, nil)
+	svc.ConfigureSidecar(ftSrv.URL, "", "")
+	ctx := context.Background()
+	_, _ = svc.SavePolicy(ctx, RiskPolicy{
+		DryRunOnly:     true,
+		MaxOpenTrades:  3,
+		MaxStakeUSD:    500,
+		ActiveStrategy: "MultiTimeframeTrendBreakout",
+		Exchange:       "okx",
+	})
+
+	ov := svc.Overview(ctx)
+	if ov.SidecarConfig == nil || ov.SidecarConfig.DryRun || ov.SidecarConfig.StakeRaw != "unlimited" {
+		t.Fatalf("unexpected sidecar_config: %+v", ov.SidecarConfig)
+	}
+	if len(ov.PolicyMismatches) != 5 {
+		t.Fatalf("expected 5 policy mismatches (dry_run, strategy, exchange, max_open_trades, stake), got %d: %v",
+			len(ov.PolicyMismatches), ov.PolicyMismatches)
 	}
 }

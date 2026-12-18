@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 	"intel-hub/internal/model"
 	"intel-hub/internal/pipeline"
+	"intel-hub/internal/scorer"
 )
 
 const (
@@ -281,6 +283,12 @@ func (s *Server) handleTranslateEventArticle(w http.ResponseWriter, r *http.Requ
 	defer cancel()
 	translated, _, err := s.scorer.TranslateArticleToZh(tctx, art.Title, art.ContentMD)
 	if err != nil {
+		if errors.Is(err, scorer.ErrBudgetExceeded) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{
+				"error": "本月 API 预算已达上限，全文翻译已触发熔断保护",
+			})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]string{
 			"error": fmt.Sprintf("全文翻译失败：%v", err),
 		})
