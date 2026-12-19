@@ -21,8 +21,13 @@ def run_ema_crossover(
     fast: int = 10,
     slow: int = 25,
     fee_bps: float = 10.0,
+    warmup_bars: int = 0,
 ) -> Dict[str, float]:
-    """Deterministic vectorized/loop EMA trend strategy returning net return & max drawdown."""
+    """Deterministic EMA trend strategy using previous-bar signal and next-bar open execution.
+
+    Bars strictly before `warmup_bars` are used only for indicator warm-up and excluded
+    from trades, equity, and drawdown metrics to prevent Walk-Forward OOS leakage.
+    """
     closes = [float(b["close"]) for b in bars]
     if len(closes) < max(fast, slow) + 2:
         return {"total_return_pct": 0.0, "max_drawdown_pct": 0.0, "trades": 0.0}
@@ -36,23 +41,26 @@ def run_ema_crossover(
     entry = 0.0
     trades = 0
     fee = fee_bps / 10000.0
+    start = max(2, warmup_bars)
 
-    for i in range(1, len(closes)):
-        px = closes[i]
-        if not in_pos and f_ema[i] > s_ema[i] and f_ema[i - 1] <= s_ema[i - 1]:
+    for i in range(start, len(closes)):
+        raw_open = float(bars[i].get("open") or 0.0)
+        exec_px = raw_open if raw_open > 0 else closes[i]
+        close_px = closes[i]
+        if not in_pos and f_ema[i - 1] > s_ema[i - 1] and f_ema[i - 2] <= s_ema[i - 2]:
             in_pos = True
-            entry = px * (1.0 + fee)
+            entry = exec_px * (1.0 + fee)
             trades += 1
-        elif in_pos and f_ema[i] < s_ema[i]:
+        elif in_pos and f_ema[i - 1] < s_ema[i - 1]:
             in_pos = False
-            exit_px = px * (1.0 - fee)
+            exit_px = exec_px * (1.0 - fee)
             equity *= exit_px / entry
             peak = max(peak, equity)
             dd = (peak - equity) / peak * 100.0
             max_dd = max(max_dd, dd)
 
         if in_pos:
-            mtm = equity * ((px * (1.0 - fee)) / entry)
+            mtm = equity * ((close_px * (1.0 - fee)) / entry)
             peak = max(peak, mtm)
             max_dd = max(max_dd, (peak - mtm) / peak * 100.0)
 
@@ -95,7 +103,9 @@ def run_walk_forward(
         train_end = chunk * (fold + 1)
         test_end = min(n, train_end + chunk)
         train_bars = bars[:train_end]
-        test_bars = bars[max(0, train_end - 45) : test_end]
+        start_idx = max(0, train_end - 45)
+        warmup = train_end - start_idx
+        test_bars = bars[start_idx:test_end]
 
         best_score = -1e9
         best_pair = (fast_grid[0], slow_grid[0])
@@ -109,7 +119,7 @@ def run_walk_forward(
                     best_score = score
                     best_pair = (f, s)
 
-        oos = run_ema_crossover(test_bars, fast=best_pair[0], slow=best_pair[1])
+        oos = run_ema_crossover(test_bars, fast=best_pair[0], slow=best_pair[1], warmup_bars=warmup)
         oos_rets.append(oos["total_return_pct"])
         worst_dd = max(worst_dd, oos["max_drawdown_pct"])
 

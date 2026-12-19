@@ -141,6 +141,34 @@ func TestBarFeederTushareParserOverlayAndRateLimit(t *testing.T) {
 	}
 }
 
+func TestBarFeederRegionPriority(t *testing.T) {
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"m1":[["202612181500","1520.0","1516.44","1521.0","1515.0","2283",{},"1.8"]]}}}`))
+	}))
+	defer txSrv.Close()
+	yfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"chart":{"result":[{"timestamp":[1797577200],"indicators":{"quote":[{"open":[1520.0],"high":[1521.0],"low":[1515.0],"close":[1516.44],"volume":[100]}]}}]}}`))
+	}))
+	defer yfSrv.Close()
+
+	gw := NewGateway(nil, nil, market.NewFreshnessGuard(nil), market.NewBarStore(100, nil), nil)
+	feeder := NewBarFeeder(gw)
+	feeder.tencentBaseURL = txSrv.URL
+	feeder.yahooBaseURL = yfSrv.URL
+
+	feeder.SetRegion("cn")
+	cnBars, err := feeder.FetchStockBars(context.Background(), "CN:600519.SH")
+	if err != nil || len(cnBars) == 0 || cnBars[0].Source != "tencent_1m" {
+		t.Fatalf("expected region=cn to prefer tencent_1m, got %+v err=%v", cnBars, err)
+	}
+
+	feeder.SetRegion("us")
+	usBars, err := feeder.FetchStockBars(context.Background(), "CN:600519.SH")
+	if err != nil || len(usBars) == 0 || usBars[0].Source != "yahoo_1m" {
+		t.Fatalf("expected region=us to prefer yahoo_1m, got %+v err=%v", usBars, err)
+	}
+}
+
 func TestLiveBarFeederDataVerification(t *testing.T) {
 	if os.Getenv("INTELHUB_LIVE_DATA_VERIFY") != "1" {
 		t.Skip("set INTELHUB_LIVE_DATA_VERIFY=1 to run live upstream data verification")

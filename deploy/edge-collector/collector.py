@@ -12,7 +12,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 from urllib import error, request
 
-from providers import CNDataRouter, make_akshare_provider, make_baostock_provider
+from providers import CNDataRouter, make_akshare_provider, make_baostock_provider, make_tushare_provider
 from spool import DiskRingSpool
 
 
@@ -44,21 +44,24 @@ class EdgeCollector:
         spool: DiskRingSpool,
         push_fn: Callable[[List[Dict[str, Any]]], int],
         batch_size: int = 200,
+        log_fn: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.router = router
         self.spool = spool
         self.push_fn = push_fn
         self.batch_size = max(1, batch_size)
+        self.log_fn = log_fn or (lambda msg: sys.stderr.write(msg + "\n"))
 
-    def collect_once(self, symbols: List[str]) -> Dict[str, int]:
+    def collect_once(self, symbols: List[str]) -> Dict[str, Any]:
         fetched = 0
+        fetch_error = ""
         try:
             bars = self.router.fetch_bars(symbols)
             if bars:
                 fetched = self.spool.push_many(bars)
-        except Exception:
-            # Keep flushing older spooled bars even if upstream provider temporarily fails.
-            pass
+        except Exception as exc:
+            fetch_error = str(exc)
+            self.log_fn(f"[edge-collector] fetch failed: {fetch_error}")
 
         flushed = 0
         failed = 0
@@ -72,7 +75,8 @@ class EdgeCollector:
                 self.push_fn(payload)
                 self.spool.ack_seqs(seqs)
                 flushed += len(payload)
-            except Exception:
+            except Exception as exc:
+                self.log_fn(f"[edge-collector] push failed: {exc}")
                 failed = 1
                 break
 
@@ -81,6 +85,7 @@ class EdgeCollector:
             "flushed": flushed,
             "pending_spool": self.spool.size(),
             "push_failed": failed,
+            "fetch_error": fetch_error,
         }
 
 
@@ -93,6 +98,8 @@ def load_config_from_env() -> Dict[str, str]:  # pragma: no cover
     return {
         "hub_url": os.getenv("INTEL_HUB_URL", "http://127.0.0.1:45547"),
         "token": os.getenv("INTEL_HUB_API_TOKEN", ""),
+        "tushare_token": os.getenv("TUSHARE_TOKEN", ""),
+        "region": os.getenv("INTEL_REGION", "cn").strip().lower() or "cn",
         "spool_db": os.getenv("CN_EDGE_SPOOL_DB", os.path.expanduser("~/.hermes/intel/cn_edge_spool.db")),
         "symbols": os.getenv("CN_EDGE_SYMBOLS", "CN:600519.SH,CN:300750.SZ,CN:510300.SH"),
         "interval_sec": os.getenv("CN_EDGE_INTERVAL_SEC", "60"),
@@ -139,7 +146,10 @@ def main() -> None:  # pragma: no cover
     interval_sec = max(5.0, float(cfg["interval_sec"]))
     batch_size = max(1, int(cfg["batch_size"]))
 
-    router = CNDataRouter(make_akshare_provider(), make_baostock_provider())
+    if cfg["tushare_token"].strip():
+        router = CNDataRouter(make_tushare_provider(cfg["tushare_token"]), make_akshare_provider())
+    else:
+        router = CNDataRouter(make_akshare_provider(), make_baostock_provider())
     spool = DiskRingSpool(cfg["spool_db"])
     pusher = default_http_pusher(cfg["hub_url"], cfg["token"])
     ec = EdgeCollector(router, spool, push_fn=pusher, batch_size=batch_size)

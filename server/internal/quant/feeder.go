@@ -54,6 +54,7 @@ type BarFeeder struct {
 	tencentBaseURL string
 	tushareBaseURL string
 	tushareToken   string
+	region         string
 
 	mu                 sync.Mutex
 	warmedAt           map[string]time.Time
@@ -112,9 +113,29 @@ func ToYahooTicker(canonSym string) string {
 	}
 }
 
+// SetRegion configures the deployment region code (e.g. "cn", "us", "jp", "sg", "hk", "eu").
+func (f *BarFeeder) SetRegion(region string) {
+	f.mu.Lock()
+	r := strings.ToLower(strings.TrimSpace(region))
+	if r == "" {
+		r = "auto"
+	}
+	f.region = r
+	f.mu.Unlock()
+}
+
+func (f *BarFeeder) getRegion() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.region == "" {
+		return "auto"
+	}
+	return f.region
+}
+
 func isExternalSidecarSource(src string) bool {
 	switch strings.ToLower(strings.TrimSpace(src)) {
-	case "futu", "akshare", "baostock", "baostock_5m", "edge-collector":
+	case "futu", "akshare", "baostock", "baostock_5m", "edge-collector", "edge-tushare":
 		return true
 	default:
 		return false
@@ -650,25 +671,24 @@ func (f *BarFeeder) FetchCryptoBars(ctx context.Context, canonSym string, limit 
 	return bars, len(bars) > 0, nil
 }
 
-// FetchStockBars fetches unadjusted 1m bars from Yahoo Finance with Tencent and Tushare Pro
-// fallbacks/overlays for A-share symbols.
+// FetchStockBars fetches unadjusted 1m bars using region-aware source priority:
+// - region=cn: Tencent/Tushare domestic first, Yahoo fallback for A-shares.
+// - region=us/jp/auto: Yahoo Finance first, Tencent/Tushare fallback + rt_min overlay for A-shares.
 func (f *BarFeeder) FetchStockBars(ctx context.Context, canonSym string) ([]market.Bar, error) {
 	canon, mkt, code, err := market.NormalizeSymbol(canonSym)
 	if err != nil {
 		return nil, err
 	}
-	var bars []market.Bar
-	ticker := ToYahooTicker(canon)
-	yfURL := fmt.Sprintf("%s/v8/finance/chart/%s?interval=1m&range=5d", f.yahooBaseURL, url.QueryEscape(ticker))
-	body, yfErr := f.doGET(ctx, yfURL)
-	if yfErr == nil {
-		if parsed, perr := ParseYahooChart(canon, body); perr == nil && len(parsed) > 0 {
-			bars = parsed
-		} else if perr != nil {
-			yfErr = perr
+	fetchYahoo := func() ([]market.Bar, error) {
+		ticker := ToYahooTicker(canon)
+		yfURL := fmt.Sprintf("%s/v8/finance/chart/%s?interval=1m&range=5d", f.yahooBaseURL, url.QueryEscape(ticker))
+		body, yErr := f.doGET(ctx, yfURL)
+		if yErr != nil {
+			return nil, yErr
 		}
+		return ParseYahooChart(canon, body)
 	}
-	if len(bars) == 0 && mkt == market.MarketCN {
+	fetchTencent := func() ([]market.Bar, error) {
 		txPrefix := "sz"
 		if strings.HasSuffix(code, ".SH") {
 			txPrefix = "sh"
@@ -676,17 +696,51 @@ func (f *BarFeeder) FetchStockBars(ctx context.Context, canonSym string) ([]mark
 		digits := strings.SplitN(code, ".", 2)[0]
 		txKey := txPrefix + digits
 		txURL := fmt.Sprintf("%s/appstock/app/kline/mkline?param=%s,m1,,240", f.tencentBaseURL, txKey)
-		if tBody, tErr := f.doGET(ctx, txURL); tErr == nil {
-			if parsed, perr := ParseTencentM1(canon, txKey, tBody); perr == nil && len(parsed) > 0 {
+		tBody, tErr := f.doGET(ctx, txURL)
+		if tErr != nil {
+			return nil, tErr
+		}
+		return ParseTencentM1(canon, txKey, tBody)
+	}
+
+	var bars []market.Bar
+	var primaryErr error
+	if mkt == market.MarketCN && f.getRegion() == "cn" {
+		if parsed, terr := fetchTencent(); terr == nil && len(parsed) > 0 {
+			bars = parsed
+		} else {
+			primaryErr = terr
+		}
+		if len(bars) == 0 && f.getTushareToken() != "" {
+			if parsed, terr := f.FetchTushareStkMins(ctx, canon, 240); terr == nil && len(parsed) > 0 {
+				bars = parsed
+			}
+		}
+		if len(bars) == 0 {
+			if parsed, yerr := fetchYahoo(); yerr == nil && len(parsed) > 0 {
+				bars = parsed
+			} else if primaryErr == nil {
+				primaryErr = yerr
+			}
+		}
+	} else {
+		if parsed, yerr := fetchYahoo(); yerr == nil && len(parsed) > 0 {
+			bars = parsed
+		} else {
+			primaryErr = yerr
+		}
+		if len(bars) == 0 && mkt == market.MarketCN {
+			if parsed, terr := fetchTencent(); terr == nil && len(parsed) > 0 {
+				bars = parsed
+			}
+		}
+		if len(bars) == 0 && mkt == market.MarketCN && f.getTushareToken() != "" {
+			if parsed, terr := f.FetchTushareStkMins(ctx, canon, 240); terr == nil && len(parsed) > 0 {
 				bars = parsed
 			}
 		}
 	}
-	if len(bars) == 0 && mkt == market.MarketCN && f.getTushareToken() != "" {
-		if parsed, terr := f.FetchTushareStkMins(ctx, canon, 240); terr == nil && len(parsed) > 0 {
-			bars = parsed
-		}
-	}
+
 	// Overlay authoritative Tushare rt_min latest 1m candle for CN with a short 6s budget.
 	if mkt == market.MarketCN && f.getTushareToken() != "" {
 		rctx, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -699,8 +753,8 @@ func (f *BarFeeder) FetchStockBars(ctx context.Context, canonSym string) ([]mark
 	if len(bars) > 0 {
 		return bars, nil
 	}
-	if yfErr != nil {
-		return nil, yfErr
+	if primaryErr != nil {
+		return nil, primaryErr
 	}
 	return nil, fmt.Errorf("no bars returned for %s", canon)
 }

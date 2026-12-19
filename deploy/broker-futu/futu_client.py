@@ -3,9 +3,43 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import os
+import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib import request
+
+try:
+    import fcntl  # type: ignore
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return True
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 class SingleActiveLockError(RuntimeError):
@@ -13,34 +47,67 @@ class SingleActiveLockError(RuntimeError):
 
 
 class SingleActiveLock:
-    """Exclusive PID lockfile ensuring at most one broker-futu sidecar controls OpenD on this host."""
+    """Exclusive PID + OS flock lockfile ensuring single OpenD control with dead-PID auto-recovery."""
 
     def __init__(self, path: str) -> None:
         self.path = path
         self._acquired = False
+        self._fd: Optional[int] = None
+
+    def _try_create(self) -> int:
+        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        if fcntl is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                raise SingleActiveLockError(f"broker-futu flock already held at {self.path}")
+        try:
+            os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
+        except Exception:
+            os.close(fd)
+            raise
+        return fd
 
     def acquire(self) -> None:
         parent = os.path.dirname(self.path)
         if parent:
             os.makedirs(parent, exist_ok=True)
-        try:
-            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
+        for attempt in range(2):
             try:
-                with open(self.path, "r", encoding="utf-8") as fh:
-                    existing_pid = fh.read().strip()
-            except OSError:
-                existing_pid = "unknown"
-            raise SingleActiveLockError(
-                f"broker-futu single-active lock already held at {self.path} (pid={existing_pid})"
-            )
-        try:
-            os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
-        finally:
-            os.close(fd)
-        self._acquired = True
+                self._fd = self._try_create()
+                self._acquired = True
+                return
+            except FileExistsError:
+                try:
+                    with open(self.path, "r", encoding="utf-8") as fh:
+                        existing_pid = fh.read().strip()
+                except OSError:
+                    existing_pid = "unknown"
+                if attempt == 0 and existing_pid.isdigit() and not _pid_is_alive(int(existing_pid)):
+                    try:
+                        os.unlink(self.path)
+                        continue
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        pass
+                raise SingleActiveLockError(
+                    f"broker-futu single-active lock already held at {self.path} (pid={existing_pid})"
+                )
 
     def release(self) -> None:
+        if self._fd is not None:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(self._fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
         if self._acquired:
             try:
                 os.unlink(self.path)
@@ -126,13 +193,85 @@ class LiveFutuSDK:
 
     def check_health(self) -> Dict[str, Any]:
         ret, data = self._quote.get_global_state()
-        connected = ret == self._ft.RET_OK
-        return {
-            "connected": connected,
-            "lv1_hk": connected,
-            "lv1_us": connected,
-            "captcha_required": False,
-        }
+        ok = ret == self._ft.RET_OK
+        if not ok:
+            return {"connected": False, "lv1_hk": False, "lv1_us": False, "captcha_required": False}
+        if isinstance(data, dict):
+            qot_ok = str(data.get("qot_logined", "")).lower() in ("true", "1")
+            trd_ok = str(data.get("trd_logined", "")).lower() in ("true", "1")
+            mk_hk = str(data.get("market_hk", "")).strip().upper()
+            mk_us = str(data.get("market_us", "")).strip().upper()
+            lv1_hk = mk_hk not in ("", "NONE", "N/A", "FALSE", "0")
+            lv1_us = mk_us not in ("", "NONE", "N/A", "FALSE", "0")
+            return {
+                "connected": (qot_ok or trd_ok),
+                "lv1_hk": lv1_hk,
+                "lv1_us": lv1_us,
+                "captcha_required": False,
+            }
+        return {"connected": True, "lv1_hk": False, "lv1_us": False, "captcha_required": False}
+
+    def sync_subscriptions(self, added: List[str], evicted: List[str]) -> Dict[str, List[str]]:
+        ft = self._ft
+        sub_codes = [to_futu_code(s) for s in added if s]
+        unsub_codes = [to_futu_code(s) for s in evicted if s]
+        if sub_codes:
+            ret, err = self._quote.subscribe(sub_codes, [ft.SubType.K_1M], subscribe_push=True)
+            if ret != ft.RET_OK:
+                raise RuntimeError(f"futu subscribe failed: {err}")
+        if unsub_codes:
+            self._quote.unsubscribe(unsub_codes, [ft.SubType.K_1M])
+        return {"subscribed": sub_codes, "unsubscribed": unsub_codes}
+
+    def attach_kline_pusher(self, hub_url: str, bearer_token: str) -> None:
+        ft = self._ft
+        endpoint = hub_url.rstrip("/") + "/api/v1/market/bars"
+
+        class _BarPusher(ft.CurKlineHandlerBase):
+            def on_recv_rsp(self, rsp_pb):
+                ret, data = super().on_recv_rsp(rsp_pb)
+                if ret != ft.RET_OK or data is None or len(data) == 0:
+                    return ret, data
+                bars = []
+                for _, row in data.iterrows():
+                    code = from_futu_code(str(row.get("code", "")))
+                    t_str = str(row.get("time_key", ""))
+                    if not code or not t_str:
+                        continue
+                    try:
+                        ts_ms = int(time.mktime(time.strptime(t_str[:19], "%Y-%m-%d %H:%M:%S")) * 1000)
+                        bars.append({
+                            "symbol": code,
+                            "timeframe": "1m",
+                            "close_time_ms": ts_ms,
+                            "open": float(row["open"]),
+                            "high": float(row["high"]),
+                            "low": float(row["low"]),
+                            "close": float(row["close"]),
+                            "volume": float(row.get("volume", 0.0) or 0.0),
+                            "turnover": float(row.get("turnover", 0.0) or 0.0),
+                            "adjusted": False,
+                            "source": "futu",
+                        })
+                    except Exception as exc:
+                        sys.stderr.write(f"[broker-futu] bar parse skip: {exc}\n")
+                if bars:
+                    try:
+                        req = request.Request(
+                            endpoint,
+                            data=json.dumps({"bars": bars}).encode("utf-8"),
+                            method="POST",
+                            headers={"Content-Type": "application/json"},
+                        )
+                        if bearer_token:
+                            req.add_header("Authorization", f"Bearer {bearer_token}")
+                        with request.urlopen(req, timeout=4.0):
+                            pass
+                    except Exception as exc:
+                        sys.stderr.write(f"[broker-futu] bar push failed: {exc}\n")
+                return ret, data
+
+        self._quote.set_handler(_BarPusher())
 
     def place_limit_order(self, intent: dict, trd_env: str = "SIMULATE") -> str:
         ft = self._ft
@@ -163,8 +302,21 @@ class LiveFutuSDK:
     def fetch_account_state(self, trd_env: str = "SIMULATE") -> Tuple[float, Dict[str, float]]:
         ft = self._ft
         env = ft.TrdEnv.REAL if trd_env == "REAL" else ft.TrdEnv.SIMULATE
-        ret, acc = self._hk_trd.accinfo_query(trd_env=env)
-        equity = float(acc["total_assets"].iloc[0]) if ret == ft.RET_OK and len(acc) > 0 else 0.0
+        usd_to_hkd = float(os.getenv("FUTU_USD_TO_HKD", "7.80") or 7.80)
+        equity = 0.0
+        seen_acc_ids = set()
+        for tctx, fx in ((self._hk_trd, 1.0), (self._us_trd, usd_to_hkd)):
+            ret, acc = tctx.accinfo_query(trd_env=env)
+            if ret == ft.RET_OK and len(acc) > 0:
+                row = acc.iloc[0]
+                acc_id = str(row.get("acc_id", "")) if hasattr(row, "get") else ""
+                if acc_id and acc_id in seen_acc_ids:
+                    continue
+                if acc_id:
+                    seen_acc_ids.add(acc_id)
+                cur = str(row.get("currency", "")).upper() if hasattr(row, "get") else ""
+                mult = usd_to_hkd if cur == "USD" else (1.0 if cur == "HKD" else fx)
+                equity += float(row["total_assets"]) * mult
         positions: Dict[str, float] = {}
         for tctx in (self._hk_trd, self._us_trd):
             pret, pdata = tctx.position_list_query(trd_env=env)
@@ -174,7 +326,33 @@ class LiveFutuSDK:
                     if qty > 0:
                         canon = from_futu_code(str(row["code"]))
                         positions[canon] = positions.get(canon, 0.0) + qty
-        return equity, positions
+        return round(equity, 2), positions
+
+    def fetch_order_status(self, broker_order_id: str, trd_env: str = "SIMULATE") -> Dict[str, Any]:
+        ft = self._ft
+        env = ft.TrdEnv.REAL if trd_env == "REAL" else ft.TrdEnv.SIMULATE
+        for tctx in (self._hk_trd, self._us_trd):
+            ret, data = tctx.order_list_query(order_id=broker_order_id, trd_env=env)
+            if ret == ft.RET_OK and len(data) > 0:
+                row = data.iloc[0]
+                raw_st = str(row.get("order_status", "")).upper()
+                if "FILLED_ALL" in raw_st:
+                    norm = "FILLED"
+                elif "FILLED_PART" in raw_st:
+                    norm = "PARTIALLY_FILLED"
+                elif "CANCEL" in raw_st:
+                    norm = "CANCELLED"
+                elif "FAIL" in raw_st or "DISABLE" in raw_st:
+                    norm = "REJECTED"
+                else:
+                    norm = "SUBMITTED"
+                return {
+                    "broker_order_id": broker_order_id,
+                    "status": norm,
+                    "filled_qty": float(row.get("dealt_qty", 0.0) or 0.0),
+                    "avg_fill_price": float(row.get("dealt_avg_price", 0.0) or 0.0),
+                }
+        return {"broker_order_id": broker_order_id, "status": "SUBMITTED", "filled_qty": 0.0, "avg_fill_price": 0.0}
 
 
 class FutuBridge:
@@ -281,3 +459,21 @@ class FutuBridge:
                 norm_pos[canon] = norm_pos.get(canon, 0.0) + float(qty)
             return float(equity), norm_pos
         return self._sim_equity, dict(self._sim_positions)
+
+    def sync_subscriptions(self, added: List[str], evicted: List[str]) -> Dict[str, List[str]]:
+        if self.sdk is not None and hasattr(self.sdk, "sync_subscriptions"):
+            return self.sdk.sync_subscriptions(added, evicted)
+        return {"subscribed": [to_futu_code(s) for s in added], "unsubscribed": [to_futu_code(s) for s in evicted]}
+
+    def fetch_order_status(self, broker_order_id: str) -> Dict[str, Any]:
+        if self.sdk is not None and hasattr(self.sdk, "fetch_order_status"):
+            return self.sdk.fetch_order_status(broker_order_id, trd_env=self.trd_env)
+        sim = self._sim_orders.get(broker_order_id)
+        if sim is None:
+            return {"broker_order_id": broker_order_id, "status": "SUBMITTED", "filled_qty": 0.0, "avg_fill_price": 0.0}
+        return {
+            "broker_order_id": broker_order_id,
+            "status": "FILLED",
+            "filled_qty": float(sim.get("qty", 0.0) or 0.0),
+            "avg_fill_price": float(sim.get("limit_price") or sim.get("ref_price") or 0.0),
+        }

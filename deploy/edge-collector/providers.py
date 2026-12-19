@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 import time
 from typing import Any, Callable, Dict, List, Optional
+from urllib import request
 
 CN_TZ = timezone(timedelta(hours=8))
 
@@ -149,6 +151,81 @@ def make_akshare_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # p
                     "source": "akshare",
                 }
             )
+        return bars
+
+    return _fetch
+
+
+def parse_tushare_rt_min_rows(canon_sym: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Parses Tushare Pro rt_min JSON payload into unadjusted 1m bars marked `edge-tushare`."""
+    if int(payload.get("code", -1) or 0) != 0:
+        raise RuntimeError(f"tushare code={payload.get('code')} msg={payload.get('msg')}")
+    data = payload.get("data") or {}
+    fields = [str(f).lower() for f in (data.get("fields") or [])]
+    items = data.get("items") or []
+    col = {name: i for i, name in enumerate(fields)}
+    t_idx = col.get("time", col.get("trade_time"))
+    if t_idx is None:
+        return []
+    out: List[Dict[str, Any]] = []
+    for row in items:
+        if t_idx >= len(row) or not row[t_idx]:
+            continue
+        ts_text = str(row[t_idx]).strip()
+        ts_ms = parse_cn_timestamp_ms(ts_text[:19])
+        o = float(row[col["open"]])
+        h = float(row[col["high"]])
+        l = float(row[col["low"]])
+        c = float(row[col["close"]])
+        v = float(row[col["vol"]] or 0.0) if "vol" in col else 0.0
+        amt = float(row[col["amount"]] or 0.0) if "amount" in col else 0.0
+        if o <= 0 or h <= 0 or l <= 0 or c <= 0:
+            continue
+        out.append(
+            {
+                "symbol": canon_sym,
+                "timeframe": "1m",
+                "close_time_ms": ts_ms,
+                "open": o,
+                "high": max(h, o, c),
+                "low": min(l, o, c),
+                "close": c,
+                "volume": max(0.0, v),
+                "turnover": max(0.0, amt),
+                "adjusted": False,
+                "source": "edge-tushare",
+            }
+        )
+    return out
+
+
+def make_tushare_provider(
+    token: str,
+    endpoint: str = "https://api.tushare.pro",
+    timeout: float = 10.0,
+) -> Callable[[List[str]], List[Dict[str, Any]]]:  # pragma: no cover
+    """Returns a Tushare Pro rt_min provider callable for domestic CN-Edge nodes."""
+    tok = token.strip()
+
+    def _fetch(symbols: List[str]) -> List[Dict[str, Any]]:
+        if not tok:
+            raise RuntimeError("TUSHARE_TOKEN not configured")
+        bars: List[Dict[str, Any]] = []
+        for sym in symbols:
+            body = _strip_cn_prefix(sym)
+            canon = f"CN:{body}"
+            payload = json.dumps(
+                {"api_name": "rt_min", "token": tok, "params": {"ts_code": body, "freq": "1MIN"}}
+            ).encode("utf-8")
+            req = request.Request(
+                endpoint,
+                data=payload,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with request.urlopen(req, timeout=timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                bars.extend(parse_tushare_rt_min_rows(canon, parsed))
         return bars
 
     return _fetch

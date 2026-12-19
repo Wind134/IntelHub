@@ -9,7 +9,9 @@ import json
 import os
 import signal
 import sys
+import time
 from typing import Any, Dict, Optional
+from urllib.parse import unquote
 
 from futu_client import FutuBridge, LiveFutuSDK, SingleActiveLock
 from quota_pool import QuotaExhaustedError, QuotaPool
@@ -83,8 +85,22 @@ def make_handler(state: SidecarState):
                 return
 
             if self.path == "/account/state":
-                equity, positions = state.bridge.fetch_account_state()
-                self._send_json(200, {"equity": equity, "positions": positions})
+                try:
+                    equity, positions = state.bridge.fetch_account_state()
+                    self._send_json(200, {"equity": equity, "positions": positions})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
+                return
+
+            if self.path.startswith("/orders/"):
+                oid = unquote(self.path[len("/orders/"):]).strip()
+                if not oid:
+                    self._send_json(400, {"error": "missing order id"})
+                    return
+                try:
+                    self._send_json(200, state.bridge.fetch_order_status(oid))
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
 
             self._send_json(404, {"error": "not found"})
@@ -118,11 +134,16 @@ def make_handler(state: SidecarState):
                     self._send_json(200, {"broker_order_id": oid})
                 except ValueError as exc:
                     self._send_json(409, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
 
             if self.path == "/orders/cancel-all":
-                state.bridge.cancel_all_orders()
-                self._send_json(200, {"ok": True})
+                try:
+                    state.bridge.cancel_all_orders()
+                    self._send_json(200, {"ok": True})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
 
             if self.path == "/subscribe":
@@ -130,12 +151,15 @@ def make_handler(state: SidecarState):
                 pinned = bool(body.get("pinned", False))
                 try:
                     added, evicted = state.quota.subscribe(symbols, pinned=pinned)
+                    sync_res = state.bridge.sync_subscriptions(added, evicted)
                     self._send_json(
                         200,
-                        {"added": added, "evicted": evicted, "quota": asdict(state.quota.status())},
+                        {"added": added, "evicted": evicted, "sync": sync_res, "quota": asdict(state.quota.status())},
                     )
                 except QuotaExhaustedError as exc:
                     self._send_json(429, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
 
             if self.path == "/bars/tick":
@@ -146,7 +170,7 @@ def make_handler(state: SidecarState):
                 def _exit(pos: WatchedPosition, px: float, reason: str) -> None:
                     oid = state.bridge.submit_limit_order(
                         {
-                            "intent_id": f"SIM-STOP-{pos.symbol}",
+                            "intent_id": f"SIM-STOP-{pos.symbol}-{int(time.time() * 1000)}",
                             "symbol": pos.symbol,
                             "side": "SELL",
                             "qty": pos.qty,
@@ -156,8 +180,11 @@ def make_handler(state: SidecarState):
                     )
                     triggered_orders.append({"order_id": oid, "symbol": pos.symbol, "reason": reason})
 
-                fired = state.stop_watcher.on_bar_close(sym, close_px, _exit)
-                self._send_json(200, {"triggered": fired, "orders": triggered_orders})
+                try:
+                    fired = state.stop_watcher.on_bar_close(sym, close_px, _exit)
+                    self._send_json(200, {"triggered": fired, "orders": triggered_orders})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
 
             self._send_json(404, {"error": "not found"})

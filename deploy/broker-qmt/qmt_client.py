@@ -92,6 +92,7 @@ class QmtBridge:
         self.sdk = sdk if self.enabled else None
         self._sim_equity = 100000.0
         self._sim_positions: Dict[str, float] = {}
+        self._sim_orders: Dict[str, dict] = {}
 
     def live_mode(self) -> QmtTrdEnvStatus:
         return QmtTrdEnvStatus(
@@ -117,7 +118,9 @@ class QmtBridge:
                 self._sim_positions.pop(sym, None)
             else:
                 self._sim_positions[sym] = rem
-        return f"QMT-SIM-{intent.get('intent_id', int(time.time()))}"
+        oid = f"QMT-SIM-{intent.get('intent_id', int(time.time()))}"
+        self._sim_orders[oid] = dict(intent)
+        return oid
 
     def cancel_all_orders(self) -> None:
         if self.sdk is not None:
@@ -127,3 +130,16 @@ class QmtBridge:
         if self.sdk is not None:
             return self.sdk.fetch_account_state()
         return self._sim_equity, dict(self._sim_positions)
+
+    def fetch_order_status(self, broker_order_id: str) -> Dict[str, Any]:
+        if self.sdk is not None and hasattr(self.sdk, "fetch_order_status"):
+            return self.sdk.fetch_order_status(broker_order_id)
+        sim = self._sim_orders.get(broker_order_id)
+        if sim is None:
+            return {"broker_order_id": broker_order_id, "status": "SUBMITTED", "filled_qty": 0.0, "avg_fill_price": 0.0}
+        return {
+            "broker_order_id": broker_order_id,
+            "status": "FILLED",
+            "filled_qty": float(sim.get("qty", 0.0) or 0.0),
+            "avg_fill_price": float(sim.get("limit_price") or sim.get("ref_price") or 0.0),
+        }

@@ -9,6 +9,7 @@ import json
 import os
 import sys
 from typing import Any, Dict, Optional
+from urllib.parse import unquote
 
 from qmt_client import LiveQmtSDK, QmtBridge
 
@@ -64,8 +65,21 @@ def create_server(
                 self._send_json(200, asdict(bridge.live_mode()))
                 return
             if self.path == "/account/state":
-                eq, pos = bridge.fetch_account_state()
-                self._send_json(200, {"equity": eq, "positions": pos})
+                try:
+                    eq, pos = bridge.fetch_account_state()
+                    self._send_json(200, {"equity": eq, "positions": pos})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
+                return
+            if self.path.startswith("/orders/"):
+                oid = unquote(self.path[len("/orders/"):]).strip()
+                if not oid:
+                    self._send_json(400, {"error": "missing order id"})
+                    return
+                try:
+                    self._send_json(200, bridge.fetch_order_status(oid))
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
             self._send_json(404, {"error": "not found"})
 
@@ -81,10 +95,15 @@ def create_server(
                     self._send_json(200, {"broker_order_id": oid})
                 except ValueError as exc:
                     self._send_json(409, {"error": str(exc)})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
             if self.path == "/orders/cancel-all":
-                bridge.cancel_all_orders()
-                self._send_json(200, {"ok": True})
+                try:
+                    bridge.cancel_all_orders()
+                    self._send_json(200, {"ok": True})
+                except Exception as exc:
+                    self._send_json(502, {"error": str(exc)})
                 return
             self._send_json(404, {"error": "not found"})
 

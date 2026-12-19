@@ -359,6 +359,7 @@ func runServe(args []string) {
 	})
 	srv.SetQuantReconciler(reconciler)
 	barFeeder := quant.NewBarFeeder(quantGw)
+	barFeeder.SetRegion(cfg.NormalizedRegion())
 	barFeeder.SetTushareToken(cfg.Server.TushareToken)
 	srv.SetBarFeeder(barFeeder)
 	strategyRunner := quant.NewStrategyRunner(quantGw, quant.DefaultRunnerInterval, func(it ledger.OrderIntent) {
@@ -414,8 +415,8 @@ func runServe(args []string) {
 	}
 
 	go func() {
-		log.Printf("[intel-hub] listening on http://%s (role=%s, node=%s, db=%s, feeds=%d, twitter=%v, finnhub=%v)",
-			cfg.Server.ListenAddr, cfg.NormalizedRole(), cfg.EffectiveNodeID(), cfg.Server.DBPath, len(cfg.Feeds), cfg.TwitterAPI.Enabled, cfg.Finnhub.Enabled)
+		log.Printf("[intel-hub] listening on http://%s (role=%s, node=%s, region=%s, db=%s, feeds=%d, twitter=%v, finnhub=%v)",
+			cfg.Server.ListenAddr, cfg.NormalizedRole(), cfg.EffectiveNodeID(), cfg.NormalizedRegion(), cfg.Server.DBPath, len(cfg.Feeds), cfg.TwitterAPI.Enabled, cfg.Finnhub.Enabled)
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server failed: %v", err)
 		}

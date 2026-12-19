@@ -7,7 +7,7 @@ HERE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-from backtest import check_parameter_plateau, run_walk_forward
+from backtest import check_parameter_plateau, run_ema_crossover, run_walk_forward
 from pit_adjust import pit_forward_adjust
 from storage import CorpAction, DataGateError, ResearchStore, validate_data_gate
 
@@ -96,6 +96,18 @@ class QuantLabTests(unittest.TestCase):
 
         plat = check_parameter_plateau(bars, base_fast=8, base_slow=24)
         self.assertTrue(plat["plateau_passed"], msg=f"parameter plateau failed: {plat}")
+
+    def test_ema_warmup_exclusion_and_next_bar_open_execution(self) -> None:
+        # Build bars with a sharp uptrend strictly inside the first 25 bars, then flat afterwards.
+        bars = []
+        for i in range(40):
+            px = 100.0 + i * 2.0 if i < 25 else 150.0
+            bars.append({"open": px, "close": px})
+        no_warmup = run_ema_crossover(bars, fast=3, slow=8, fee_bps=0.0, warmup_bars=0)
+        with_warmup = run_ema_crossover(bars, fast=3, slow=8, fee_bps=0.0, warmup_bars=26)
+        self.assertGreater(no_warmup["trades"], 0)
+        self.assertEqual(with_warmup["trades"], 0.0)
+        self.assertEqual(with_warmup["total_return_pct"], 0.0)
 
 
 if __name__ == "__main__":

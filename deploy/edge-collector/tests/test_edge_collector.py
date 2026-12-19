@@ -9,7 +9,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from collector import EdgeCollector, parse_symbols, run_loop
-from providers import CNDataRouter, RateLimitError, parse_cn_timestamp_ms
+from providers import CNDataRouter, RateLimitError, parse_cn_timestamp_ms, parse_tushare_rt_min_rows
 from spool import DiskRingSpool
 
 
@@ -105,6 +105,37 @@ class EdgeCollectorTests(unittest.TestCase):
                 self.assertEqual(cycles, 2)
                 self.assertEqual(len(logs), 2)
                 self.assertEqual(sleeps, [5.0])
+            finally:
+                spool.close()
+
+    def test_fetch_error_logged_and_tushare_parser(self) -> None:
+        ts_payload = {
+            "code": 0,
+            "data": {
+                "fields": ["ts_code", "freq", "time", "open", "close", "high", "low", "vol", "amount"],
+                "items": [["600519.SH", "1MIN", "2026-12-18 15:00:00", 1516.44, 1516.44, 1516.44, 1516.44, 228283.0, 346177472]],
+            },
+        }
+        bars = parse_tushare_rt_min_rows("CN:600519.SH", ts_payload)
+        self.assertEqual(len(bars), 1)
+        self.assertEqual(bars[0]["source"], "edge-tushare")
+        self.assertFalse(bars[0]["adjusted"])
+        expected_utc_ms = int(datetime(2026, 12, 18, 7, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        self.assertEqual(bars[0]["close_time_ms"], expected_utc_ms)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spool = DiskRingSpool(os.path.join(tmp, "err_spool.db"), max_rows=50)
+            try:
+                logs = []
+
+                def boom(syms):
+                    raise RuntimeError("upstream down")
+
+                router = CNDataRouter(boom, sleep_fn=lambda _: None)
+                ec = EdgeCollector(router, spool, push_fn=lambda b: len(b), log_fn=logs.append)
+                stats = ec.collect_once(["CN:600519.SH"])
+                self.assertIn("upstream down", stats["fetch_error"])
+                self.assertTrue(any("fetch failed" in msg for msg in logs))
             finally:
                 spool.close()
 
