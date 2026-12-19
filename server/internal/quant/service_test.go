@@ -293,6 +293,9 @@ func TestFetchSidecarConfigHandlesFloatUnlimitedAndNullMaxOpenTrades(t *testing.
 		{"neg_one", "-1", -1, true},
 		{"unlimited_str", `"unlimited"`, -1, true},
 		{"null", "null", 0, false},
+		{"nan_str", `"NaN"`, 0, false},
+		{"neginf_str", `"-inf"`, 0, false},
+		{"huge_float", `1e20`, -1, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

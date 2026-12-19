@@ -376,7 +376,7 @@ func BuildSignalCandidates(snaps []capital.CryptoMarketSnapshot) []SignalCandida
 	return out
 }
 
-// parseFlexInt parses JSON integers encoded as int, float (e.g. 3.0), string, "unlimited", inf, or null.
+// parseFlexInt parses JSON integers encoded as int, float (e.g. 3.0), string, "unlimited", +inf, or null.
 func parseFlexInt(raw json.RawMessage) (int, bool) {
 	s := strings.TrimSpace(string(raw))
 	if s == "" || s == "null" {
@@ -384,8 +384,14 @@ func parseFlexInt(raw json.RawMessage) (int, bool) {
 	}
 	var f float64
 	if json.Unmarshal(raw, &f) == nil {
-		if math.IsNaN(f) || math.IsInf(f, 0) {
+		if math.IsNaN(f) || math.IsInf(f, -1) {
+			return 0, false
+		}
+		if math.IsInf(f, 1) || f > math.MaxInt32 {
 			return -1, true
+		}
+		if f < math.MinInt32 {
+			return 0, false
 		}
 		return int(math.Round(f)), true
 	}
@@ -396,8 +402,14 @@ func parseFlexInt(raw json.RawMessage) (int, bool) {
 			return -1, true
 		}
 		if v, err := strconv.ParseFloat(norm, 64); err == nil {
-			if math.IsNaN(v) || math.IsInf(v, 0) {
+			if math.IsNaN(v) || math.IsInf(v, -1) {
+				return 0, false
+			}
+			if math.IsInf(v, 1) || v > math.MaxInt32 {
 				return -1, true
+			}
+			if v < math.MinInt32 {
+				return 0, false
 			}
 			return int(math.Round(v)), true
 		}
@@ -466,8 +478,8 @@ func computePolicyMismatches(pol RiskPolicy, live *SidecarLiveConfig) []string {
 	if live.Exchange != "" && pol.Exchange != "" && !strings.EqualFold(live.Exchange, strings.TrimSpace(pol.Exchange)) {
 		out = append(out, fmt.Sprintf("交易所不一致：本地选择 %s，Sidecar 实际配置 %s", strings.ToUpper(pol.Exchange), strings.ToUpper(live.Exchange)))
 	}
-	if live.MaxOpenTrades == -1 && pol.MaxOpenTrades > 0 {
-		out = append(out, fmt.Sprintf("最大持仓数不一致：本地上限 %d，Sidecar 为无限制 (-1)", pol.MaxOpenTrades))
+	if live.MaxOpenTrades < 0 && pol.MaxOpenTrades > 0 {
+		out = append(out, fmt.Sprintf("最大持仓数不一致：本地上限 %d，Sidecar 为无限制 (%d)", pol.MaxOpenTrades, live.MaxOpenTrades))
 	} else if live.MaxOpenTrades > 0 && pol.MaxOpenTrades > 0 && live.MaxOpenTrades != pol.MaxOpenTrades {
 		out = append(out, fmt.Sprintf("最大持仓数不一致：本地上限 %d，Sidecar 实际 %d", pol.MaxOpenTrades, live.MaxOpenTrades))
 	}

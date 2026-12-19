@@ -1073,15 +1073,259 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('Close position modal edits TextFields and dismisses with zero controller dispose error',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    double? gotPx;
+    double? gotQty;
+    final pos = QuantPositionInfo(
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      qty: 100,
+      avgCost: 1500,
+      lastPrice: 1520,
+      marketValue: 152000,
+      unrealizedPnl: 2000,
+      unrealizedPnlPct: 1.33,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: QuantPositionsCard(
+              positions: [pos],
+              busy: false,
+              isDesktop: false,
+              onSelectPosition: (_) {},
+              onProposeClose: (_, px, qty) async {
+                gotPx = px;
+                gotQty = qty;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+    await tester.tap(fields.first);
+    await tester.enterText(fields.first, '1535.50');
+    await tester.tap(fields.last);
+    await tester.enterText(fields.last, '100');
+    await tester.tap(find.text('提交平仓提案'));
+    // Pump frame-by-frame across exit animation to catch any premature dispose errors.
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+
+    expect(gotPx, 1535.5);
+    expect(gotQty, 100);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('CapitalStore clears stale bars immediately when switching symbols', () async {
+    final spyApi = _SpyQuantApiClient()
+      ..barsBySymbol['CN:600519.SH'] = [
+        MarketBarItem(
+          symbol: 'CN:600519.SH',
+          timeframe: '5m',
+          open: 1510,
+          high: 1525,
+          low: 1505,
+          close: 1520,
+          volume: 1000,
+          closeTimeMs: 1797674400000,
+        ),
+      ]
+      ..barsBySymbol['US:AAPL.US'] = [
+        MarketBarItem(
+          symbol: 'US:AAPL.US',
+          timeframe: '5m',
+          open: 210,
+          high: 216,
+          low: 209,
+          close: 215,
+          volume: 2000,
+          closeTimeMs: 1797674400000,
+        ),
+      ];
+    final cap = CapitalStore(spyApi);
+    addTearDown(cap.dispose);
+
+    await cap.loadSymbolQuote('CN:600519.SH');
+    expect(cap.selectedSymbolBarsSymbol, 'CN:600519.SH');
+    expect(cap.selectedSymbolBars.single.close, 1520);
+
+    bool clearedMidFlight = false;
+    void listener() {
+      if (cap.selectedQuoteSymbol == 'US:AAPL.US' && cap.loadingSymbolBars) {
+        clearedMidFlight = cap.selectedSymbolBars.isEmpty && cap.selectedSymbolBarsSymbol.isEmpty;
+      }
+    }
+
+    cap.addListener(listener);
+    await cap.loadSymbolQuote('US:AAPL.US');
+    cap.removeListener(listener);
+
+    expect(clearedMidFlight, isTrue);
+    expect(cap.selectedSymbolBarsSymbol, 'US:AAPL.US');
+    expect(cap.selectedSymbolBars.single.close, 215);
+
+    cap.reset();
+    expect(cap.selectedSymbolBars, isEmpty);
+    expect(cap.selectedSymbolBarsSymbol, '');
+    expect(cap.quantPlatform, isNull);
+    expect(cap.selectedQuantMarket, 'ALL');
+  });
+
+  testWidgets('IntelWorkspaceStore flushes deferred quant intent on attach and openQuantIntentById bypasses overview failure',
+      (tester) async {
+    final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 300;
+    final intent = QuantOrderIntent(
+      intentId: 'INT-DEFER-1',
+      accountId: 'futu_sim',
+      symbol: 'US:AAPL.US',
+      market: 'US',
+      side: 'BUY',
+      qty: 5,
+      refPrice: 215,
+      limitPrice: 215.5,
+      stopLoss: 210,
+      status: 'PENDING',
+      expiresAt: futureExp,
+    );
+    final spyApi = _SpyQuantApiClient()
+      ..overviewError = Exception('overview timeout')
+      ..platformSnapshotOverride = QuantPlatformSnapshot(pendingIntents: [intent]);
+    final store = IntelWorkspaceStore(apiClient: spyApi)
+      ..suppressNativeNotifications = true
+      ..authenticated = true
+      ..sessionReady = true;
+    addTearDown(store.dispose);
+
+    // 1. Early WS intent before shell binds handler gets buffered and flushed on attach.
+    store.handleRawStreamMessage({
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-DEFER-1',
+        'account_id': 'futu_sim',
+        'symbol': 'US:AAPL.US',
+        'market': 'US',
+        'side': 'BUY',
+        'qty': 5,
+        'ref_price': 215.0,
+        'status': 'PENDING',
+        'expires_at': futureExp,
+      },
+    });
+
+    final received = <String>[];
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    store.attachQuantIntentHandler((it) => received.add(it.intentId));
+    await tester.pump();
+    expect(received, ['INT-DEFER-1']);
+
+    // 2. openQuantIntentById fetches platform directly even when overview endpoint fails.
+    received.clear();
+    await store.openQuantIntentById('INT-DEFER-1');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(received, ['INT-DEFER-1']);
+  });
+
+  testWidgets('SymbolMarketQuoteCard renders 95000 BTC and pinches inside vertical ListView without scrolling it',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final listCtrl = ScrollController();
+    addTearDown(listCtrl.dispose);
+    final nowMs = DateTime(2026, 12, 19, 10, 0).millisecondsSinceEpoch;
+    final bars = List.generate(
+      120,
+      (i) => MarketBarItem(
+        symbol: 'CRYPTO:BTC/USDT',
+        timeframe: '5m',
+        open: 95000 + i * 25.0,
+        high: 95120 + i * 25.0,
+        low: 94910 + i * 25.0,
+        close: 95060 + i * 25.0,
+        volume: 1200.0 + i * 5,
+        closeTimeMs: nowMs + i * 300000,
+        source: 'binance',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ListView(
+            controller: listCtrl,
+            children: [
+              SymbolMarketQuoteCard(
+                symbol: 'CRYPTO:BTC/USDT',
+                timeframe: '5m',
+                bars: bars,
+                loading: false,
+                onChangeTimeframe: (_) {},
+                onRefresh: () {},
+              ),
+              const SizedBox(height: 900),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final rect = tester.getRect(find.byType(CustomPaint).last);
+    final center = rect.center;
+    final g1 = await tester.startGesture(center + const Offset(-20, 0), pointer: 10);
+    final g2 = await tester.startGesture(center + const Offset(20, 0), pointer: 11);
+    await g1.moveBy(const Offset(-35, -35));
+    await g2.moveBy(const Offset(35, -35));
+    await tester.pump();
+    await g1.up();
+    await g2.up();
+    await tester.pumpAndSettle();
+
+    expect(listCtrl.offset, closeTo(0.0, 2.0));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _SpyQuantApiClient extends IntelApiClient {
   _SpyQuantApiClient() : super(baseUrl: 'https://example.invalid', apiToken: 'tok');
 
   int quantOverviewCalls = 0;
+  Object? overviewError;
+  QuantPlatformSnapshot? platformSnapshotOverride;
+  final Map<String, List<MarketBarItem>> barsBySymbol = {};
   String? approveError;
   final List<String> approvedIds = [];
   final List<String> rejectedIds = [];
+
+  @override
+  Future<List<MarketBarItem>> fetchMarketBars(String symbol, {String timeframe = '5m', int limit = 500}) async {
+    return barsBySymbol[symbol.toUpperCase()] ?? const [];
+  }
 
   @override
   Future<QuantOrderIntent> approveOrderIntent(String intentId, {double? currentPrice}) async {
@@ -1125,11 +1369,13 @@ class _SpyQuantApiClient extends IntelApiClient {
   @override
   Future<QuantOverviewPayload> fetchQuantOverview() async {
     quantOverviewCalls++;
+    if (overviewError != null) throw overviewError!;
     return QuantOverviewPayload.fromJson(const {});
   }
 
   @override
-  Future<QuantPlatformSnapshot> fetchQuantPlatform() async => const QuantPlatformSnapshot();
+  Future<QuantPlatformSnapshot> fetchQuantPlatform() async =>
+      platformSnapshotOverride ?? const QuantPlatformSnapshot();
 
   @override
   Future<QuantSignalsPayload> fetchQuantSignals({int horizon = 5}) async => const QuantSignalsPayload();

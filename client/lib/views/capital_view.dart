@@ -230,6 +230,8 @@ class _CapitalViewState extends State<CapitalView> {
                         capital: cap,
                         isDesktop: widget.isDesktop,
                         onShowToast: widget.onShowToast,
+                        isIntentNotified: widget.store.hasNotifiedQuantIntent,
+                        onMarkIntentNotified: widget.store.markQuantIntentNotified,
                       ),
                     CapitalMarketTab.watchlist => CapitalWatchlistTab(
                         capital: cap,

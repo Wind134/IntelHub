@@ -32,6 +32,7 @@ const (
 	feederCryptoRefreshInterval  = 20 * time.Second
 	feederStockRefreshInterval   = 60 * time.Second
 	maxUniverseSymbols           = 60
+	maxChartCacheEntries         = 192
 )
 
 // ExtraSymbolsProvider supplies additional user-watched symbols merged with core presets.
@@ -77,6 +78,12 @@ type chartCacheEntry struct {
 	fetchedAt time.Time
 }
 
+type chartFetchCall struct {
+	done chan struct{}
+	bars []market.Bar
+	err  error
+}
+
 // BarFeeder warms and continuously feeds unadjusted 1m OHLCV bars into Gateway.Bars
 // without replacing fresher external sidecar feeds (e.g. Futu OpenD / CN-Edge).
 type BarFeeder struct {
@@ -93,6 +100,7 @@ type BarFeeder struct {
 	mu                 sync.Mutex
 	warmedAt           map[string]time.Time
 	chartCache         map[string]chartCacheEntry
+	chartInFlight      map[string]*chartFetchCall
 	tushareStkMinsLast time.Time
 	extraSymbolsFn     ExtraSymbolsProvider
 }
@@ -108,6 +116,7 @@ func NewBarFeeder(gw *Gateway) *BarFeeder {
 		tushareBaseURL: defaultTushareBaseURL,
 		warmedAt:       make(map[string]time.Time),
 		chartCache:     make(map[string]chartCacheEntry),
+		chartInFlight:  make(map[string]*chartFetchCall),
 	}
 }
 
@@ -348,6 +357,10 @@ func parseBinanceKlinesTF(canonSym, tf string, body []byte, nowMS int64) ([]mark
 		if nowMS > 0 && closeMS > nowMS {
 			continue
 		}
+		// Align Binance's inclusive closeMS (...999) to canonical bucket close (...000) to match Synthesize.
+		if closeMS%1000 == 999 {
+			closeMS++
+		}
 		o := parseJSONFloat(r[1])
 		h := parseJSONFloat(r[2])
 		l := parseJSONFloat(r[3])
@@ -439,10 +452,15 @@ func parseYahooChartTF(canonSym, tf string, body []byte) ([]market.Bar, error) {
 		if i < len(q.Volume) && q.Volume[i] != nil && *q.Volume[i] > 0 {
 			vol = *q.Volume[i]
 		}
+		// Yahoo returns bar open timestamp; shift intraday timeframes to bucket close to match Synthesize.
+		closeMS := ts * 1000
+		if tf != "1d" {
+			closeMS += tfDurationMS(tf)
+		}
 		b := market.Bar{
 			Symbol:      canonSym,
 			Timeframe:   tf,
-			CloseTimeMS: ts * 1000,
+			CloseTimeMS: closeMS,
 			Open:        o,
 			High:        h,
 			Low:         l,
@@ -955,10 +973,94 @@ func mergeBarsByCloseTime(base, overlay []market.Bar) []market.Bar {
 	return out
 }
 
+func mergeActiveBar(hist, live market.Bar) market.Bar {
+	out := hist
+	if live.High > out.High {
+		out.High = live.High
+	}
+	if live.Low > 0 && (out.Low <= 0 || live.Low < out.Low) {
+		out.Low = live.Low
+	}
+	if live.Close > 0 {
+		out.Close = live.Close
+	}
+	if live.Volume > out.Volume {
+		out.Volume = live.Volume
+	}
+	if live.Turnover > out.Turnover {
+		out.Turnover = live.Turnover
+	}
+	if live.CloseTimeMS > out.CloseTimeMS {
+		out.CloseTimeMS = live.CloseTimeMS
+	}
+	return out
+}
+
+// mergeChartBars overlays live Synthesize bars onto historical bars without duplicating
+// mismatched upstream timestamps or clobbering complete historical bars after restarts.
+func mergeChartBars(mkt market.Market, tf string, cal *market.Calendar, hist, live []market.Bar) []market.Bar {
+	if len(live) == 0 {
+		return hist
+	}
+	if len(hist) == 0 {
+		return live
+	}
+	if cal == nil {
+		cal = market.NewCalendar()
+	}
+	if tf == "1d" {
+		byDay := make(map[string]market.Bar, len(hist)+len(live))
+		lastHistDay := cal.TradingDayKey(mkt, time.UnixMilli(hist[len(hist)-1].CloseTimeMS).UTC())
+		for _, b := range hist {
+			dk := cal.TradingDayKey(mkt, time.UnixMilli(b.CloseTimeMS).UTC())
+			byDay[dk] = b
+		}
+		for _, b := range live {
+			dk := cal.TradingDayKey(mkt, time.UnixMilli(b.CloseTimeMS).UTC())
+			if existing, ok := byDay[dk]; ok {
+				if dk >= lastHistDay {
+					byDay[dk] = mergeActiveBar(existing, b)
+				}
+			} else if dk > lastHistDay {
+				byDay[dk] = b
+			}
+		}
+		out := make([]market.Bar, 0, len(byDay))
+		for _, b := range byDay {
+			out = append(out, b)
+		}
+		sortBarsAsc(out)
+		return out
+	}
+
+	lastHistMS := hist[len(hist)-1].CloseTimeMS
+	byTS := make(map[int64]market.Bar, len(hist)+len(live))
+	for _, b := range hist {
+		byTS[b.CloseTimeMS] = b
+	}
+	for _, b := range live {
+		if existing, ok := byTS[b.CloseTimeMS]; ok {
+			if b.CloseTimeMS == lastHistMS {
+				byTS[b.CloseTimeMS] = mergeActiveBar(existing, b)
+			}
+		} else if b.CloseTimeMS > lastHistMS {
+			byTS[b.CloseTimeMS] = b
+		}
+	}
+	out := make([]market.Bar, 0, len(byTS))
+	for _, b := range byTS {
+		out = append(out, b)
+	}
+	sortBarsAsc(out)
+	return out
+}
+
 func tencentChartKey(code string) string {
 	txPrefix := "sz"
 	if strings.HasSuffix(code, ".SH") {
 		txPrefix = "sh"
+	} else if strings.HasSuffix(code, ".BJ") {
+		txPrefix = "bj"
 	}
 	digits := strings.SplitN(code, ".", 2)[0]
 	return txPrefix + digits
@@ -984,7 +1086,7 @@ func (f *BarFeeder) FetchYahooChartBars(ctx context.Context, canonSym, tf string
 	if err != nil {
 		return nil, err
 	}
-	return parseYahooChartTF(canonSym, tf, body)
+	return parseYahooChartTF(canonSym, interval, body)
 }
 
 // FetchTencentChartBars fetches unadjusted A-share 5m/30m (~40 trading days) or 1d (90 trading days) bars.
@@ -1002,16 +1104,18 @@ func (f *BarFeeder) FetchTencentChartBars(ctx context.Context, canonSym, tf stri
 		}
 		return ParseTencentDaily(canon, txKey, body)
 	}
-	kName := "m5"
+	normTF := "m5"
+	parsedTF := "5m"
 	if tf == "30m" {
-		kName = "m30"
+		normTF = "m30"
+		parsedTF = "30m"
 	}
-	txURL := fmt.Sprintf("%s/appstock/app/kline/mkline?param=%s,%s,,320", f.tencentBaseURL, txKey, kName)
+	txURL := fmt.Sprintf("%s/appstock/app/kline/mkline?param=%s,%s,,320", f.tencentBaseURL, txKey, normTF)
 	body, gerr := f.doGET(ctx, txURL)
 	if gerr != nil {
 		return nil, gerr
 	}
-	return parseTencentMklineTF(canon, txKey, tf, body)
+	return parseTencentMklineTF(canon, txKey, parsedTF, body)
 }
 
 // FetchCryptoChartBars fetches extended 5m / 30m (~33 days via 2 pages) / 1d (90 days) crypto history.
@@ -1054,7 +1158,7 @@ func (f *BarFeeder) FetchCryptoChartBars(ctx context.Context, canonSym, tf strin
 	okxBar := tf
 	okxLimit := 300
 	if tf == "1d" {
-		okxBar = "1D"
+		okxBar = "1Dutc"
 		okxLimit = 90
 	}
 	okxURL := fmt.Sprintf("%s/api/v5/market/candles?instId=%s&bar=%s&limit=%d",
@@ -1066,8 +1170,44 @@ func (f *BarFeeder) FetchCryptoChartBars(ctx context.Context, canonSym, tf strin
 	return parseOKXCandlesTF(canon, tf, body)
 }
 
+func (f *BarFeeder) putChartCacheLocked(key string, entry chartCacheEntry, now time.Time) {
+	if f.chartCache == nil {
+		f.chartCache = make(map[string]chartCacheEntry)
+	}
+	if len(f.chartCache) >= maxChartCacheEntries {
+		for k, v := range f.chartCache {
+			parts := strings.SplitN(k, "|", 2)
+			tf := "5m"
+			if len(parts) == 2 {
+				tf = parts[1]
+			}
+			if now.Sub(v.fetchedAt) >= chartCacheTTL(tf) {
+				delete(f.chartCache, k)
+			}
+		}
+		for len(f.chartCache) >= maxChartCacheEntries {
+			var oldestKey string
+			var oldestAt time.Time
+			for k, v := range f.chartCache {
+				if oldestKey == "" || v.fetchedAt.Before(oldestAt) {
+					oldestKey = k
+					oldestAt = v.fetchedAt
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(f.chartCache, oldestKey)
+		}
+	}
+	f.chartCache[key] = entry
+}
+
 // GetChartBars returns cached near-1-month (3mo for 1d) chart bars merged with live in-memory tail bars.
 func (f *BarFeeder) GetChartBars(ctx context.Context, symbol, timeframe string, limit int) ([]market.Bar, error) {
+	if f.gw == nil || f.gw.bars == nil {
+		return nil, fmt.Errorf("bar store unavailable")
+	}
 	canon, mkt, _, err := market.NormalizeSymbol(symbol)
 	if err != nil {
 		return nil, err
@@ -1093,17 +1233,40 @@ func (f *BarFeeder) GetChartBars(ctx context.Context, symbol, timeframe string, 
 	cacheKey := canon + "|" + tf
 	ttl := chartCacheTTL(tf)
 	now := time.Now()
+	var (
+		hist []market.Bar
+		call *chartFetchCall
+	)
 	f.mu.Lock()
-	entry, hasCache := f.chartCache[cacheKey]
 	if f.chartCache == nil {
 		f.chartCache = make(map[string]chartCacheEntry)
 	}
-	f.mu.Unlock()
-
-	var hist []market.Bar
+	if f.chartInFlight == nil {
+		f.chartInFlight = make(map[string]*chartFetchCall)
+	}
+	entry, hasCache := f.chartCache[cacheKey]
 	if hasCache && now.Sub(entry.fetchedAt) < ttl && len(entry.bars) > 0 {
 		hist = entry.bars
+		f.mu.Unlock()
+	} else if existing, ok := f.chartInFlight[cacheKey]; ok {
+		f.mu.Unlock()
+		select {
+		case <-existing.done:
+			if existing.err == nil && len(existing.bars) > 0 {
+				hist = existing.bars
+			} else if hasCache && len(entry.bars) > 0 {
+				hist = entry.bars
+			}
+		case <-ctx.Done():
+			if hasCache && len(entry.bars) > 0 {
+				hist = entry.bars
+			}
+		}
 	} else {
+		call = &chartFetchCall{done: make(chan struct{})}
+		f.chartInFlight[cacheKey] = call
+		f.mu.Unlock()
+
 		fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		var fetched []market.Bar
 		var ferr error
@@ -1126,21 +1289,26 @@ func (f *BarFeeder) GetChartBars(ctx context.Context, symbol, timeframe string, 
 			fetched, ferr = f.FetchYahooChartBars(fctx, canon, tf)
 		}
 		cancel()
+
+		call.bars = fetched
+		call.err = ferr
+		f.mu.Lock()
 		if ferr == nil && len(fetched) > 0 {
 			hist = fetched
-			f.mu.Lock()
-			f.chartCache[cacheKey] = chartCacheEntry{bars: fetched, fetchedAt: now}
-			f.mu.Unlock()
+			f.putChartCacheLocked(cacheKey, chartCacheEntry{bars: fetched, fetchedAt: now}, now)
 		} else if hasCache && len(entry.bars) > 0 {
 			hist = entry.bars
 		}
+		delete(f.chartInFlight, cacheKey)
+		close(call.done)
+		f.mu.Unlock()
 	}
 
 	live, serr := f.gw.bars.Synthesize(canon, tf)
 	if serr != nil && len(hist) == 0 {
 		return nil, serr
 	}
-	merged := mergeBarsByCloseTime(hist, live)
+	merged := mergeChartBars(mkt, tf, f.gw.cal, hist, live)
 	if limit > 0 && len(merged) > limit {
 		merged = merged[len(merged)-limit:]
 	}

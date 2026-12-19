@@ -976,38 +976,22 @@ func (g *Gateway) applyFillDelta(ctx context.Context, accountID string, intent *
 			return err
 		}
 	} else if pos != nil && pos.Qty > 0 {
+		closedQty := math.Min(deltaQty, pos.Qty)
+		closedNotionalBase := closedQty * fillPrice * fx
+		closedFeeBase := feeOverride
+		if closedFeeBase < 0 {
+			closedFeeBase = ledger.EstimateTradeFee(intent.Market, intent.Side, closedNotionalBase)
+		}
 		if intent.Market == market.MarketUS && pos.OpenedDayKey == dayKey {
 			_ = g.ledger.RecordPDTEvent(ctx, acc.AccountID, intent.Symbol, dayKey)
 		}
-		rem := pos.Qty - deltaQty
+		rem := pos.Qty - closedQty
 		if rem < 1e-8 {
 			rem = 0
 		}
-		acc.Cash += math.Max(0, notionalBase-feeBase)
-		pnlBase := (fillPrice-pos.AvgCost)*deltaQty*fx - feeBase
+		acc.Cash += math.Max(0, closedNotionalBase-closedFeeBase)
+		pnlBase := (fillPrice-pos.AvgCost)*closedQty*fx - closedFeeBase
 		acc.Equity += pnlBase
-		g.mu.Lock()
-		g.closedStats.ClosedTrades++
-		if pnlBase >= 0 {
-			g.closedStats.WinTrades++
-		} else {
-			g.closedStats.LossTrades++
-		}
-		g.closedStats.RealizedPnL = math.Round((g.closedStats.RealizedPnL+pnlBase)*100) / 100
-		if g.closedStats.ClosedTrades > 0 {
-			g.closedStats.WinRatePct = math.Round(float64(g.closedStats.WinTrades)/float64(g.closedStats.ClosedTrades)*1000) / 10
-		}
-		csSnap := g.closedStats
-		g.mu.Unlock()
-		g.persistRiskState(riskKeyClosedStats, csSnap)
-		if pnlBase < 0 {
-			g.mu.RLock()
-			cdDays := g.exitCfg.LossCooldownDays
-			g.mu.RUnlock()
-			if cdDays > 0 {
-				g.RecordLossCooldown(intent.Symbol, time.Duration(cdDays)*24*time.Hour)
-			}
-		}
 		if err := g.ledger.UpsertPosition(ctx, ledger.Position{
 			AccountID:    acc.AccountID,
 			Symbol:       intent.Symbol,
@@ -1021,6 +1005,37 @@ func (g *Gateway) applyFillDelta(ctx context.Context, accountID string, intent *
 		}); err != nil {
 			return err
 		}
+		acc.UpdatedAt = now.Unix()
+		if err := g.ledger.UpsertAccount(ctx, *acc); err != nil {
+			return err
+		}
+		// Only record closedStats after DB commits succeed, normalize PnL to USD, and count full closures once.
+		pnlUSD := pnlBase * g.FXRate(acc.BaseCurrency, "USD")
+		g.mu.Lock()
+		if rem == 0 {
+			g.closedStats.ClosedTrades++
+			if pnlBase >= 0 {
+				g.closedStats.WinTrades++
+			} else {
+				g.closedStats.LossTrades++
+			}
+			if g.closedStats.ClosedTrades > 0 {
+				g.closedStats.WinRatePct = math.Round(float64(g.closedStats.WinTrades)/float64(g.closedStats.ClosedTrades)*1000) / 10
+			}
+		}
+		g.closedStats.RealizedPnL = math.Round((g.closedStats.RealizedPnL+pnlUSD)*100) / 100
+		csSnap := g.closedStats
+		g.mu.Unlock()
+		g.persistRiskState(riskKeyClosedStats, csSnap)
+		if pnlBase < 0 {
+			g.mu.RLock()
+			cdDays := g.exitCfg.LossCooldownDays
+			g.mu.RUnlock()
+			if cdDays > 0 {
+				g.RecordLossCooldown(intent.Symbol, time.Duration(cdDays)*24*time.Hour)
+			}
+		}
+		return nil
 	}
 	acc.UpdatedAt = now.Unix()
 	return g.ledger.UpsertAccount(ctx, *acc)

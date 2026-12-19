@@ -148,17 +148,28 @@ func (s *Server) SetQuantConnectors(m *quant.ConnectorManager) {
 	s.quantConnectors = m
 }
 
+func (s *Server) broadcastQuantIntentWS(it ledger.OrderIntent) {
+	if s.hub == nil {
+		return
+	}
+	s.hub.Broadcast(model.StreamMessage{
+		Type:    "quant_intent",
+		Payload: it,
+		SentAt:  time.Now().Unix(),
+	})
+}
+
 // BroadcastQuantIntent notifies connected WebSocket clients of a newly generated OrderIntent
 // and dispatches async Feishu + Android FCM push alerts for PENDING intents on the primary node.
 func (s *Server) BroadcastQuantIntent(it ledger.OrderIntent) {
-	if s.hub != nil {
-		s.hub.Broadcast(model.StreamMessage{
-			Type:    "quant_intent",
-			Payload: it,
-			SentAt:  time.Now().Unix(),
-		})
+	s.broadcastQuantIntentWS(it)
+	if s.cfg == nil || s.cfg.IsStandby() || (s.store != nil && s.store.IsReadOnly()) {
+		return
 	}
-	if s.cfg == nil || s.cfg.IsStandby() || !strings.EqualFold(it.Status, "PENDING") || strings.TrimSpace(it.IntentID) == "" {
+	if !strings.EqualFold(it.Status, "PENDING") || strings.TrimSpace(it.IntentID) == "" {
+		return
+	}
+	if it.ExpiresAt > 0 && it.ExpiresAt <= time.Now().Unix() {
 		return
 	}
 	intent := it
@@ -179,7 +190,18 @@ func (s *Server) BroadcastQuantIntent(it ledger.OrderIntent) {
 			if err != nil || len(devices) == 0 {
 				return
 			}
-			s.dispatchFCMWithLabel(nctx, "fcm:quant_intent", intent.IntentID, devices, func(c context.Context, d model.ClientDevice) error {
+			nowBJ := time.Now().In(shanghaiLoc)
+			eligible := make([]model.ClientDevice, 0, len(devices))
+			for _, dev := range devices {
+				if !intent.IsEmergencyExit && inQuietHours(dev.QuietHours, nowBJ) {
+					continue
+				}
+				eligible = append(eligible, dev)
+			}
+			if len(eligible) == 0 {
+				return
+			}
+			s.dispatchFCMWithLabel(nctx, "fcm:quant_intent", intent.IntentID, eligible, func(c context.Context, d model.ClientDevice) error {
 				return s.fcm.SendQuantIntentToDevice(c, d, intent)
 			})
 		})
@@ -1803,6 +1825,7 @@ func (s *Server) handleQuantProposeIntent(w http.ResponseWriter, r *http.Request
 		writeQuantDomainError(w, err)
 		return
 	}
+	s.broadcastQuantIntentWS(intent)
 	writeJSON(w, http.StatusCreated, intent)
 }
 
@@ -1929,7 +1952,7 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
 		return
 	}
-	tf := strings.TrimSpace(r.URL.Query().Get("timeframe"))
+	tf := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("timeframe")))
 	if tf == "" {
 		tf = "1m"
 	}
@@ -1946,10 +1969,25 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 	if canon == "" {
 		canon = symbol
 	}
-	if (mkt == market.MarketHK || mkt == market.MarketUS) && s.quantConnectors != nil {
-		latest, hasLatest := s.quantGw.Bars().LatestBar(canon)
-		if !hasLatest || !strings.EqualFold(latest.Source, "futu") || time.Since(time.UnixMilli(latest.CloseTimeMS)) > 2*time.Minute {
-			s.quantConnectors.SubscribeFutuSymbolAsync(canon)
+	if (mkt == market.MarketHK || mkt == market.MarketUS) &&
+		s.quantConnectors != nil &&
+		s.cfg != nil && !s.cfg.IsStandby() &&
+		(s.store == nil || !s.store.IsReadOnly()) &&
+		s.quantGw != nil && s.quantGw.Calendar().IsTradingSession(mkt, time.Now().UTC()) {
+		isActive := s.barFeeder == nil
+		if !isActive {
+			for _, sym := range s.barFeeder.ActiveSymbols(r.Context()) {
+				if sym == canon {
+					isActive = true
+					break
+				}
+			}
+		}
+		if isActive {
+			latest, hasLatest := s.quantGw.Bars().LatestBar(canon)
+			if !hasLatest || !strings.EqualFold(latest.Source, "futu") || time.Since(time.UnixMilli(latest.CloseTimeMS)) > 2*time.Minute {
+				s.quantConnectors.SubscribeFutuSymbolAsync(canon)
+			}
 		}
 	}
 	if len(s.quantGw.Bars().ListBars(symbol, 1)) == 0 && s.barFeeder != nil {
@@ -2267,7 +2305,10 @@ func (s *Server) handleSyncFutuSubscriptions(w http.ResponseWriter, r *http.Requ
 		Symbols []string `json:"symbols"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
 	}
 	res, err := s.quantConnectors.SyncFutuSubscriptions(r.Context(), req.Symbols)
 	if err != nil {

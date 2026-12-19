@@ -659,4 +659,34 @@ func TestPositionViewRecentIntentsAndPersistedClosedStats(t *testing.T) {
 	if len(snap2.RecentIntents) != 2 {
 		t.Fatalf("expected 2 recent intents after sell, got %d", len(snap2.RecentIntents))
 	}
+
+	// Partial sell followed by final close must count as exactly 1 additional closed trade (total 2).
+	buy2, err := gwReload.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT", Side: "BUY",
+		Qty: 2, RefPrice: 100, StopLoss: 90,
+	})
+	if err != nil {
+		t.Fatalf("propose buy2: %v", err)
+	}
+	if _, err := gwReload.ApproveIntent(ctx, buy2.IntentID, 100, "tester"); err != nil {
+		t.Fatalf("approve buy2: %v", err)
+	}
+	// Risk sizer determines actual bought quantity (buy2.Qty); sell 1 first (partial), then oversell remaining+5.
+	sellPartial := ledger.OrderIntent{
+		IntentID: "INT-PART-1", AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT",
+		Market: market.MarketCrypto, Side: "SELL", Qty: buy2.Qty, RefPrice: 105,
+	}
+	if err := gwReload.applyFillDelta(ctx, "okx_paper", &sellPartial, 1, 105, 0, now); err != nil {
+		t.Fatalf("partial sell 1: %v", err)
+	}
+	if stMid := gwReload.PlatformOverview(ctx); stMid.ClosedTrades != 1 {
+		t.Fatalf("partial reduce must not increment ClosedTrades, got %d", stMid.ClosedTrades)
+	}
+	// Oversell delta clamped cleanly to remaining position (buy2.Qty - 1).
+	if err := gwReload.applyFillDelta(ctx, "okx_paper", &sellPartial, buy2.Qty+5, 105, 0, now); err != nil {
+		t.Fatalf("final oversell clamped: %v", err)
+	}
+	if stEnd := gwReload.PlatformOverview(ctx); stEnd.ClosedTrades != 2 {
+		t.Fatalf("expected exactly 2 closed trades after full close, got %+v", stEnd)
+	}
 }

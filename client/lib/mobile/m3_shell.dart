@@ -54,7 +54,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
 
     widget.store.addListener(_onStoreChanged);
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
-    widget.store.onQuantIntentReceived = _handleQuantIntentReceived;
+    widget.store.attachQuantIntentHandler(_handleQuantIntentReceived);
     widget.store.onSystemMessage = _showMessage;
   }
 

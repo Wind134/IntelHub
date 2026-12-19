@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
+import threading
 import time
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
@@ -41,6 +42,7 @@ class QuotaPool:
         self.cooldown_cap = cooldown_cap
         self.cooldown_sec = cooldown_sec
         self._now = clock_fn or time.monotonic
+        self._lock = threading.RLock()
         self._pinned: OrderedDict[str, float] = OrderedDict()
         self._dynamic: OrderedDict[str, float] = OrderedDict()
         # symbol -> release_ready_monotonic_ts
@@ -48,82 +50,86 @@ class QuotaPool:
 
     def sweep_cooldown(self) -> List[str]:
         """Removes symbols whose 60s unsubscribe cooldown has expired."""
-        now = self._now()
-        expired = [sym for sym, ready_at in self._cooldown.items() if now >= ready_at]
-        for sym in expired:
-            del self._cooldown[sym]
-        return expired
+        with self._lock:
+            now = self._now()
+            expired = [sym for sym, ready_at in self._cooldown.items() if now >= ready_at]
+            for sym in expired:
+                del self._cooldown[sym]
+            return expired
 
     def active_slots_used(self) -> int:
-        self.sweep_cooldown()
-        return len(self._pinned) + len(self._dynamic) + len(self._cooldown)
+        with self._lock:
+            self.sweep_cooldown()
+            return len(self._pinned) + len(self._dynamic) + len(self._cooldown)
 
     def status(self) -> QuotaStatus:
-        self.sweep_cooldown()
-        used = len(self._pinned) + len(self._dynamic) + len(self._cooldown)
-        return QuotaStatus(
-            total_limit=self.max_total,
-            pinned=len(self._pinned),
-            dynamic=len(self._dynamic),
-            cooldown=len(self._cooldown),
-            available_effective=max(0, self.max_total - used),
-        )
+        with self._lock:
+            self.sweep_cooldown()
+            used = len(self._pinned) + len(self._dynamic) + len(self._cooldown)
+            return QuotaStatus(
+                total_limit=self.max_total,
+                pinned=len(self._pinned),
+                dynamic=len(self._dynamic),
+                cooldown=len(self._cooldown),
+                available_effective=max(0, self.max_total - used),
+            )
 
     def subscribe(self, symbols: Iterable[str], pinned: bool = False) -> Tuple[List[str], List[str]]:
         """
         Ensures symbols are subscribed (K_1M only: 1 symbol = 1 slot).
         Returns (newly_subscribed, evicted_to_cooldown).
         """
-        self.sweep_cooldown()
-        added: List[str] = []
-        evicted: List[str] = []
-        now = self._now()
+        with self._lock:
+            self.sweep_cooldown()
+            added: List[str] = []
+            evicted: List[str] = []
+            now = self._now()
 
-        for raw in symbols:
-            sym = raw.strip().upper()
-            if not sym:
-                continue
+            for raw in symbols:
+                sym = raw.strip().upper()
+                if not sym:
+                    continue
 
-            if sym in self._pinned:
-                self._pinned.move_to_end(sym)
-                self._pinned[sym] = now
-                continue
-
-            if sym in self._dynamic:
-                if pinned and len(self._pinned) < self.pinned_cap:
-                    del self._dynamic[sym]
+                if sym in self._pinned:
+                    self._pinned.move_to_end(sym)
                     self._pinned[sym] = now
-                else:
-                    self._dynamic.move_to_end(sym)
-                    self._dynamic[sym] = now
-                continue
+                    continue
 
-            # Re-activating a cooling symbol reclaims its already-held Futu slot with zero net increase.
-            if sym in self._cooldown:
-                del self._cooldown[sym]
-                if pinned and len(self._pinned) < self.pinned_cap:
+                if sym in self._dynamic:
+                    if pinned and len(self._pinned) < self.pinned_cap:
+                        del self._dynamic[sym]
+                        self._pinned[sym] = now
+                    else:
+                        self._dynamic.move_to_end(sym)
+                        self._dynamic[sym] = now
+                    continue
+
+                # Re-activating a cooling symbol reclaims its already-held Futu slot with zero net increase.
+                if sym in self._cooldown:
+                    del self._cooldown[sym]
+                    if pinned and len(self._pinned) < self.pinned_cap:
+                        self._pinned[sym] = now
+                    else:
+                        self._dynamic[sym] = now
+                    added.append(sym)
+                    continue
+
+                if pinned:
+                    if len(self._pinned) >= self.pinned_cap:
+                        raise QuotaExhaustedError(f"pinned pool full ({self.pinned_cap})")
+                    if self.active_slots_used() >= self.max_total:
+                        evicted.append(self._evict_dynamic(now))
                     self._pinned[sym] = now
-                else:
-                    self._dynamic[sym] = now
-                added.append(sym)
-                continue
+                    added.append(sym)
+                    continue
 
-            if pinned:
-                if len(self._pinned) >= self.pinned_cap:
-                    raise QuotaExhaustedError(f"pinned pool full ({self.pinned_cap})")
-                if self.active_slots_used() >= self.max_total:
+                # Dynamic LRU admission
+                while len(self._dynamic) >= self.dynamic_cap or self.active_slots_used() >= self.max_total:
                     evicted.append(self._evict_dynamic(now))
-                self._pinned[sym] = now
+                self._dynamic[sym] = now
                 added.append(sym)
-                continue
 
-            # Dynamic LRU admission
-            while len(self._dynamic) >= self.dynamic_cap or self.active_slots_used() >= self.max_total:
-                evicted.append(self._evict_dynamic(now))
-            self._dynamic[sym] = now
-            added.append(sym)
-
-        return added, evicted
+            return added, evicted
 
     def _evict_dynamic(self, now: float) -> str:
         self.sweep_cooldown()
@@ -138,5 +144,6 @@ class QuotaPool:
         return victim
 
     def is_subscribed(self, symbol: str) -> bool:
-        sym = symbol.strip().upper()
-        return sym in self._pinned or sym in self._dynamic
+        with self._lock:
+            sym = symbol.strip().upper()
+            return sym in self._pinned or sym in self._dynamic

@@ -62,8 +62,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       });
     }
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
-    widget.store.onQuantIntentReceived = _handleQuantIntentReceived;
-    widget.store.onSystemMessage = (msg) => _showCornerToast(msg);
+    widget.store.attachQuantIntentHandler(_handleQuantIntentReceived);
+    widget.store.onSystemMessage = _showCornerToast;
   }
 
   @override
@@ -73,6 +73,9 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     }
     if (widget.store.onQuantIntentReceived == _handleQuantIntentReceived) {
       widget.store.onQuantIntentReceived = null;
+    }
+    if (widget.store.onSystemMessage == _showCornerToast) {
+      widget.store.onSystemMessage = null;
     }
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     if (Platform.isWindows) {
@@ -137,6 +140,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
   }
 
   void _showCornerToast(String message, {String? actionLabel, VoidCallback? onAction}) {
+    if (!mounted) return;
     _toastTimer?.cancel();
     setState(() {
       _toastMessage = message;

@@ -53,6 +53,8 @@ class CapitalStore extends ChangeNotifier {
   String selectedQuoteSymbol = 'CN:600519.SH';
   String selectedBarTimeframe = '5m';
   List<MarketBarItem> selectedSymbolBars = [];
+  String selectedSymbolBarsSymbol = '';
+  int _quoteLoadEpoch = 0;
   bool loadingSymbolBars = false;
   List<CapitalWatchItem> watchlist = [];
 
@@ -81,7 +83,8 @@ class CapitalStore extends ChangeNotifier {
 
   bool loadedOnce = false;
   bool loading = false;
-  bool mutatingQuant = false;
+  int _quantMutationCount = 0;
+  bool get mutatingQuant => _quantMutationCount > 0;
   bool triggeringSync = false;
   DateTime? lastQuantSyncAt;
   String? error;
@@ -324,7 +327,7 @@ class CapitalStore extends ChangeNotifier {
   }
 
   Future<void> saveQuantRisk(QuantRiskPolicy next) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.updateQuantRisk(next);
@@ -332,14 +335,14 @@ class CapitalStore extends ChangeNotifier {
       await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
   }
 
   Future<void> toggleQuantKillSwitch(bool active) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.setQuantKillSwitch(active);
@@ -347,14 +350,14 @@ class CapitalStore extends ChangeNotifier {
       await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
   }
 
   Future<void> controlQuantEngine(String action) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.sendQuantControl(action);
@@ -362,56 +365,56 @@ class CapitalStore extends ChangeNotifier {
       await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
   }
 
   Future<void> approveOrderIntent(String intentId, {double? currentPrice}) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.approveOrderIntent(intentId, currentPrice: currentPrice);
       await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
   }
 
   Future<void> rejectOrderIntent(String intentId, {String reason = ''}) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.rejectOrderIntent(intentId, reason: reason);
       await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
   }
 
   Future<void> toggleHASafeMode(bool active, {String reason = ''}) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.setQuantHASafeMode(active, reason: reason);
       await _syncQuantPlatformExtras();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
   }
 
   Future<int> triggerReconcile() async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       final count = await api.triggerQuantReconcile();
@@ -419,7 +422,7 @@ class CapitalStore extends ChangeNotifier {
       return count;
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
@@ -457,26 +460,38 @@ class CapitalStore extends ChangeNotifier {
     final sym = symbol.trim().toUpperCase();
     if (sym.isEmpty) return;
     final tf = (timeframe ?? selectedBarTimeframe).trim().toLowerCase();
+    final epoch = ++_quoteLoadEpoch;
+    final symbolChanged = selectedQuoteSymbol != sym;
     selectedQuoteSymbol = sym;
     selectedBarTimeframe = tf;
+    if (symbolChanged || selectedSymbolBarsSymbol != sym) {
+      selectedSymbolBars = [];
+      selectedSymbolBarsSymbol = '';
+      lastResonance = null;
+    }
     loadingSymbolBars = true;
     _safeNotify();
     try {
       final bars = await api.fetchMarketBars(sym, timeframe: tf, limit: 500);
-      if (!_disposed && selectedQuoteSymbol == sym && selectedBarTimeframe == tf) {
+      if (!_disposed && epoch == _quoteLoadEpoch && selectedQuoteSymbol == sym && selectedBarTimeframe == tf) {
         selectedSymbolBars = bars;
+        selectedSymbolBarsSymbol = sym;
       }
-      if (!_disposed && api.baseUrl.trim().isNotEmpty) {
+      if (!_disposed && epoch == _quoteLoadEpoch && api.baseUrl.trim().isNotEmpty) {
         try {
-          lastResonance = await api.fetchQuantResonance(sym);
+          final rep = await api.fetchQuantResonance(sym);
+          if (!_disposed && epoch == _quoteLoadEpoch && selectedQuoteSymbol == sym) {
+            lastResonance = rep;
+          }
         } catch (_) {}
       }
     } catch (_) {
-      if (!_disposed && selectedQuoteSymbol == sym) {
+      if (!_disposed && epoch == _quoteLoadEpoch && selectedQuoteSymbol == sym) {
         selectedSymbolBars = [];
+        selectedSymbolBarsSymbol = '';
       }
     } finally {
-      if (!_disposed) {
+      if (!_disposed && epoch == _quoteLoadEpoch) {
         loadingSymbolBars = false;
         _safeNotify();
       }
@@ -484,28 +499,28 @@ class CapitalStore extends ChangeNotifier {
   }
 
   Future<void> activateMarketStrategy(String market, String strategyId) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.activateMarketStrategy(market, strategyId);
       quantStrategies = await api.fetchQuantStrategies();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
   }
 
   Future<void> toggleMarketStrategy(String market, String strategyId, bool enabled) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       await api.toggleMarketStrategy(market, strategyId, enabled);
       quantStrategies = await api.fetchQuantStrategies();
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
@@ -575,7 +590,7 @@ class CapitalStore extends ChangeNotifier {
     double? qty,
     String rationale = '',
   }) async {
-    mutatingQuant = true;
+    _quantMutationCount++;
     _safeNotify();
     try {
       final created = await api.proposeOrderIntent(
@@ -591,7 +606,7 @@ class CapitalStore extends ChangeNotifier {
       return created;
     } finally {
       if (!_disposed) {
-        mutatingQuant = false;
+        if (_quantMutationCount > 0) _quantMutationCount--;
         _safeNotify();
       }
     }
@@ -691,11 +706,26 @@ class CapitalStore extends ChangeNotifier {
   void reset() {
     _progressTimer?.cancel();
     _progressTimer = null;
+    _quoteLoadEpoch++;
     activeTab = CapitalMarketTab.cn;
     overview = null;
     cnData = null;
     hkData = null;
     usData = null;
+    cryptoData = null;
+    cryptoDetail = null;
+    selectedCryptoSymbol = '';
+    quantData = null;
+    quantPlatform = null;
+    quantSignals = null;
+    quantEodReports = [];
+    quantStrategies = null;
+    quantConnectors = [];
+    selectedQuantMarket = 'ALL';
+    selectedSymbolBars = [];
+    selectedSymbolBarsSymbol = '';
+    lastResonance = null;
+    lastQuantSyncAt = null;
     watchlist = [];
     selectedCNCode = '';
     cnDetail = null;
@@ -709,6 +739,7 @@ class CapitalStore extends ChangeNotifier {
     usStockHoldings = [];
     loadedOnce = false;
     loading = false;
+    _quantMutationCount = 0;
     triggeringSync = false;
     error = null;
   }

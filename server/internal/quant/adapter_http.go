@@ -148,19 +148,22 @@ type FutuHealthStatus struct {
 		Enabled         bool   `json:"enabled"`
 		TrdEnv          string `json:"trd_env"`
 		DryRun          bool   `json:"dry_run"`
+		Connected       bool   `json:"connected"`
 		OpenDConnected  bool   `json:"opend_connected"`
 		CaptchaRequired bool   `json:"captcha_required"`
 		LV1HK           bool   `json:"lv1_hk"`
 		LV1US           bool   `json:"lv1_us"`
 	} `json:"trd_env"`
 	Quota struct {
-		Used      int `json:"used"`
-		TotalUsed int `json:"total_used"`
-		Max       int `json:"max"`
-		MaxTotal  int `json:"max_total"`
-		Pinned    int `json:"pinned"`
-		Dynamic   int `json:"dynamic"`
-		Cooldown  int `json:"cooldown"`
+		Used               int `json:"used"`
+		TotalUsed          int `json:"total_used"`
+		Max                int `json:"max"`
+		MaxTotal           int `json:"max_total"`
+		TotalLimit         int `json:"total_limit"`
+		AvailableEffective int `json:"available_effective"`
+		Pinned             int `json:"pinned"`
+		Dynamic            int `json:"dynamic"`
+		Cooldown           int `json:"cooldown"`
 	} `json:"quota"`
 }
 

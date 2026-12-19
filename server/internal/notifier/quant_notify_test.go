@@ -128,7 +128,7 @@ func TestFeishuSendQuantIntentCard(t *testing.T) {
 	if err := f.SendQuantIntentCard(context.Background(), it); err != nil {
 		t.Fatalf("SendQuantIntentCard failed: %v", err)
 	}
-	for _, want := range []string{"US:AAPL.US", "INT-FS-01", "5 分钟有效", "10", "215.50"} {
+	for _, want := range []string{"US:AAPL.US", "INT-FS-01", "分钟有效", "10", "215.50"} {
 		if !strings.Contains(gotBody, want) {
 			t.Fatalf("expected feishu payload to contain %q, got %s", want, gotBody)
 		}

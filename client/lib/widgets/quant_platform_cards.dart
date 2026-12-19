@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -636,89 +637,12 @@ class QuantPositionsCard extends StatelessWidget {
   Future<void> _confirmClose(BuildContext context, QuantPositionInfo p) async {
     final t = context.intelTokens;
     final defaultPx = p.lastPrice > 0 ? p.lastPrice : p.avgCost;
-    final pxCtrl = TextEditingController(text: _fmtPx(defaultPx));
-    final qtyCtrl = TextEditingController(text: p.qty.toStringAsFixed(p.market == 'CRYPTO' ? 4 : 0));
-    final formContent = Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!isDesktop)
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(
-                color: t.borderSubtle,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-        Text(
-          '发起平仓提案 · ${p.symbol}',
-          style: TextStyle(
-            fontSize: 15.5,
-            fontWeight: t.wSemiBold,
-            fontVariations: t.varSemiBold,
-            color: t.textPrimary,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text('账户：${p.accountId} · 当前持仓 ${p.qty}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-        const SizedBox(height: 10),
-        TextField(
-          controller: pxCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(isDense: true, labelText: '参考卖出价', border: OutlineInputBorder()),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: qtyCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(isDense: true, labelText: '卖出数量', border: OutlineInputBorder()),
-        ),
-        const SizedBox(height: 14),
-        Builder(
-          builder: (ctx) => Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: isDesktop
-                ? [
-                    WinButton(
-                      variant: WinButtonVariant.subtle,
-                      label: '取消',
-                      onPressed: () => Navigator.of(ctx).pop(false),
-                    ),
-                    const SizedBox(width: 8),
-                    WinButton(
-                      variant: WinButtonVariant.accent,
-                      label: '提交平仓提案',
-                      onPressed: () => Navigator.of(ctx).pop(true),
-                    ),
-                  ]
-                : [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(ctx).pop(false),
-                        child: const Text('取消'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 2,
-                      child: FilledButton(
-                        onPressed: () => Navigator.of(ctx).pop(true),
-                        child: const Text('提交平仓提案'),
-                      ),
-                    ),
-                  ],
-          ),
-        ),
-      ],
-    );
+    final initialPxText = _fmtPx(defaultPx);
+    final initialQtyText = p.qty.toStringAsFixed(p.market == 'CRYPTO' ? 4 : 0);
 
-    final bool? confirmed;
+    final ({double sellPx, double sellQty})? res;
     if (isDesktop) {
-      confirmed = await showIntelDialog<bool>(
+      res = await showIntelDialog<({double sellPx, double sellQty})>(
         context: context,
         isDesktop: true,
         builder: (ctx) => Dialog(
@@ -732,13 +656,19 @@ class QuantPositionsCard extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 380),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-              child: formContent,
+              child: _ClosePositionModal(
+                position: p,
+                defaultPx: defaultPx,
+                initialPxText: initialPxText,
+                initialQtyText: initialQtyText,
+                isDesktop: true,
+              ),
             ),
           ),
         ),
       );
     } else {
-      confirmed = await showIntelBottomSheet<bool>(
+      res = await showIntelBottomSheet<({double sellPx, double sellQty})>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
@@ -750,18 +680,25 @@ class QuantPositionsCard extends StatelessWidget {
             border: Border(top: BorderSide(color: t.borderSubtle)),
           ),
           child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.viewInsetsOf(ctx).bottom + 16),
-            child: formContent,
+            padding: EdgeInsets.fromLTRB(
+              16,
+              12,
+              16,
+              math.max(MediaQuery.viewInsetsOf(ctx).bottom, MediaQuery.paddingOf(ctx).bottom) + 16,
+            ),
+            child: _ClosePositionModal(
+              position: p,
+              defaultPx: defaultPx,
+              initialPxText: initialPxText,
+              initialQtyText: initialQtyText,
+              isDesktop: false,
+            ),
           ),
         ),
       );
     }
-    final sellPx = double.tryParse(pxCtrl.text.trim()) ?? defaultPx;
-    final sellQty = double.tryParse(qtyCtrl.text.trim()) ?? p.qty;
-    pxCtrl.dispose();
-    qtyCtrl.dispose();
-    if (confirmed == true && sellPx > 0 && sellQty > 0) {
-      await onProposeClose(p, sellPx, sellQty);
+    if (res != null && res.sellPx > 0 && res.sellQty > 0) {
+      await onProposeClose(p, res.sellPx, res.sellQty);
     }
   }
 
@@ -874,6 +811,131 @@ class QuantPositionsCard extends StatelessWidget {
 }
 
 /// Displays recent non-PENDING order intents (FILLED / SUBMITTED / REJECTED / EXPIRED).
+class _ClosePositionModal extends StatefulWidget {
+  const _ClosePositionModal({
+    required this.position,
+    required this.defaultPx,
+    required this.initialPxText,
+    required this.initialQtyText,
+    required this.isDesktop,
+  });
+
+  final QuantPositionInfo position;
+  final double defaultPx;
+  final String initialPxText;
+  final String initialQtyText;
+  final bool isDesktop;
+
+  @override
+  State<_ClosePositionModal> createState() => _ClosePositionModalState();
+}
+
+class _ClosePositionModalState extends State<_ClosePositionModal> {
+  late final TextEditingController _pxCtrl;
+  late final TextEditingController _qtyCtrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _pxCtrl = TextEditingController(text: widget.initialPxText);
+    _qtyCtrl = TextEditingController(text: widget.initialQtyText);
+  }
+
+  @override
+  void dispose() {
+    _pxCtrl.dispose();
+    _qtyCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final sellPx = double.tryParse(_pxCtrl.text.trim()) ?? widget.defaultPx;
+    final sellQty = double.tryParse(_qtyCtrl.text.trim()) ?? widget.position.qty;
+    Navigator.of(context).pop((sellPx: sellPx, sellQty: sellQty));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    final p = widget.position;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!widget.isDesktop)
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: t.borderSubtle,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        Text(
+          '发起平仓提案 · ${p.symbol}',
+          style: TextStyle(
+            fontSize: 15.5,
+            fontWeight: t.wSemiBold,
+            fontVariations: t.varSemiBold,
+            color: t.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text('账户：${p.accountId} · 当前持仓 ${p.qty}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _pxCtrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(isDense: true, labelText: '参考卖出价', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _qtyCtrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(isDense: true, labelText: '卖出数量', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: widget.isDesktop
+              ? [
+                  WinButton(
+                    variant: WinButtonVariant.subtle,
+                    label: '取消',
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 8),
+                  WinButton(
+                    variant: WinButtonVariant.accent,
+                    label: '提交平仓提案',
+                    onPressed: _submit,
+                  ),
+                ]
+              : [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('取消'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      onPressed: _submit,
+                      child: const Text('提交平仓提案'),
+                    ),
+                  ),
+                ],
+        ),
+      ],
+    );
+  }
+}
+
 class QuantRecentOrdersCard extends StatelessWidget {
   const QuantRecentOrdersCard({
     super.key,

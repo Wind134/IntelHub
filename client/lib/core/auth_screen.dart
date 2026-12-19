@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import 'api_client.dart';
 import 'url_safety.dart';
 
@@ -404,8 +405,9 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
     }
 
     if (t.isDesktop) {
-      await showDialog<void>(
+      await showIntelDialog<void>(
         context: context,
+        isDesktop: true,
         barrierColor: Colors.black.withValues(alpha: 0.32),
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setModal) => Dialog(
@@ -455,7 +457,7 @@ class _InformationHubAuthScreenState extends State<InformationHubAuthScreen> {
         ),
       );
     } else {
-      await showModalBottomSheet<void>(
+      await showIntelBottomSheet<void>(
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,

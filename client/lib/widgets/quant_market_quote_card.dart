@@ -36,7 +36,7 @@ class SymbolMarketQuoteCard extends StatefulWidget {
 class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
   static const int _minVisible = 20;
   static const int _maxVisible = 180;
-  static const double _rightAxisW = 56.0;
+  static const double _rightAxisW = 64.0;
   static const double _bottomAxisH = 18.0;
 
   int _visibleCount = 60;
@@ -49,6 +49,8 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
   List<double> _ema9 = const [];
 
   final Map<int, Offset> _activePointers = {};
+  int? _pinchPointerA;
+  int? _pinchPointerB;
   double? _pinchStartDist;
   int _pinchStartVisible = 60;
   int _pinchAnchorIdx = 0;
@@ -69,7 +71,9 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
         ? oldWidget.bars[_endIndex].closeTimeMs
         : null;
 
-    _recomputeEma();
+    if (!identical(oldWidget.bars, widget.bars)) {
+      _recomputeEma();
+    }
     if (keyChanged) {
       _resetViewport();
       return;
@@ -157,39 +161,52 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
     }
   }
 
+  void _anchorPinchPair(int idA, int idB) {
+    final posA = _activePointers[idA];
+    final posB = _activePointers[idB];
+    final total = widget.bars.length;
+    if (posA == null || posB == null || total <= _minVisible) return;
+    final dist = (posA - posB).distance;
+    if (dist <= 4) return;
+    final midX = (posA.dx + posB.dx) / 2.0;
+    final maxAllowed = math.min(_maxVisible, total);
+    final curEnd = _endIndex.clamp(0, total - 1);
+    final curVis = _visibleCount.clamp(_minVisible, maxAllowed);
+    final curStart = math.max(0, curEnd - curVis + 1);
+    final ratio = _lastPlotW > 0 ? (midX / _lastPlotW).clamp(0.0, 1.0) : 0.5;
+    _pinchPointerA = idA;
+    _pinchPointerB = idB;
+    _pinchStartDist = dist;
+    _pinchStartVisible = curVis;
+    _pinchAnchorRatio = ratio;
+    _pinchAnchorIdx = (curStart + (curVis - 1) * ratio).round();
+    if (_hoveredVisibleIdx != null || _dragging) {
+      setState(() {
+        _hoveredVisibleIdx = null;
+        _dragging = false;
+      });
+    }
+  }
+
   void _onPointerDown(PointerDownEvent event) {
     _activePointers[event.pointer] = event.localPosition;
     if (_activePointers.length == 2) {
-      final pts = _activePointers.values.toList(growable: false);
-      final dist = (pts[0] - pts[1]).distance;
-      final midX = (pts[0].dx + pts[1].dx) / 2.0;
-      final total = widget.bars.length;
-      if (total > _minVisible && dist > 4) {
-        final maxAllowed = math.min(_maxVisible, total);
-        final curEnd = _endIndex.clamp(0, total - 1);
-        final curVis = _visibleCount.clamp(_minVisible, maxAllowed);
-        final curStart = math.max(0, curEnd - curVis + 1);
-        final ratio = _lastPlotW > 0 ? (midX / _lastPlotW).clamp(0.0, 1.0) : 0.5;
-        _pinchStartDist = dist;
-        _pinchStartVisible = curVis;
-        _pinchAnchorRatio = ratio;
-        _pinchAnchorIdx = (curStart + (curVis - 1) * ratio).round();
-        if (_hoveredVisibleIdx != null) {
-          setState(() => _hoveredVisibleIdx = null);
-        }
-      }
+      final ids = _activePointers.keys.toList(growable: false);
+      _anchorPinchPair(ids[0], ids[1]);
     }
   }
 
   void _onPointerMove(PointerMoveEvent event) {
     if (!_activePointers.containsKey(event.pointer)) return;
     _activePointers[event.pointer] = event.localPosition;
-    if (_activePointers.length < 2 || _pinchStartDist == null || _pinchStartDist! <= 4) return;
+    if (_activePointers.length < 2 || _pinchPointerA == null || _pinchPointerB == null) return;
+    final posA = _activePointers[_pinchPointerA!];
+    final posB = _activePointers[_pinchPointerB!];
+    if (posA == null || posB == null || _pinchStartDist == null || _pinchStartDist! <= 4) return;
     final total = widget.bars.length;
     if (total <= _minVisible) return;
 
-    final pts = _activePointers.values.toList(growable: false);
-    final curDist = (pts[0] - pts[1]).distance;
+    final curDist = (posA - posB).distance;
     if (curDist <= 4) return;
 
     final maxAllowed = math.min(_maxVisible, total);
@@ -211,7 +228,13 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
   void _onPointerUpOrCancel(int pointer) {
     _activePointers.remove(pointer);
     if (_activePointers.length < 2) {
+      _pinchPointerA = null;
+      _pinchPointerB = null;
       _pinchStartDist = null;
+      _dragAccumPx = 0.0;
+    } else if (pointer == _pinchPointerA || pointer == _pinchPointerB) {
+      final ids = _activePointers.keys.toList(growable: false);
+      _anchorPinchPair(ids[0], ids[1]);
     }
   }
 
@@ -473,36 +496,51 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                                 setState(() => _hoveredVisibleIdx = null);
                               }
                             },
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onHorizontalDragStart: (_) {
-                                if (_activePointers.length >= 2) return;
-                                _dragAccumPx = 0.0;
-                                setState(() => _dragging = true);
+                            child: RawGestureDetector(
+                              gestures: <Type, GestureRecognizerFactory>{
+                                _TwoFingerPinchBlocker: GestureRecognizerFactoryWithHandlers<_TwoFingerPinchBlocker>(
+                                  () => _TwoFingerPinchBlocker(),
+                                  (_) {},
+                                ),
                               },
-                              onHorizontalDragUpdate: _handleDragUpdate,
-                              onHorizontalDragEnd: (_) => setState(() => _dragging = false),
-                              onLongPressStart: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
-                              onLongPressMoveUpdate: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
-                              onLongPressEnd: (_) => setState(() => _hoveredVisibleIdx = null),
-                              child: CustomPaint(
-                                size: Size(c.maxWidth, c.maxHeight),
-                                painter: _InteractiveCandleChartPainter(
-                                  bars: visibleBars,
-                                  ema9: visibleEma9,
-                                  timeframe: widget.timeframe,
-                                  hoveredIdx: _hoveredVisibleIdx,
-                                  upColor: upColor,
-                                  downColor: downColor,
-                                  emaColor: t.accent,
-                                  gridColor: t.borderSubtle,
-                                  axisTextColor: t.textTertiary,
-                                  pillBg: t.textPrimary,
-                                  pillFg: t.layerBg,
-                                  rightAxisW: _rightAxisW,
-                                  bottomAxisH: _bottomAxisH,
-                                  fmtPrice: _fmtPrice,
-                                  fmtTime: _fmtTime,
+                              behavior: HitTestBehavior.opaque,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onHorizontalDragStart: (_) {
+                                  if (_activePointers.length >= 2) return;
+                                  _dragAccumPx = 0.0;
+                                  setState(() => _dragging = true);
+                                },
+                                onHorizontalDragUpdate: _handleDragUpdate,
+                                onHorizontalDragEnd: (_) => setState(() => _dragging = false),
+                                onHorizontalDragCancel: () {
+                                  if (_dragging) setState(() => _dragging = false);
+                                },
+                                onLongPressStart: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
+                                onLongPressMoveUpdate: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
+                                onLongPressEnd: (_) => setState(() => _hoveredVisibleIdx = null),
+                                onLongPressCancel: () {
+                                  if (_hoveredVisibleIdx != null) setState(() => _hoveredVisibleIdx = null);
+                                },
+                                child: CustomPaint(
+                                  size: Size(c.maxWidth, c.maxHeight),
+                                  painter: _InteractiveCandleChartPainter(
+                                    bars: visibleBars,
+                                    ema9: visibleEma9,
+                                    timeframe: widget.timeframe,
+                                    hoveredIdx: _hoveredVisibleIdx,
+                                    upColor: upColor,
+                                    downColor: downColor,
+                                    emaColor: t.accent,
+                                    gridColor: t.borderSubtle,
+                                    axisTextColor: t.textTertiary,
+                                    pillBg: t.textPrimary,
+                                    pillFg: t.layerBg,
+                                    rightAxisW: _rightAxisW,
+                                    bottomAxisH: _bottomAxisH,
+                                    fmtPrice: _fmtPrice,
+                                    fmtTime: _fmtTime,
+                                  ),
                                 ),
                               ),
                             ),
@@ -636,6 +674,8 @@ class _InteractiveCandleChartPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (bars.isEmpty || size.width <= rightAxisW || size.height <= bottomAxisH) return;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
 
     final plotW = size.width - rightAxisW;
     final plotH = size.height - bottomAxisH;
@@ -731,8 +771,10 @@ class _InteractiveCandleChartPainter extends CustomPainter {
         ..style = PaintingStyle.stroke,
     );
 
-    // Bottom time axis ticks (left / mid / right)
-    final tickCount = math.min(4, bars.length);
+    // Bottom time axis ticks (3 on narrow screens, 4 on wide; skip overlapping labels)
+    final maxTicks = plotW < 280 ? 3 : 4;
+    final tickCount = math.min(maxTicks, bars.length);
+    double lastRightEdge = -1e9;
     for (int tIdx = 0; tIdx < tickCount; tIdx++) {
       final i = tickCount == 1 ? 0 : ((bars.length - 1) * tIdx / (tickCount - 1)).round();
       final lbl = fmtTime(bars[i].closeTimeMs, timeframe);
@@ -742,7 +784,10 @@ class _InteractiveCandleChartPainter extends CustomPainter {
       )..layout();
       final cx = i * step + step * 0.5;
       final tx = (cx - tp.width / 2).clamp(0.0, math.max(0.0, plotW - tp.width)).toDouble();
-      tp.paint(canvas, Offset(tx, plotH + 3));
+      if (tx >= lastRightEdge + 4) {
+        tp.paint(canvas, Offset(tx, plotH + 3));
+        lastRightEdge = tx + tp.width;
+      }
     }
 
     // Interactive crosshair & inverse axis pills
@@ -764,13 +809,17 @@ class _InteractiveCandleChartPainter extends CustomPainter {
         fontFeatures: const [FontFeature.tabularFigures()],
       );
 
-      // Right price pill
+      // Right price pill clamped inside canvas bounds
       final pTp = TextPainter(
         text: TextSpan(text: fmtPrice(b.close), style: pillTextStyle),
         textDirection: TextDirection.ltr,
       )..layout();
+      final pW = math.min(rightAxisW - 2, pTp.width + 8);
+      final pH = pTp.height + 4;
+      final pLeft = math.min(plotW + 2, math.max(0.0, size.width - pW - 1));
+      final pTop = (cy - pH / 2).clamp(0.0, math.max(0.0, priceH - pH)).toDouble();
       final pRect = RRect.fromRectAndRadius(
-        Rect.fromLTWH(plotW + 2, cy - (pTp.height + 4) / 2, math.min(rightAxisW - 2, pTp.width + 8), pTp.height + 4),
+        Rect.fromLTWH(pLeft, pTop, pW, pH),
         const Radius.circular(3),
       );
       canvas.drawRRect(pRect, Paint()..color = pillBg);
@@ -789,6 +838,7 @@ class _InteractiveCandleChartPainter extends CustomPainter {
       canvas.drawRRect(tRect, Paint()..color = pillBg);
       tTp.paint(canvas, Offset(tRect.left + 4, tRect.top + 2));
     }
+    canvas.restore();
   }
 
   @override
@@ -798,5 +848,46 @@ class _InteractiveCandleChartPainter extends CustomPainter {
       oldDelegate.hoveredIdx != hoveredIdx ||
       oldDelegate.timeframe != timeframe ||
       oldDelegate.upColor != upColor ||
-      oldDelegate.downColor != downColor;
+      oldDelegate.downColor != downColor ||
+      oldDelegate.emaColor != emaColor ||
+      oldDelegate.gridColor != gridColor ||
+      oldDelegate.axisTextColor != axisTextColor ||
+      oldDelegate.pillBg != pillBg ||
+      oldDelegate.pillFg != pillFg ||
+      oldDelegate.rightAxisW != rightAxisW ||
+      oldDelegate.bottomAxisH != bottomAxisH;
+}
+
+/// Claims the gesture arena only when 2+ pointers are down so parent ListView vertical
+/// scrolling stays smooth on 1-finger touches while 2-finger pinch never scrolls the page.
+class _TwoFingerPinchBlocker extends OneSequenceGestureRecognizer {
+  final Set<int> _pointers = <int>{};
+
+  @override
+  String get debugDescription => 'twoFingerPinchBlocker';
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    startTrackingPointer(event.pointer, event.transform);
+    _pointers.add(event.pointer);
+    if (_pointers.length >= 2) {
+      resolve(GestureDisposition.accepted);
+    }
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerUpEvent || event is PointerCancelEvent) {
+      stopTrackingPointer(event.pointer);
+      _pointers.remove(event.pointer);
+      if (_pointers.isEmpty) {
+        resolve(GestureDisposition.rejected);
+      }
+    }
+  }
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _pointers.clear();
+  }
 }

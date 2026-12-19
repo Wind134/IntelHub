@@ -106,6 +106,8 @@ type ConnectorManager struct {
 	mu              sync.RWMutex
 	configs         map[string]ConnectorConfig
 	symbolsProvider ExtraSymbolsProvider
+	subCooldown     map[string]time.Time
+	subSem          chan struct{}
 }
 
 // SetSymbolsProvider attaches a callback returning active watched symbols for Futu auto-subscription.
@@ -170,7 +172,9 @@ func (m *ConnectorManager) SyncFutuSubscriptions(ctx context.Context, extra []st
 			c, _ := qm["cooldown"].(float64)
 			quotaUsed = int(p + d + c)
 		}
-		if mx, ok := qm["max_total"].(float64); ok && mx > 0 {
+		if tl, ok := qm["total_limit"].(float64); ok && tl > 0 {
+			quotaMax = int(tl)
+		} else if mx, ok := qm["max_total"].(float64); ok && mx > 0 {
 			quotaMax = int(mx)
 		}
 	}
@@ -182,7 +186,8 @@ func (m *ConnectorManager) SyncFutuSubscriptions(ctx context.Context, extra []st
 	}, nil
 }
 
-// SubscribeFutuSymbolAsync asks the online Futu sidecar to subscribe a single HK/US symbol without blocking queries.
+// SubscribeFutuSymbolAsync asks the online Futu sidecar to subscribe a single HK/US symbol
+// with per-symbol 5m cooldown and bounded concurrency so chart browsing cannot exhaust quota.
 func (m *ConnectorManager) SubscribeFutuSymbolAsync(canonSym string) {
 	if m == nil || (!strings.HasPrefix(canonSym, "HK:") && !strings.HasPrefix(canonSym, "US:")) {
 		return
@@ -191,21 +196,56 @@ func (m *ConnectorManager) SubscribeFutuSymbolAsync(canonSym string) {
 	if ad == nil {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = ad.Subscribe(ctx, []string{canonSym}, false)
-	}()
+	now := time.Now()
+	m.mu.Lock()
+	if m.subCooldown == nil {
+		m.subCooldown = make(map[string]time.Time)
+	}
+	if m.subSem == nil {
+		m.subSem = make(chan struct{}, 4)
+	}
+	if exp, ok := m.subCooldown[canonSym]; ok && now.Before(exp) {
+		m.mu.Unlock()
+		return
+	}
+	if len(m.subCooldown) >= 512 {
+		for k, exp := range m.subCooldown {
+			if !now.Before(exp) {
+				delete(m.subCooldown, k)
+			}
+		}
+		if len(m.subCooldown) >= 512 {
+			m.mu.Unlock()
+			return
+		}
+	}
+	m.subCooldown[canonSym] = now.Add(5 * time.Minute)
+	sem := m.subSem
+	m.mu.Unlock()
+
+	select {
+	case sem <- struct{}{}:
+		go func() {
+			defer func() { <-sem }()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = ad.Subscribe(ctx, []string{canonSym}, false)
+		}()
+	default:
+		// Drop excess burst; cooldown prevents hammering the sidecar.
+	}
 }
 
 func NewConnectorManager(st *store.Store, gw *Gateway, svc *Service, secretHint string) *ConnectorManager {
 	return &ConnectorManager{
-		st:         st,
-		gw:         gw,
-		svc:        svc,
-		secretHint: strings.TrimSpace(secretHint),
-		client:     &http.Client{Timeout: 6 * time.Second},
-		configs:    defaultConnectorConfigsFromEnv(),
+		st:          st,
+		gw:          gw,
+		svc:         svc,
+		secretHint:  strings.TrimSpace(secretHint),
+		client:      &http.Client{Timeout: 6 * time.Second},
+		configs:     defaultConnectorConfigsFromEnv(),
+		subCooldown: make(map[string]time.Time),
+		subSem:      make(chan struct{}, 4),
 	}
 }
 
@@ -539,40 +579,45 @@ func (m *ConnectorManager) probeSidecar(ctx context.Context, baseURL, token stri
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("health HTTP %d", resp.StatusCode)
 	}
-	var h struct {
-		OK     bool `json:"ok"`
-		TrdEnv struct {
-			DryRun          bool   `json:"dry_run"`
-			TrdEnv          string `json:"trd_env"`
-			Connected       bool   `json:"connected"`
-			OpenDConn       bool   `json:"opend_connected"`
-			CaptchaRequired bool   `json:"captcha_required"`
-			LV1HK           bool   `json:"lv1_hk"`
-			LV1US           bool   `json:"lv1_us"`
-			Enabled         bool   `json:"enabled"`
-		} `json:"trd_env"`
-		Quota struct {
-			TotalUsed int `json:"total_used"`
-			MaxTotal  int `json:"max_total"`
-			Pinned    int `json:"pinned"`
-			Dynamic   int `json:"dynamic"`
-			Cooldown  int `json:"cooldown"`
-		} `json:"quota"`
+	var h FutuHealthStatus
+	if err := json.Unmarshal(raw, &h); err != nil {
+		return fmt.Errorf("invalid health json: %w", err)
 	}
-	_ = json.Unmarshal(raw, &h)
 	if h.TrdEnv.TrdEnv != "" {
 		out.TrdEnv = strings.ToUpper(h.TrdEnv.TrdEnv)
 	}
 	out.DryRun = h.TrdEnv.DryRun || out.TrdEnv != "REAL"
-	out.OpenDConnected = h.TrdEnv.OpenDConn || h.TrdEnv.Connected
+	out.OpenDConnected = h.TrdEnv.OpenDConnected || h.TrdEnv.Connected
 	out.CaptchaRequired = h.TrdEnv.CaptchaRequired
 	out.LV1HK = h.TrdEnv.LV1HK
 	out.LV1US = h.TrdEnv.LV1US
 	out.QuotaUsed = h.Quota.TotalUsed
 	if out.QuotaUsed == 0 {
+		out.QuotaUsed = h.Quota.Used
+	}
+	if out.QuotaUsed == 0 {
 		out.QuotaUsed = h.Quota.Pinned + h.Quota.Dynamic + h.Quota.Cooldown
 	}
-	out.QuotaMax = h.Quota.MaxTotal
+	out.QuotaMax = h.Quota.TotalLimit
+	if out.QuotaMax <= 0 {
+		out.QuotaMax = h.Quota.MaxTotal
+	}
+	if out.QuotaMax <= 0 {
+		out.QuotaMax = h.Quota.Max
+	}
+
+	if h.TrdEnv.CaptchaRequired {
+		return fmt.Errorf("侧车需要完成登录验证码校验")
+	}
+	if !h.OK {
+		if h.TrdEnv.Enabled && !out.OpenDConnected {
+			return fmt.Errorf("OpenD 网关未连通")
+		}
+		return fmt.Errorf("侧车健康检查返回未就绪 (ok=false)")
+	}
+	if h.TrdEnv.Enabled && !out.OpenDConnected {
+		return fmt.Errorf("OpenD 网关未连通")
+	}
 
 	// Also verify bearer token against /trd-env if token provided.
 	if strings.TrimSpace(token) != "" {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -63,6 +64,7 @@ Future<void> showQuantIntentApprovalPopup({
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
+        haptic: false,
         backgroundColor: Colors.transparent,
         barrierColor: Colors.black.withValues(alpha: 0.38),
         builder: (ctx) => Container(
@@ -144,6 +146,13 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
     return '$m:$s';
   }
 
+  void _safePop() {
+    if (!mounted) return;
+    if (ModalRoute.of(context)?.isCurrent ?? false) {
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _approve() async {
     if (_submitting) return;
     setState(() {
@@ -153,7 +162,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
     try {
       await widget.capital.approveOrderIntent(widget.intent.intentId);
       if (!mounted) return;
-      Navigator.of(context).pop();
+      _safePop();
       widget.onShowToast(
         '已批准并执行：${widget.intent.symbol} ${widget.intent.side} ${widget.intent.qty}',
       );
@@ -178,7 +187,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
         reason: '客户端弹窗手动拒绝',
       );
       if (!mounted) return;
-      Navigator.of(context).pop();
+      _safePop();
       widget.onShowToast('已拒绝下单意图：${widget.intent.symbol}');
     } catch (e) {
       if (!mounted) return;
@@ -488,22 +497,23 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
       ],
     );
 
+    final bottomSafe = widget.isDesktop
+        ? 18.0
+        : math.max(MediaQuery.viewInsetsOf(context).bottom, MediaQuery.paddingOf(context).bottom) + 16.0;
+
     final padded = Padding(
       padding: EdgeInsets.fromLTRB(
         widget.isDesktop ? 22 : 16,
         widget.isDesktop ? 20 : 12,
         widget.isDesktop ? 22 : 16,
-        widget.isDesktop ? 18 : 16,
+        bottomSafe,
       ),
       child: content,
     );
 
-    if (widget.isDesktop) {
-      return SingleChildScrollView(child: padded);
-    }
-    return SingleChildScrollView(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: padded,
+    return PopScope(
+      canPop: !_submitting,
+      child: SingleChildScrollView(child: padded),
     );
   }
 }

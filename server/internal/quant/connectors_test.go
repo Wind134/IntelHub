@@ -44,8 +44,11 @@ func TestConnectorManagerEncryptionRedactionHotReloadAndProbe(t *testing.T) {
 					"lv1_us":           false,
 				},
 				"quota": map[string]any{
-					"total_used": 42,
-					"max_total":  300,
+					"total_limit":         300,
+					"pinned":              12,
+					"dynamic":             30,
+					"cooldown":            0,
+					"available_effective": 258,
 				},
 			})
 		case "/subscribe":
@@ -59,8 +62,11 @@ func TestConnectorManagerEncryptionRedactionHotReloadAndProbe(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"subscribed": body.Symbols,
 				"quota": map[string]any{
-					"total_used": len(body.Symbols),
-					"max_total":  300,
+					"total_limit":         300,
+					"pinned":              len(body.Symbols),
+					"dynamic":             0,
+					"cooldown":            0,
+					"available_effective": 300 - len(body.Symbols),
 				},
 			})
 		case "/trd-env":
@@ -144,5 +150,40 @@ func TestConnectorManagerEncryptionRedactionHotReloadAndProbe(t *testing.T) {
 	gw.mu.RUnlock()
 	if adAfter != nil {
 		t.Fatalf("expected futu adapter unregistered when disabled")
+	}
+}
+
+func TestProbeSidecarRejectsUnhealthyCaptchaAndNonJSON(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "conn_unhealthy.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	gw := NewGateway(nil, nil, nil, nil, nil)
+	mgr := NewConnectorManager(st, gw, nil, "test-secret")
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"ok_false_opend_disconnected", `{"ok":false,"trd_env":{"enabled":true,"opend_connected":false,"captcha_required":false,"trd_env":"SIMULATE"},"quota":{"total_limit":300,"pinned":0,"dynamic":0,"cooldown":0,"available_effective":300}}`},
+		{"captcha_required", `{"ok":false,"trd_env":{"enabled":true,"opend_connected":true,"captcha_required":true,"trd_env":"SIMULATE"},"quota":{"total_limit":300,"pinned":0,"dynamic":0,"cooldown":0,"available_effective":300}}`},
+		{"non_json_html", `<html><body>502 Bad Gateway</body></html>`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			res, err := mgr.TestConnector(ctx, "futu", &ConnectorUpdateRequest{Enabled: true, BaseURL: srv.URL})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.OK || res.Connected || res.Error == "" {
+				t.Fatalf("expected unhealthy probe result for %s, got %+v", tc.name, res)
+			}
+		})
 	}
 }

@@ -72,7 +72,8 @@ Future<T?> showIntelDialog<T>({
     pageBuilder: (ctx, _, __) => builder(ctx),
     transitionBuilder: (ctx, animation, _, child) {
       if (dur == Duration.zero) return child;
-      final curved = CurvedAnimation(parent: animation, curve: curve);
+      final isRev = animation.status == AnimationStatus.reverse;
+      final curved = animation.drive(CurveTween(curve: isRev ? Curves.easeInCubic : curve));
       final fade = FadeTransition(opacity: curved, child: child);
       if (isDesktop) {
         return ScaleTransition(
@@ -100,11 +101,12 @@ Future<T?> showIntelBottomSheet<T>({
   bool useSafeArea = true,
   bool isDismissible = true,
   bool enableDrag = true,
+  bool haptic = true,
   Color? backgroundColor,
   Color? barrierColor,
   ShapeBorder? shape,
 }) {
-  IntelHaptics.light();
+  if (haptic) IntelHaptics.light();
   final reduced = MotionPhysics.isReduced(context);
   return showModalBottomSheet<T>(
     context: context,
@@ -118,6 +120,8 @@ Future<T?> showIntelBottomSheet<T>({
     sheetAnimationStyle: AnimationStyle(
       duration: reduced ? Duration.zero : MotionPhysics.m3SheetMorph,
       reverseDuration: reduced ? Duration.zero : const Duration(milliseconds: 190),
+      curve: MotionPhysics.m3Emphasized,
+      reverseCurve: Curves.easeInCubic,
     ),
     builder: builder,
   );

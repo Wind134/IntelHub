@@ -7,6 +7,7 @@ import '../core/models.dart';
 import '../desktop/winui_controls.dart';
 import '../desktop/winui_detail_pane.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../mobile/m3_sheets.dart';
 import '../state/workspace_store.dart';
 import '../widgets/score_tier_badge.dart';
@@ -125,8 +126,9 @@ class _ArchiveViewState extends State<ArchiveView> {
       }
     }
 
-    await showDialog<void>(
+    await showIntelDialog<void>(
       context: context,
+      isDesktop: widget.isDesktop,
       barrierColor: Colors.black.withValues(alpha: 0.32),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => Dialog(

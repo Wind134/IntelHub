@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import 'url_safety.dart';
 
 /// Normalizes CJK Markdown bold spans (`**...**`) so CommonMark flanking-delimiter
@@ -114,8 +115,9 @@ class IntelMarkdownView extends StatelessWidget {
   }
 
   void _openLightbox(BuildContext context, String imageUrl, String? alt) {
-    showDialog<void>(
+    showIntelDialog<void>(
       context: context,
+      isDesktop: context.intelTokens.isDesktop,
       barrierColor: Colors.black.withValues(alpha: 0.82),
       builder: (ctx) => Dialog(
         backgroundColor: Colors.transparent,

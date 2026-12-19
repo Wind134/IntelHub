@@ -205,8 +205,9 @@ class _SettingsViewState extends State<SettingsView> {
       }
     }
 
-    await showDialog<void>(
+    await showIntelDialog<void>(
       context: context,
+      isDesktop: widget.isDesktop,
       barrierColor: Colors.black.withValues(alpha: 0.32),
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => Dialog(
@@ -518,8 +519,9 @@ class _SettingsViewState extends State<SettingsView> {
     }
 
     if (widget.isDesktop) {
-      await showDialog<void>(
+      await showIntelDialog<void>(
         context: context,
+        isDesktop: true,
         barrierColor: Colors.black.withValues(alpha: 0.32),
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setModal) => Dialog(
@@ -569,7 +571,7 @@ class _SettingsViewState extends State<SettingsView> {
         ),
       );
     } else {
-      await showModalBottomSheet<void>(
+      await showIntelBottomSheet<void>(
         context: context,
         isScrollControlled: true,
         backgroundColor: Colors.transparent,
@@ -640,8 +642,9 @@ class _SettingsViewState extends State<SettingsView> {
   }
 
   Future<void> _openSystemFontPickerDialog() async {
-    await showDialog<void>(
+    await showIntelDialog<void>(
       context: context,
+      isDesktop: widget.isDesktop,
       barrierColor: Colors.black.withValues(alpha: 0.32),
       builder: (_) => _SystemFontPickerDialog(store: widget.store),
     );

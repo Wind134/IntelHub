@@ -162,28 +162,39 @@ func (f *FeishuNotifier) SendDigestCard(ctx context.Context, d model.DailyDigest
 	return err
 }
 
-// SendQuantIntentCard pushes a pending 5m TTL OrderIntent approval reminder card to Feishu.
+// SendQuantIntentCard pushes a pending OrderIntent approval reminder card to Feishu.
 func (f *FeishuNotifier) SendQuantIntentCard(ctx context.Context, it ledger.OrderIntent) error {
 	if !f.Enabled() || strings.TrimSpace(it.IntentID) == "" {
 		return nil
 	}
-	expireStr := "5 分钟后过期"
+	expireStr := "即将过期"
 	if it.ExpiresAt > 0 {
-		expireStr = time.Unix(it.ExpiresAt, 0).In(shanghaiLoc).Format("15:04:05") + " 过期"
+		rem := int(it.ExpiresAt - time.Now().Unix())
+		if rem <= 0 {
+			return nil
+		}
+		mins := (rem + 59) / 60
+		expireStr = fmt.Sprintf("%s 过期（约 %d 分钟有效）", time.Unix(it.ExpiresAt, 0).In(shanghaiLoc).Format("15:04:05"), mins)
+	}
+	safeSym := sanitizeFeishuMarkdown(it.Symbol)
+	safeAcc := sanitizeFeishuMarkdown(it.AccountID)
+	priceLine := fmt.Sprintf("**参考价**：%s", formatQuantPrice(it.RefPrice))
+	if it.LimitPrice > 0 {
+		priceLine = fmt.Sprintf("**参考价 / 限价**：%s / %s", formatQuantPrice(it.RefPrice), formatQuantPrice(it.LimitPrice))
 	}
 	lines := []string{
-		fmt.Sprintf("**标的**：`%s`（%s · %s）", it.Symbol, it.Market, it.AccountID),
-		fmt.Sprintf("**方向 / 数量**：**%s** %.4g", it.Side, it.Qty),
-		fmt.Sprintf("**参考价 / 限价**：%.2f / %.2f", it.RefPrice, it.LimitPrice),
+		fmt.Sprintf("**标的**：`%s`（%s · %s）", safeSym, it.Market, safeAcc),
+		fmt.Sprintf("**方向 / 数量**：**%s** %s", it.Side, formatQuantQty(it.Qty)),
+		priceLine,
 	}
 	if it.StopLoss > 0 {
-		lines = append(lines, fmt.Sprintf("**硬止损**：%.2f", it.StopLoss))
+		lines = append(lines, fmt.Sprintf("**硬止损**：%s", formatQuantPrice(it.StopLoss)))
 	}
 	if it.RiskPct > 0 {
 		lines = append(lines, fmt.Sprintf("**风险占比**：%.2f%%（滑点护栏 %.1f%%）", it.RiskPct, it.MaxSlippagePct))
 	}
-	lines = append(lines, fmt.Sprintf("**有效期**：%s（5 分钟有效）", expireStr))
-	if r := strings.TrimSpace(it.Rationale); r != "" {
+	lines = append(lines, fmt.Sprintf("**有效期**：%s", expireStr))
+	if r := sanitizeFeishuMarkdown(it.Rationale); r != "" {
 		lines = append(lines, fmt.Sprintf("**触发理由**：%s", truncateRunes(r, 200)))
 	}
 	card := map[string]any{

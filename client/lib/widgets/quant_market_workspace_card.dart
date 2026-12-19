@@ -175,11 +175,11 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
     final sym = _symbolCtrl.text.trim();
     if (sym.isEmpty) return;
     final rep = await widget.onScanResonance(sym);
-    if (!mounted) return;
+    if (!mounted || _symbolCtrl.text.trim().toUpperCase() != sym.toUpperCase()) return;
     if (rep.latestClose > 0) {
-      _priceCtrl.text = rep.latestClose.toStringAsFixed(2);
+      _priceCtrl.text = _fmtPx(rep.latestClose);
       if (rep.suggestedStopLoss > 0) {
-        _stopCtrl.text = rep.suggestedStopLoss.toStringAsFixed(2);
+        _stopCtrl.text = _fmtPx(rep.suggestedStopLoss);
       }
     }
   }
@@ -314,6 +314,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                     width: numW,
                     child: TextField(
                       controller: _stopCtrl,
+                      onChanged: (_) => _priceEditedManually = true,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       decoration: const InputDecoration(
                         isDense: true,

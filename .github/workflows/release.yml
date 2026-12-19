@@ -236,24 +236,30 @@ jobs:
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
-          git fetch --force origin "refs/tags/${REL_TAG}:refs/tags/${REL_TAG}"
-          OBJ_TYPE="$(git cat-file -t "refs/tags/${REL_TAG}" 2>/dev/null || true)"
-          TAG_BODY="$(git for-each-ref --format='%(contents)' "refs/tags/${REL_TAG}")"
+          git fetch --force origin "refs/tags/${REL_TAG}:refs/tags/${REL_TAG}" || true
+          TARGET_REF="refs/tags/${REL_TAG}"
+          if ! git rev-parse --verify "$TARGET_REF" >/dev/null 2>&1; then
+            TARGET_REF="HEAD"
+          fi
+          OBJ_TYPE="$(git cat-file -t "$TARGET_REF" 2>/dev/null || true)"
+          TAG_SUBJECT="$(git for-each-ref --format='%(contents:subject)' "$TARGET_REF")"
+          TAG_REST="$(git for-each-ref --format='%(contents:body)' "$TARGET_REF")"
+          TAG_BODY="$(printf '%s\n\n%s\n' "$TAG_SUBJECT" "$TAG_REST" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
           LINE_CNT="$(printf '%s\n' "$TAG_BODY" | sed '/^[[:space:]]*$/d' | wc -l)"
           if [ "$OBJ_TYPE" = "tag" ] && [ "$LINE_CNT" -gt 1 ]; then
             printf '%s\n' "$TAG_BODY" > release-notes.md
           else
-            PREV_TAG="$(git describe --tags --abbrev=0 "${REL_TAG}^" 2>/dev/null || true)"
+            PREV_TAG="$(git describe --tags --abbrev=0 "${TARGET_REF}^" 2>/dev/null || true)"
             {
               echo "### 更新日志 (${REL_TAG})"
               echo ""
               if [ -n "$PREV_TAG" ]; then
-                git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..${REL_TAG}"
+                git log --no-merges --pretty=format:'- %s' "${PREV_TAG}..${TARGET_REF}"
                 echo ""
                 echo ""
                 echo "**Full Changelog**: https://github.com/${REPO_SLUG}/compare/${PREV_TAG}...${REL_TAG}"
               else
-                git log --no-merges -n 20 --pretty=format:'- %s' "${REL_TAG}"
+                git log --no-merges -n 20 --pretty=format:'- %s' "${TARGET_REF}"
               fi
               echo ""
             } > release-notes.md

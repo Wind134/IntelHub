@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -22,11 +23,15 @@ class CapitalQuantTab extends StatefulWidget {
     required this.capital,
     required this.isDesktop,
     required this.onShowToast,
+    this.isIntentNotified,
+    this.onMarkIntentNotified,
   });
 
   final CapitalStore capital;
   final bool isDesktop;
   final void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast;
+  final bool Function(String intentId)? isIntentNotified;
+  final ValueChanged<String>? onMarkIntentNotified;
 
   @override
   State<CapitalQuantTab> createState() => _CapitalQuantTabState();
@@ -248,7 +253,12 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
               borderRadius: BorderRadius.vertical(top: Radius.circular(t.sheetRadius)),
               border: Border(top: BorderSide(color: t.borderSubtle)),
             ),
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            padding: EdgeInsets.fromLTRB(
+              20,
+              12,
+              20,
+              math.max(MediaQuery.viewInsetsOf(ctx).bottom, MediaQuery.paddingOf(ctx).bottom) + 16,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -375,7 +385,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         rationale: rationale,
       );
       widget.onShowToast('已生成 5m TTL 审批单：${created.symbol} 数量 ${created.qty}');
-      if (mounted) {
+      final alreadyHandled = widget.isIntentNotified?.call(created.intentId) ?? false;
+      widget.onMarkIntentNotified?.call(created.intentId);
+      if (mounted && !alreadyHandled) {
         unawaited(showQuantIntentApprovalPopup(
           context: context,
           capital: widget.capital,
@@ -401,7 +413,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         rationale: '手动平仓提案 (${pos.symbol})',
       );
       widget.onShowToast('已生成平仓审批单：${created.symbol} 数量 ${created.qty}');
-      if (mounted) {
+      final alreadyHandled = widget.isIntentNotified?.call(created.intentId) ?? false;
+      widget.onMarkIntentNotified?.call(created.intentId);
+      if (mounted && !alreadyHandled) {
         unawaited(showQuantIntentApprovalPopup(
           context: context,
           capital: widget.capital,
@@ -631,7 +645,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             loadingResonance: cap.loadingResonance,
             resonance: cap.lastResonance,
             activeSymbol: cap.selectedQuoteSymbol,
-            latestBarClose: cap.selectedSymbolBars.isNotEmpty ? cap.selectedSymbolBars.last.close : null,
+            latestBarClose: (cap.selectedSymbolBarsSymbol == cap.selectedQuoteSymbol && cap.selectedSymbolBars.isNotEmpty)
+                ? cap.selectedSymbolBars.last.close
+                : null,
             onSelectSymbol: (s) => unawaited(cap.loadSymbolQuote(s)),
             onScanResonance: _handleScanResonance,
             onProposeIntent: _handleProposeIntent,
@@ -706,6 +722,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           duration: switchDur,
           switchInCurve: switchCurve,
           switchOutCurve: Curves.easeOut,
+          layoutBuilder: (currentChild, previousChildren) => Stack(
+            alignment: Alignment.topCenter,
+            children: [
+              ...previousChildren,
+              if (currentChild != null) currentChild,
+            ],
+          ),
           transitionBuilder: (w, anim) {
             if (switchDur == Duration.zero) return w;
             return FadeTransition(
@@ -1695,18 +1718,25 @@ class _RiskEditorSheet extends StatelessWidget {
         color: t.layerBg,
         borderRadius: BorderRadius.vertical(top: Radius.circular(t.sheetRadius)),
       ),
-      padding: EdgeInsets.fromLTRB(20, 16, 20, MediaQuery.of(context).viewInsets.bottom + 20),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            '量化风控护栏设置',
-            style: TextStyle(fontSize: 17, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
-          ),
-          const SizedBox(height: 12),
-          _RiskEditorForm(initial: initial, isDesktop: false, onSave: onSave),
-        ],
+      padding: EdgeInsets.fromLTRB(
+        20,
+        16,
+        20,
+        math.max(MediaQuery.viewInsetsOf(context).bottom, MediaQuery.paddingOf(context).bottom) + 16,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '量化风控护栏设置',
+              style: TextStyle(fontSize: 17, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
+            ),
+            const SizedBox(height: 12),
+            _RiskEditorForm(initial: initial, isDesktop: false, onSave: onSave),
+          ],
+        ),
       ),
     );
   }

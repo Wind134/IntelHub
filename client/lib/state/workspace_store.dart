@@ -391,6 +391,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
   final Set<String> _notifiedQuantIntentIds = <String>{};
   String? _pendingEventCode;
   String? _pendingQuantIntentId;
+  QuantOrderIntent? _deferredQuantIntent;
   bool _disposed = false;
 
   /// Hook invoked by notification taps so Desktop/Mobile shells can navigate/open detail.
@@ -398,6 +399,32 @@ class IntelWorkspaceStore extends ChangeNotifier {
 
   /// Hook invoked when a new pending quant OrderIntent arrives or is tapped from a notification.
   void Function(QuantOrderIntent intent)? onQuantIntentReceived;
+
+  /// Binds the active shell's quant approval popup handler and flushes any intent that arrived early.
+  void attachQuantIntentHandler(void Function(QuantOrderIntent intent) handler) {
+    onQuantIntentReceived = handler;
+    final deferred = _deferredQuantIntent;
+    if (deferred != null) {
+      _deferredQuantIntent = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed && onQuantIntentReceived == handler) {
+          handler(deferred);
+        }
+      });
+    }
+  }
+
+  void _deliverQuantIntent(QuantOrderIntent intent) {
+    final handler = onQuantIntentReceived;
+    if (handler != null) {
+      handler(intent);
+    } else {
+      _deferredQuantIntent = intent;
+    }
+  }
+
+  bool hasNotifiedQuantIntent(String intentId) =>
+      _notifiedQuantIntentIds.contains(intentId.trim());
 
   /// Optional hook invoked when auth expires or logs out to surface a toast/snackbar.
   void Function(String message)? onSystemMessage;
@@ -686,7 +713,12 @@ class IntelWorkspaceStore extends ChangeNotifier {
         onForegroundMessage: (msg) {
           if (msg.data['event_type']?.toString() == 'quant.intent') {
             if (!wsConnected) {
-              unawaited(capital.refreshQuantSilent());
+              final intentId = msg.data['quant_intent_id']?.toString().trim() ?? '';
+              if (intentId.isNotEmpty && !_notifiedQuantIntentIds.contains(intentId)) {
+                unawaited(openQuantIntentById(intentId, switchTab: false));
+              } else {
+                unawaited(capital.refreshQuantSilent());
+              }
             }
             return;
           }
@@ -1088,6 +1120,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     _notifiedIds.clear();
     _notifiedQuantIntentIds.clear();
     _pendingQuantIntentId = null;
+    _deferredQuantIntent = null;
     _lastEventId = 0;
     loadedFirsthandOnce = false;
     loadedArchiveOnce = false;
@@ -1425,12 +1458,16 @@ class IntelWorkspaceStore extends ChangeNotifier {
             notExpired &&
             !_notifiedQuantIntentIds.contains(intent.intentId)) {
           markQuantIntentNotified(intent.intentId);
+          final isAndroidBg = _isAndroidPlatform && !appInForeground;
           if (!suppressNativeNotifications) {
-            if (Platform.isWindows || (_isAndroidPlatform && !appInForeground)) {
+            if (Platform.isWindows || isAndroidBg) {
               unawaited(NativeNotifier.instance.showQuantIntentAlert(intent));
             }
           }
-          onQuantIntentReceived?.call(intent);
+          // On Android background, only fire OS notification to avoid blocking future notification taps.
+          if (!isAndroidBg) {
+            _deliverQuantIntent(intent);
+          }
         }
       }
       return;
@@ -1732,23 +1769,29 @@ class IntelWorkspaceStore extends ChangeNotifier {
     await openEventByCode(clean);
   }
 
-  Future<void> openQuantIntentById(String intentId) async {
+  Future<void> openQuantIntentById(String intentId, {bool switchTab = true}) async {
     final cleanId = intentId.trim();
     if (cleanId.isEmpty) return;
-    if (Platform.isWindows) {
-      await WindowsTrayController.instance.showMainWindow();
+    if (Platform.isWindows && !suppressNativeNotifications) {
+      try {
+        await WindowsTrayController.instance.showMainWindow();
+      } catch (_) {}
     }
     if (!authenticated || !sessionReady) {
       _pendingQuantIntentId = cleanId;
       return;
     }
-    setNavIndex(1);
-    await capital.setTab(CapitalMarketTab.quant);
-    await capital.refreshQuantSilent();
-    if (capital.quantPlatform == null && api.baseUrl.trim().isNotEmpty) {
-      await capital.refreshActive(includeOverview: false);
+    if (switchTab) {
+      setNavIndex(1);
+      await capital.setTab(CapitalMarketTab.quant);
     }
-    if (_disposed || !authenticated || !sessionReady) return;
+    try {
+      final snap = await capital.api.fetchQuantPlatform();
+      if (_disposed || !authenticated || !sessionReady) return;
+      capital.quantPlatform = snap;
+    } catch (_) {
+      if (_disposed || !authenticated || !sessionReady) return;
+    }
     QuantOrderIntent? matched;
     for (final it in capital.quantPlatform?.pendingIntents ?? const <QuantOrderIntent>[]) {
       if (it.intentId == cleanId) {
@@ -1757,11 +1800,12 @@ class IntelWorkspaceStore extends ChangeNotifier {
       }
     }
     if (matched != null) {
-      if (matched.market.isNotEmpty) {
+      markQuantIntentNotified(cleanId);
+      if (switchTab && matched.market.isNotEmpty) {
         capital.setQuantMarket(matched.market);
       }
-      onQuantIntentReceived?.call(matched);
-    } else {
+      _deliverQuantIntent(matched);
+    } else if (switchTab) {
       onSystemMessage?.call('该下单审批单已处理或已超过 5 分钟有效期');
     }
   }
@@ -1769,8 +1813,10 @@ class IntelWorkspaceStore extends ChangeNotifier {
   Future<void> openEventByCode(String code) async {
     final cleanCode = code.trim();
     if (!isValidEventCode(cleanCode)) return;
-    if (Platform.isWindows) {
-      await WindowsTrayController.instance.showMainWindow();
+    if (Platform.isWindows && !suppressNativeNotifications) {
+      try {
+        await WindowsTrayController.instance.showMainWindow();
+      } catch (_) {}
     }
     if (!authenticated || !sessionReady) {
       _pendingEventCode = cleanCode;
