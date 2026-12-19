@@ -10,6 +10,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/auth_screen.dart';
 import '../core/models.dart';
+import '../core/quant_models.dart';
 import '../core/updater.dart';
 import '../core/url_safety.dart';
 import '../platform/fcm_service.dart';
@@ -387,14 +388,22 @@ class IntelWorkspaceStore extends ChangeNotifier {
   int _wsGen = 0;
   int _lastEventId = 0;
   final Set<int> _notifiedIds = <int>{};
+  final Set<String> _notifiedQuantIntentIds = <String>{};
   String? _pendingEventCode;
+  String? _pendingQuantIntentId;
   bool _disposed = false;
 
   /// Hook invoked by notification taps so Desktop/Mobile shells can navigate/open detail.
   void Function(IntelEvent ev)? onNotificationEventOpened;
 
+  /// Hook invoked when a new pending quant OrderIntent arrives or is tapped from a notification.
+  void Function(QuantOrderIntent intent)? onQuantIntentReceived;
+
   /// Optional hook invoked when auth expires or logs out to surface a toast/snackbar.
   void Function(String message)? onSystemMessage;
+
+  @visibleForTesting
+  bool suppressNativeNotifications = false;
 
   @visibleForTesting
   bool? androidPlatformOverride;
@@ -662,7 +671,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     if (Platform.isWindows) {
       await WindowsTrayController.instance.init(onTest: fireTestNotification);
     }
-    await NativeNotifier.instance.init(onTap: (code) => openEventByCode(code));
+    await NativeNotifier.instance.init(onTap: handleNotificationPayload);
 
     if (Platform.isAndroid) {
       detectedRefreshHz = await NativeNotifier.instance.setAndroidHighRefreshRate(highFpsMotion);
@@ -673,8 +682,14 @@ class IntelWorkspaceStore extends ChangeNotifier {
           syncDeviceToServer();
           _safeNotify();
         },
-        onEventTap: (code) => openEventByCode(code),
+        onEventTap: handleNotificationPayload,
         onForegroundMessage: (msg) {
+          if (msg.data['event_type']?.toString() == 'quant.intent') {
+            if (!wsConnected) {
+              unawaited(capital.refreshQuantSilent());
+            }
+            return;
+          }
           final code = msg.data['event_code']?.toString() ?? '';
           if (code == 'EVT-FCM-TEST') {
             NativeNotifier.instance.showBreakingAlert(IntelEvent(
@@ -1071,6 +1086,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
     summaryExpandedById.clear();
     drillStack.clear();
     _notifiedIds.clear();
+    _notifiedQuantIntentIds.clear();
+    _pendingQuantIntentId = null;
     _lastEventId = 0;
     loadedFirsthandOnce = false;
     loadedArchiveOnce = false;
@@ -1138,6 +1155,11 @@ class IntelWorkspaceStore extends ChangeNotifier {
     if (pending != null && pending.isNotEmpty) {
       _pendingEventCode = null;
       unawaited(openEventByCode(pending));
+    }
+    final pendingIntent = _pendingQuantIntentId;
+    if (pendingIntent != null && pendingIntent.isNotEmpty) {
+      _pendingQuantIntentId = null;
+      unawaited(openQuantIntentById(pendingIntent));
     }
   }
 
@@ -1377,11 +1399,40 @@ class IntelWorkspaceStore extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void markQuantIntentNotified(String intentId) {
+    final cleanId = intentId.trim();
+    if (cleanId.isEmpty) return;
+    _notifiedQuantIntentIds.add(cleanId);
+    if (_notifiedQuantIntentIds.length > 200) {
+      final dropCount = _notifiedQuantIntentIds.length - 100;
+      _notifiedQuantIntentIds.removeAll(_notifiedQuantIntentIds.take(dropCount).toList());
+    }
+  }
+
   @visibleForTesting
   void handleRawStreamMessage(Map<String, dynamic> msg) {
     final type = msg['type'] as String? ?? '';
     if (type == 'quant_intent') {
       unawaited(capital.refreshQuantSilent());
+      final rawPayload = msg['payload'];
+      if (rawPayload is Map<String, dynamic>) {
+        final intent = QuantOrderIntent.fromJson(rawPayload);
+        final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final isPending = intent.status.toUpperCase() == 'PENDING';
+        final notExpired = intent.expiresAt <= 0 || intent.expiresAt > nowUnix;
+        if (intent.intentId.isNotEmpty &&
+            isPending &&
+            notExpired &&
+            !_notifiedQuantIntentIds.contains(intent.intentId)) {
+          markQuantIntentNotified(intent.intentId);
+          if (!suppressNativeNotifications) {
+            if (Platform.isWindows || (_isAndroidPlatform && !appInForeground)) {
+              unawaited(NativeNotifier.instance.showQuantIntentAlert(intent));
+            }
+          }
+          onQuantIntentReceived?.call(intent);
+        }
+      }
       return;
     }
     if (msg['event'] is Map<String, dynamic>) {
@@ -1670,6 +1721,50 @@ class IntelWorkspaceStore extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // Selection, Detail, Optimistic Bookmark, Entity Drill-Down & Per-Event AI
   // ---------------------------------------------------------------------------
+
+  Future<void> handleNotificationPayload(String payload) async {
+    final clean = payload.trim();
+    if (clean.isEmpty) return;
+    if (clean.startsWith(NativeNotifier.quantIntentPayloadPrefix)) {
+      await openQuantIntentById(clean.substring(NativeNotifier.quantIntentPayloadPrefix.length));
+      return;
+    }
+    await openEventByCode(clean);
+  }
+
+  Future<void> openQuantIntentById(String intentId) async {
+    final cleanId = intentId.trim();
+    if (cleanId.isEmpty) return;
+    if (Platform.isWindows) {
+      await WindowsTrayController.instance.showMainWindow();
+    }
+    if (!authenticated || !sessionReady) {
+      _pendingQuantIntentId = cleanId;
+      return;
+    }
+    setNavIndex(1);
+    await capital.setTab(CapitalMarketTab.quant);
+    await capital.refreshQuantSilent();
+    if (capital.quantPlatform == null && api.baseUrl.trim().isNotEmpty) {
+      await capital.refreshActive(includeOverview: false);
+    }
+    if (_disposed || !authenticated || !sessionReady) return;
+    QuantOrderIntent? matched;
+    for (final it in capital.quantPlatform?.pendingIntents ?? const <QuantOrderIntent>[]) {
+      if (it.intentId == cleanId) {
+        matched = it;
+        break;
+      }
+    }
+    if (matched != null) {
+      if (matched.market.isNotEmpty) {
+        capital.setQuantMarket(matched.market);
+      }
+      onQuantIntentReceived?.call(matched);
+    } else {
+      onSystemMessage?.call('该下单审批单已处理或已超过 5 分钟有效期');
+    }
+  }
 
   Future<void> openEventByCode(String code) async {
     final cleanCode = code.trim();

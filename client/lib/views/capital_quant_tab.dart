@@ -8,6 +8,7 @@ import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../state/capital_store.dart';
+import '../widgets/quant_approval_popup.dart';
 import '../widgets/quant_connectors_dialog.dart';
 import '../widgets/quant_market_quote_card.dart';
 import '../widgets/quant_platform_cards.dart';
@@ -321,6 +322,15 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         rationale: rationale,
       );
       widget.onShowToast('已生成 5m TTL 审批单：${created.symbol} 数量 ${created.qty}');
+      if (mounted) {
+        unawaited(showQuantIntentApprovalPopup(
+          context: context,
+          capital: widget.capital,
+          intent: created,
+          isDesktop: widget.isDesktop,
+          onShowToast: widget.onShowToast,
+        ));
+      }
     } catch (e) {
       widget.onShowToast('风控护栏拦截：$e');
     }
@@ -338,6 +348,15 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         rationale: '手动平仓提案 (${pos.symbol})',
       );
       widget.onShowToast('已生成平仓审批单：${created.symbol} 数量 ${created.qty}');
+      if (mounted) {
+        unawaited(showQuantIntentApprovalPopup(
+          context: context,
+          capital: widget.capital,
+          intent: created,
+          isDesktop: widget.isDesktop,
+          onShowToast: widget.onShowToast,
+        ));
+      }
     } catch (e) {
       widget.onShowToast('平仓风控拦截：$e');
     }

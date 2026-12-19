@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"intel-hub/internal/config"
+	"intel-hub/internal/ledger"
 	"intel-hub/internal/model"
 )
 
@@ -153,6 +154,62 @@ func (f *FeishuNotifier) SendDigestCard(ctx context.Context, d model.DailyDigest
 			},
 		},
 		"elements": elements,
+	}
+	if strings.TrimSpace(f.cfg.FeishuWebhook) != "" {
+		return f.sendWebhook(ctx, card)
+	}
+	_, err := f.sendAppMessage(ctx, card)
+	return err
+}
+
+// SendQuantIntentCard pushes a pending 5m TTL OrderIntent approval reminder card to Feishu.
+func (f *FeishuNotifier) SendQuantIntentCard(ctx context.Context, it ledger.OrderIntent) error {
+	if !f.Enabled() || strings.TrimSpace(it.IntentID) == "" {
+		return nil
+	}
+	expireStr := "5 分钟后过期"
+	if it.ExpiresAt > 0 {
+		expireStr = time.Unix(it.ExpiresAt, 0).In(shanghaiLoc).Format("15:04:05") + " 过期"
+	}
+	lines := []string{
+		fmt.Sprintf("**标的**：`%s`（%s · %s）", it.Symbol, it.Market, it.AccountID),
+		fmt.Sprintf("**方向 / 数量**：**%s** %.4g", it.Side, it.Qty),
+		fmt.Sprintf("**参考价 / 限价**：%.2f / %.2f", it.RefPrice, it.LimitPrice),
+	}
+	if it.StopLoss > 0 {
+		lines = append(lines, fmt.Sprintf("**硬止损**：%.2f", it.StopLoss))
+	}
+	if it.RiskPct > 0 {
+		lines = append(lines, fmt.Sprintf("**风险占比**：%.2f%%（滑点护栏 %.1f%%）", it.RiskPct, it.MaxSlippagePct))
+	}
+	lines = append(lines, fmt.Sprintf("**有效期**：%s（5 分钟有效）", expireStr))
+	if r := strings.TrimSpace(it.Rationale); r != "" {
+		lines = append(lines, fmt.Sprintf("**触发理由**：%s", truncateRunes(r, 200)))
+	}
+	card := map[string]any{
+		"config": map[string]any{"wide_screen_mode": true},
+		"header": map[string]any{
+			"template": "orange",
+			"title": map[string]any{
+				"tag":     "plain_text",
+				"content": fmt.Sprintf("⚡ 待审批下单 · %s %s", it.Side, it.Symbol),
+			},
+		},
+		"elements": []any{
+			map[string]any{
+				"tag":     "markdown",
+				"content": strings.Join(lines, "\n"),
+			},
+			map[string]any{
+				"tag": "note",
+				"elements": []any{
+					map[string]any{
+						"tag":     "plain_text",
+						"content": fmt.Sprintf("请前往 Windows / Android 客户端及时批准或拒绝 · %s", it.IntentID),
+					},
+				},
+			},
+		},
 	}
 	if strings.TrimSpace(f.cfg.FeishuWebhook) != "" {
 		return f.sendWebhook(ctx, card)

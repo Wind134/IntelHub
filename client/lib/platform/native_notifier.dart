@@ -6,6 +6,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:local_notifier/local_notifier.dart';
 
 import '../core/models.dart';
+import '../core/quant_models.dart';
 
 /// Unified native OS notification & ColorOS 17 background keep-alive bridge:
 /// - Windows: WinRT Native Toast Notifications (with sound & click callback)
@@ -16,6 +17,7 @@ class NativeNotifier {
   static final NativeNotifier instance = NativeNotifier._();
 
   static const MethodChannel _nativeChannel = MethodChannel('io.intelhub.client/native');
+  static const String quantIntentPayloadPrefix = 'quant_intent:';
   final FlutterLocalNotificationsPlugin _androidPlugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
   void Function(String eventCode)? onNotificationTap;
@@ -261,6 +263,65 @@ class NativeNotifier {
       }
     } catch (e) {
       debugPrint('[NativeNotifier] showBreakingAlert error: $e');
+    }
+  }
+
+  /// Displays a high-priority Windows toast / Android heads-up notification for a pending 5m TTL OrderIntent.
+  Future<void> showQuantIntentAlert(QuantOrderIntent intent) async {
+    if (intent.intentId.trim().isEmpty) return;
+    if (!_initialized) {
+      await init(onTap: onNotificationTap);
+    }
+    final payload = '$quantIntentPayloadPrefix${intent.intentId}';
+    final title = '⚡ 待审批下单 · ${intent.side} ${intent.symbol}';
+    final parts = <String>[
+      if (intent.accountId.isNotEmpty) intent.accountId,
+      '数量 ${intent.qty}',
+      '参考价 ${intent.refPrice.toStringAsFixed(2)}',
+      if (intent.stopLoss > 0) '止损 ${intent.stopLoss.toStringAsFixed(2)}',
+      '5分钟有效',
+    ];
+    var body = parts.join(' · ');
+    final rationale = intent.rationale.trim();
+    if (rationale.isNotEmpty) {
+      final clipped = rationale.length > 80 ? '${rationale.substring(0, 80)}…' : rationale;
+      body = '$body | $clipped';
+    }
+
+    try {
+      if (Platform.isWindows) {
+        final n = LocalNotification(
+          identifier: 'quant_${intent.intentId}',
+          title: title,
+          body: body,
+        );
+        n.onClick = () => onNotificationTap?.call(payload);
+        await n.show();
+      } else if (Platform.isAndroid) {
+        final details = NotificationDetails(
+          android: AndroidNotificationDetails(
+            'intel_critical',
+            '特急突发红警 (9-10分)',
+            icon: 'ic_stat_intel',
+            tag: 'quant:${intent.intentId}',
+            importance: Importance.max,
+            priority: Priority.max,
+            visibility: NotificationVisibility.public,
+            styleInformation: BigTextStyleInformation(body),
+            category: AndroidNotificationCategory.alarm,
+            ticker: title,
+          ),
+        );
+        await _androidPlugin.show(
+          0,
+          title,
+          body,
+          details,
+          payload: payload,
+        );
+      }
+    } catch (e) {
+      debugPrint('[NativeNotifier] showQuantIntentAlert error: $e');
     }
   }
 }

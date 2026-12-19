@@ -110,16 +110,12 @@ class FcmService {
       });
 
       final initialMsg = await messaging.getInitialMessage();
-      final initialCode = initialMsg?.data['event_code']?.toString() ?? '';
-      if (initialCode.isNotEmpty && initialCode != 'EVT-FCM-TEST') {
-        onEventTap(initialCode);
+      if (initialMsg != null) {
+        _dispatchTap(initialMsg.data, onEventTap);
       }
 
       _openSub = FirebaseMessaging.onMessageOpenedApp.listen((msg) {
-        final code = msg.data['event_code']?.toString() ?? '';
-        if (code.isNotEmpty && code != 'EVT-FCM-TEST') {
-          onEventTap(code);
-        }
+        _dispatchTap(msg.data, onEventTap);
       });
 
       _fgSub = FirebaseMessaging.onMessage.listen((msg) {
@@ -191,6 +187,18 @@ class FcmService {
     }
     final short = msg.length > 90 ? '${msg.substring(0, 90)}…' : msg;
     return 'FCM 获取失败：$short';
+  }
+
+  static void _dispatchTap(Map<String, dynamic> data, void Function(String payload) onEventTap) {
+    final intentId = data['quant_intent_id']?.toString().trim() ?? '';
+    if (intentId.isNotEmpty) {
+      onEventTap('quant_intent:$intentId');
+      return;
+    }
+    final code = data['event_code']?.toString() ?? '';
+    if (code.isNotEmpty && code != 'EVT-FCM-TEST') {
+      onEventTap(code);
+    }
   }
 
   Future<void> dispose() async {

@@ -9,6 +9,7 @@ import 'package:intel_hub_client/core/quant_models.dart';
 import 'package:intel_hub_client/state/capital_store.dart';
 import 'package:intel_hub_client/state/workspace_store.dart';
 import 'package:intel_hub_client/views/capital_quant_tab.dart';
+import 'package:intel_hub_client/widgets/quant_approval_popup.dart';
 import 'package:intel_hub_client/widgets/quant_connectors_dialog.dart';
 import 'package:intel_hub_client/widgets/quant_market_quote_card.dart';
 import 'package:intel_hub_client/widgets/quant_platform_cards.dart';
@@ -700,12 +701,238 @@ void main() {
     expect(find.textContaining('同步订阅成功：已下发 2 个港美股标的'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('IntelWorkspaceStore parses, deduplicates, and filters incoming quant_intent messages', () {
+    final spyApi = _SpyQuantApiClient();
+    final store = IntelWorkspaceStore(apiClient: spyApi)..suppressNativeNotifications = true;
+    final received = <QuantOrderIntent>[];
+    store.onQuantIntentReceived = received.add;
+    addTearDown(store.dispose);
+
+    final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 300;
+    final pendingPayload = {
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-WS-1',
+        'account_id': 'cn_shadow',
+        'symbol': 'CN:600519.SH',
+        'market': 'CN',
+        'side': 'BUY',
+        'qty': 100,
+        'ref_price': 1520.0,
+        'limit_price': 1523.0,
+        'stop_loss': 1495.0,
+        'status': 'PENDING',
+        'expires_at': futureExp,
+      },
+    };
+
+    store.handleRawStreamMessage(pendingPayload);
+    store.handleRawStreamMessage(pendingPayload); // duplicate
+    store.handleRawStreamMessage({
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-WS-FILLED',
+        'symbol': 'US:AAPL.US',
+        'status': 'FILLED',
+        'expires_at': futureExp,
+      },
+    });
+    store.handleRawStreamMessage({
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-WS-EXP',
+        'symbol': 'US:NVDA.US',
+        'status': 'PENDING',
+        'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 10,
+      },
+    });
+
+    expect(received.length, 1);
+    expect(received.single.intentId, 'INT-WS-1');
+    expect(received.single.symbol, 'CN:600519.SH');
+  });
+
+  testWidgets('QuantApprovalPopup renders cleanly on desktop and 360dp Android and supports approve/reject/errors',
+      (tester) async {
+    const fixedNow = 10000;
+    final spyApi = _SpyQuantApiClient();
+    final capital = CapitalStore(spyApi);
+    addTearDown(capital.dispose);
+
+    // 1. Desktop flow: inline error then approve
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    spyApi.approveError = '滑点超出护栏 1.0%';
+    final toasts = <String>[];
+    final intent = QuantOrderIntent(
+      intentId: 'INT-POP-1',
+      accountId: 'futu_sim',
+      symbol: 'US:AAPL.US',
+      market: 'US',
+      side: 'BUY',
+      qty: 10,
+      refPrice: 215.0,
+      limitPrice: 215.5,
+      stopLoss: 210.0,
+      riskPct: 0.75,
+      status: 'PENDING',
+      rationale: '多周期共振突破确认',
+      expiresAt: fixedNow + 185,
+    );
+
+    late BuildContext hostCtx;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Builder(builder: (ctx) {
+            hostCtx = ctx;
+            return const SizedBox.expand();
+          }),
+        ),
+      ),
+    );
+
+    showQuantIntentApprovalPopup(
+      context: hostCtx,
+      capital: capital,
+      intent: intent,
+      isDesktop: true,
+      nowUnixProvider: () => fixedNow,
+      onShowToast: (msg, {actionLabel, onAction}) => toasts.add(msg),
+      onOpenQuantTab: () {},
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('待人工审批下单'), findsOneWidget);
+    expect(find.text('剩余 03:05'), findsOneWidget);
+    expect(find.text('US:AAPL.US'), findsOneWidget);
+
+    await tester.tap(find.text('立即批准下单'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('滑点超出护栏 1.0%'), findsOneWidget);
+
+    spyApi.approveError = null;
+    await tester.tap(find.text('立即批准下单'));
+    await tester.pumpAndSettle();
+    expect(spyApi.approvedIds, ['INT-POP-1']);
+    expect(toasts.last, contains('已批准并执行'));
+
+    // 2. Narrow 360dp Android bottom sheet: reject action + zero overflow
+    tester.view.physicalSize = const Size(360, 780);
+    final mobileIntent = QuantOrderIntent(
+      intentId: 'INT-POP-2',
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      side: 'SELL',
+      qty: 100,
+      refPrice: 1520.0,
+      limitPrice: 1518.0,
+      stopLoss: 0,
+      status: 'PENDING',
+      rationale: '移动端窄屏平仓测试理由文案验证是否正常换行且无溢出',
+      expiresAt: fixedNow + 90,
+    );
+    showQuantIntentApprovalPopup(
+      context: hostCtx,
+      capital: capital,
+      intent: mobileIntent,
+      isDesktop: false,
+      nowUnixProvider: () => fixedNow,
+      onShowToast: (msg, {actionLabel, onAction}) => toasts.add(msg),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('剩余 01:30'), findsOneWidget);
+    await tester.tap(find.text('拒绝'));
+    await tester.pumpAndSettle();
+    expect(spyApi.rejectedIds, ['INT-POP-2']);
+    expect(toasts.last, contains('已拒绝下单意图'));
+
+    // 3. Expired intent locks approve button
+    final expiredIntent = QuantOrderIntent(
+      intentId: 'INT-POP-3',
+      accountId: 'okx_paper',
+      symbol: 'CRYPTO:BTC/USDT',
+      market: 'CRYPTO',
+      side: 'BUY',
+      qty: 0.1,
+      refPrice: 95000.0,
+      limitPrice: 95100.0,
+      stopLoss: 93000.0,
+      status: 'PENDING',
+      expiresAt: fixedNow - 5,
+    );
+    showQuantIntentApprovalPopup(
+      context: hostCtx,
+      capital: capital,
+      intent: expiredIntent,
+      isDesktop: false,
+      nowUnixProvider: () => fixedNow,
+      onShowToast: (msg, {actionLabel, onAction}) => toasts.add(msg),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('TTL 已过期'), findsOneWidget);
+    expect(find.text('已过期'), findsOneWidget);
+    await tester.tap(find.text('稍后处理'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _SpyQuantApiClient extends IntelApiClient {
   _SpyQuantApiClient() : super(baseUrl: 'https://example.invalid', apiToken: 'tok');
 
   int quantOverviewCalls = 0;
+  String? approveError;
+  final List<String> approvedIds = [];
+  final List<String> rejectedIds = [];
+
+  @override
+  Future<QuantOrderIntent> approveOrderIntent(String intentId, {double? currentPrice}) async {
+    if (approveError != null) {
+      throw Exception(approveError);
+    }
+    approvedIds.add(intentId);
+    return QuantOrderIntent(
+      intentId: intentId,
+      accountId: 'futu_sim',
+      symbol: 'US:AAPL.US',
+      market: 'US',
+      side: 'BUY',
+      qty: 10,
+      refPrice: 215,
+      limitPrice: 215.5,
+      stopLoss: 210,
+      status: 'FILLED',
+      expiresAt: 0,
+    );
+  }
+
+  @override
+  Future<QuantOrderIntent> rejectOrderIntent(String intentId, {String reason = ''}) async {
+    rejectedIds.add(intentId);
+    return QuantOrderIntent(
+      intentId: intentId,
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      side: 'SELL',
+      qty: 100,
+      refPrice: 1520,
+      limitPrice: 1518,
+      stopLoss: 0,
+      status: 'REJECTED',
+      expiresAt: 0,
+    );
+  }
 
   @override
   Future<QuantOverviewPayload> fetchQuantOverview() async {

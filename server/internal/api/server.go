@@ -148,16 +148,42 @@ func (s *Server) SetQuantConnectors(m *quant.ConnectorManager) {
 	s.quantConnectors = m
 }
 
-// BroadcastQuantIntent notifies connected WebSocket clients of a newly generated OrderIntent.
+// BroadcastQuantIntent notifies connected WebSocket clients of a newly generated OrderIntent
+// and dispatches async Feishu + Android FCM push alerts for PENDING intents on the primary node.
 func (s *Server) BroadcastQuantIntent(it ledger.OrderIntent) {
-	if s.hub == nil {
+	if s.hub != nil {
+		s.hub.Broadcast(model.StreamMessage{
+			Type:    "quant_intent",
+			Payload: it,
+			SentAt:  time.Now().Unix(),
+		})
+	}
+	if s.cfg == nil || s.cfg.IsStandby() || !strings.EqualFold(it.Status, "PENDING") || strings.TrimSpace(it.IntentID) == "" {
 		return
 	}
-	s.hub.Broadcast(model.StreamMessage{
-		Type:    "quant_intent",
-		Payload: it,
-		SentAt:  time.Now().Unix(),
-	})
+	intent := it
+	if s.feishu != nil && s.feishu.Enabled() && s.GetNotificationPolicy().EnableFeishu {
+		s.trackGo(func() {
+			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := s.feishu.SendQuantIntentCard(nctx, intent); err != nil {
+				log.Printf("[feishu:quant_intent] intent=%s err=%v", intent.IntentID, err)
+			}
+		})
+	}
+	if s.fcm != nil && s.fcm.Enabled() && s.store != nil {
+		s.trackGo(func() {
+			nctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			devices, err := s.store.ListFCMDevices(nctx)
+			if err != nil || len(devices) == 0 {
+				return
+			}
+			s.dispatchFCMWithLabel(nctx, "fcm:quant_intent", intent.IntentID, devices, func(c context.Context, d model.ClientDevice) error {
+				return s.fcm.SendQuantIntentToDevice(c, d, intent)
+			})
+		})
+	}
 }
 
 // QuantService returns the underlying quant sidecar policy service.
@@ -407,6 +433,10 @@ func (s *Server) dispatchFCMToDevices(ctx context.Context, tag string, devices [
 }
 
 func (s *Server) dispatchFCMWithSender(ctx context.Context, tag string, devices []model.ClientDevice, ev *model.IntelEvent, sendFn func(context.Context, model.ClientDevice) error) (sent int, pruned int, lastErr error) {
+	return s.dispatchFCMWithLabel(ctx, tag, ev.EventCode, devices, sendFn)
+}
+
+func (s *Server) dispatchFCMWithLabel(ctx context.Context, tag string, label string, devices []model.ClientDevice, sendFn func(context.Context, model.ClientDevice) error) (sent int, pruned int, lastErr error) {
 	if s.fcm == nil || !s.fcm.Enabled() || len(devices) == 0 {
 		return 0, 0, nil
 	}
@@ -445,7 +475,7 @@ func (s *Server) dispatchFCMWithSender(ctx context.Context, tag string, devices 
 		}(dev)
 	}
 	wg.Wait()
-	log.Printf("[%s] event=%s sent=%d/%d pruned=%d", tag, ev.EventCode, sent, len(devices), pruned)
+	log.Printf("[%s] target=%s sent=%d/%d pruned=%d", tag, label, sent, len(devices), pruned)
 	return sent, pruned, lastErr
 }
 
