@@ -1,0 +1,123 @@
+package quant
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"time"
+
+	"intel-hub/internal/market"
+)
+
+func TestBarFeederParsersAndFallback(t *testing.T) {
+	// 1. Yahoo ticker mapping
+	if got := ToYahooTicker("CN:600519.SH"); got != "600519.SS" {
+		t.Fatalf("CN SH ticker = %s", got)
+	}
+	if got := ToYahooTicker("HK:00700.HK"); got != "0700.HK" {
+		t.Fatalf("HK ticker = %s", got)
+	}
+	if got := ToYahooTicker("US:AAPL.US"); got != "AAPL" {
+		t.Fatalf("US ticker = %s", got)
+	}
+
+	// 2. OKX candles (skips unclosed confirm="0", reverses to ascending)
+	okxJSON := []byte(`{"code":"0","data":[
+		["1797661860000","101","102","100","101.5","5","500","500","0"],
+		["1797661800000","100","101","99","100.5","10","1000","1000","1"],
+		["1797661740000","99","100","98","100","8","800","800","1"]
+	]}`)
+	okxBars, err := ParseOKXCandles("CRYPTO:BTC/USDT", okxJSON)
+	if err != nil || len(okxBars) != 2 {
+		t.Fatalf("ParseOKXCandles got %d bars err=%v", len(okxBars), err)
+	}
+	if okxBars[0].CloseTimeMS >= okxBars[1].CloseTimeMS || okxBars[0].Adjusted {
+		t.Fatalf("expected ascending unadjusted OKX bars: %+v", okxBars)
+	}
+
+	// 3. Tencent m1 OCHL order + UTC+8 conversion
+	txJSON := []byte(`{"code":0,"data":{"sh600519":{"m1":[
+		["202612181500","1520.98","1516.44","1520.98","1516.44","2283.00",{},"1.83"]
+	]}}}`)
+	txBars, err := ParseTencentM1("CN:600519.SH", "sh600519", txJSON)
+	if err != nil || len(txBars) != 1 {
+		t.Fatalf("ParseTencentM1 got %d bars err=%v", len(txBars), err)
+	}
+	wantUTC := time.Date(2026, 12, 18, 7, 0, 0, 0, time.UTC).UnixMilli() // 15:00 CST -> 07:00 UTC
+	if txBars[0].CloseTimeMS != wantUTC || txBars[0].Open != 1520.98 || txBars[0].Close != 1516.44 {
+		t.Fatalf("unexpected Tencent bar: %+v (want ts=%d)", txBars[0], wantUTC)
+	}
+
+	// 4. Binance Vision fallback when OKX returns 500
+	okxDown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	defer okxDown.Close()
+	bnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[[1797661680000,"100","102","99","101","10",1797661739999,"1000"]]`))
+	}))
+	defer bnSrv.Close()
+
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	bs := market.NewBarStore(200, cal)
+	gw := NewGateway(nil, nil, fg, bs, cal)
+	feeder := NewBarFeeder(gw)
+	feeder.okxBaseURL = okxDown.URL
+	feeder.binanceBaseURL = bnSrv.URL
+
+	n, err := feeder.WarmSymbol(context.Background(), "CRYPTO:BTC/USDT")
+	if err != nil || n != 1 {
+		t.Fatalf("expected Binance fallback 1 bar, got n=%d err=%v", n, err)
+	}
+	if st := fg.Evaluate(market.MarketCrypto); st.Status != "FRESH" {
+		t.Fatalf("expected CRYPTO FRESH after live warmup, got %+v", st)
+	}
+
+	// 5. External sidecar priority guard: fresh Futu bar blocks feeder overwrite.
+	now := time.Now()
+	_ = bs.IngestBar(market.Bar{
+		Symbol: "HK:00700.HK", Timeframe: "1m", CloseTimeMS: now.UnixMilli(),
+		Open: 400, High: 401, Low: 399, Close: 400.5, Volume: 100, Source: "futu",
+	})
+	if !feeder.hasFreshExternalBar("HK:00700.HK", now) {
+		t.Fatalf("expected hasFreshExternalBar true for fresh futu bar")
+	}
+}
+
+func TestLiveBarFeederDataVerification(t *testing.T) {
+	if os.Getenv("INTELHUB_LIVE_DATA_VERIFY") != "1" {
+		t.Skip("set INTELHUB_LIVE_DATA_VERIFY=1 to run live upstream data verification")
+	}
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	bs := market.NewBarStore(market.DefaultRingCapacity, cal)
+	gw := NewGateway(nil, nil, fg, bs, cal)
+	feeder := NewBarFeeder(gw)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	results := feeder.WarmAll(ctx)
+	for _, sym := range CorePresetSymbols() {
+		n := results[sym]
+		if n == 0 {
+			t.Errorf("symbol %s returned 0 bars", sym)
+			continue
+		}
+		rep, err := market.AnalyzeResonance(bs, sym)
+		if err != nil {
+			t.Errorf("AnalyzeResonance(%s) error: %v", sym, err)
+			continue
+		}
+		if rep.LatestClose <= 0 {
+			t.Errorf("symbol %s latest_close invalid: %.4f", sym, rep.LatestClose)
+		}
+		t.Logf("OK %-15s bars=%4d close=%10.3f 5m=%3d 30m=%3d 1d=%2d ATR=%7.3f ADX=%5.1f score=%3d",
+			sym, n, rep.LatestClose, rep.BarsCount5m, rep.BarsCount30m, rep.BarsCount1d, rep.ATR, rep.ADX, rep.Score)
+	}
+	if st := fg.Evaluate(market.MarketCrypto); st.Status != "FRESH" {
+		t.Fatalf("expected live CRYPTO FRESH, got %+v", st)
+	}
+}

@@ -67,6 +67,7 @@ type Server struct {
 	quantSvc             *quant.Service
 	quantGw              *quant.Gateway
 	quantReconciler      *quant.Reconciler
+	barFeeder            *quant.BarFeeder
 	onStockWatchChanged  func(context.Context)
 	wg                   sync.WaitGroup
 }
@@ -128,6 +129,11 @@ func (s *Server) SetQuantGateway(gw *quant.Gateway) {
 // SetQuantReconciler attaches the 5-minute position/equity reconciler.
 func (s *Server) SetQuantReconciler(r *quant.Reconciler) {
 	s.quantReconciler = r
+}
+
+// SetBarFeeder attaches the built-in four-market OHLCV feeder for on-demand symbol warmup.
+func (s *Server) SetBarFeeder(f *quant.BarFeeder) {
+	s.barFeeder = f
 }
 
 // QuantService returns the underlying quant sidecar policy service.
@@ -1803,6 +1809,7 @@ func writeQuantDomainErrorWithIntent(w http.ResponseWriter, err error, intent le
 		errors.Is(err, quant.ErrReverseConflict),
 		errors.Is(err, quant.ErrSlippageExceeded),
 		errors.Is(err, quant.ErrMarketPriceStale),
+		errors.Is(err, quant.ErrInsufficientCash),
 		errors.Is(err, quant.ErrTrdEnvMismatch),
 		errors.Is(err, quant.ErrRegimeExposureCap),
 		errors.Is(err, quant.ErrSectorCrowded),
@@ -1874,6 +1881,11 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
+	if len(s.quantGw.Bars().ListBars(symbol, 1)) == 0 && s.barFeeder != nil {
+		wctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		_, _ = s.barFeeder.WarmSymbol(wctx, symbol)
+		cancel()
+	}
 	bars, err := s.quantGw.Bars().Synthesize(symbol, tf)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1907,6 +1919,11 @@ func (s *Server) handleQuantResonance(w http.ResponseWriter, r *http.Request) {
 	if symbol == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
 		return
+	}
+	if len(s.quantGw.Bars().ListBars(symbol, 1)) == 0 && s.barFeeder != nil {
+		wctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		_, _ = s.barFeeder.WarmSymbol(wctx, symbol)
+		cancel()
 	}
 	rep, err := market.AnalyzeResonance(s.quantGw.Bars(), symbol)
 	if err != nil {

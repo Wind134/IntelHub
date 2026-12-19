@@ -44,8 +44,13 @@ type OrderIntent struct {
 	ExpectedTrdEnv string        `json:"expected_trd_env"`
 	RiskAmountBase float64       `json:"risk_amount_base"`
 	RiskPct        float64       `json:"risk_pct"`
-	Status         string        `json:"status"` // PENDING | APPROVED | FILLED | REJECTED | EXPIRED
-	Rationale      string        `json:"rationale,omitempty"`
+	Status          string        `json:"status"` // PENDING | APPROVED | SUBMITTED | PARTIALLY_FILLED | FILLED | CANCELLED | REJECTED | EXPIRED
+	BrokerOrderID   string        `json:"broker_order_id,omitempty"`
+	FilledQty       float64       `json:"filled_qty"`
+	AvgFillPrice    float64       `json:"avg_fill_price"`
+	IsEmergencyExit bool          `json:"is_emergency_exit"`
+	Mode            string        `json:"mode,omitempty"` // LIVE | SIMULATE | PAPER | OFFLINE_SIM
+	Rationale       string        `json:"rationale,omitempty"`
 	RejectReason   string        `json:"reject_reason,omitempty"`
 	ExpiresAt      int64         `json:"expires_at"`
 	CreatedAt      int64         `json:"created_at"`

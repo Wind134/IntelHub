@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,9 @@ func (m *mockBrokerAdapter) LiveMode(_ context.Context) (bool, string, error) {
 func (m *mockBrokerAdapter) SubmitLimitOrder(_ context.Context, intent ledger.OrderIntent) (string, error) {
 	m.submitted = append(m.submitted, intent)
 	return "ORD-MOCK-1", nil
+}
+func (m *mockBrokerAdapter) FetchOrderStatus(_ context.Context, brokerOrderID string) (OrderExecutionStatus, error) {
+	return OrderExecutionStatus{BrokerOrderID: brokerOrderID, Status: "SUBMITTED"}, nil
 }
 func (m *mockBrokerAdapter) CancelAllOrders(_ context.Context) error {
 	m.canceled = true
@@ -161,7 +165,7 @@ func TestPhase0SafetyGatesAndHardThresholds(t *testing.T) {
 	}
 
 	// 6. A-share T+1 rule check
-	if err := CheckCNTradingRules("SELL", "2026-12-18", "2026-12-18", 10.0, 10.1); !errors.Is(err, ErrAShareTPlusOne) {
+	if err := CheckCNTradingRules("CN:600519.SH", "SELL", "2026-12-18", "2026-12-18", 10.0, 10.1, false); !errors.Is(err, ErrAShareTPlusOne) {
 		t.Fatalf("expected ErrAShareTPlusOne, got %v", err)
 	}
 }
@@ -394,5 +398,179 @@ func TestApproveIntentUsesLatestBarSlippageAndLotSafety(t *testing.T) {
 	}
 	if int(cnIt.Qty)%100 != 0 || cnIt.Qty < 100 {
 		t.Fatalf("expected CN qty multiple of 100 board lot, got %.2f", cnIt.Qty)
+	}
+}
+
+func TestPR1EmergencyExitOfflineSimRiskPersistOverdraftAndCNLimits(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 18, 14, 35, 0, 0, time.UTC)
+	gw, led, fg, svc, st := setupPhase0Gateway(t, now)
+	fg.RecordTick(market.MarketUS, "US:AAPL.US", now.Add(-5*time.Second))
+
+	// #2: KillSwitchActive & ReconcileFrozen block BUY and non-emergency SELL, allow emergency SELL.
+	_ = led.UpsertPosition(ctx, ledger.Position{
+		AccountID:    "futu_sim",
+		Symbol:       "US:AAPL.US",
+		Market:       market.MarketUS,
+		Side:         "LONG",
+		Qty:          10,
+		AvgCost:      100,
+		OpenedDayKey: "2026-12-17",
+	})
+	_, _ = svc.SetKillSwitch(ctx, true)
+	if _, err := gw.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "futu_sim", Symbol: "US:AAPL.US", Side: "BUY", RefPrice: 100, StopLoss: 98,
+	}); !errors.Is(err, ErrKillSwitchActive) {
+		t.Fatalf("expected ErrKillSwitchActive on BUY, got %v", err)
+	}
+	if _, err := gw.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "futu_sim", Symbol: "US:AAPL.US", Side: "SELL", Qty: 5, RefPrice: 99, IsEmergencyExit: false,
+	}); !errors.Is(err, ErrKillSwitchActive) {
+		t.Fatalf("expected ErrKillSwitchActive on non-emergency SELL, got %v", err)
+	}
+	emgIt, err := gw.ProposeIntent(ctx, ProposeRequest{
+		IntentID: "EMG-KILL-1", AccountID: "futu_sim", Symbol: "US:AAPL.US", Side: "SELL", Qty: 5, RefPrice: 99, IsEmergencyExit: true,
+	})
+	if err != nil {
+		t.Fatalf("expected emergency SELL proposal allowed under kill-switch, got %v", err)
+	}
+	emgFill, err := gw.ApproveIntent(ctx, emgIt.IntentID, 99.0, "tester")
+	if err != nil || emgFill.Status != "FILLED" {
+		t.Fatalf("expected emergency SELL approval FILLED under kill-switch, got status=%s err=%v", emgFill.Status, err)
+	}
+	_, _ = svc.SetKillSwitch(ctx, false)
+
+	// ReconcileFrozen account still allows emergency SELL proposal + approval, blocks BUY.
+	_, _ = led.ReconcileAccount(ctx, "futu_sim", 1.0, map[string]float64{}, 1.0)
+	emgFreeze, err := gw.ProposeIntent(ctx, ProposeRequest{
+		IntentID: "EMG-FRZ-1", AccountID: "futu_sim", Symbol: "US:AAPL.US", Side: "SELL", Qty: 5, RefPrice: 99, IsEmergencyExit: true,
+	})
+	if err != nil {
+		t.Fatalf("expected emergency SELL allowed while frozen, got %v", err)
+	}
+	emgFreezeFill, err := gw.ApproveIntent(ctx, emgFreeze.IntentID, 99.0, "tester")
+	if err != nil || emgFreezeFill.Status != "FILLED" {
+		t.Fatalf("expected emergency SELL approval FILLED while frozen, got status=%s err=%v", emgFreezeFill.Status, err)
+	}
+
+	// #5a: Weekend (CLOSED) allows SIMULATE proposal with Mode=OFFLINE_SIM, rejects REAL with ErrMarketClosed.
+	weekend := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC) // Saturday
+	gwWk, ledWk, fgWk, svcWk, _ := setupPhase0Gateway(t, weekend)
+	_ = fgWk
+	offIt, err := gwWk.ProposeIntent(ctx, ProposeRequest{
+		IntentID: "WK-SIM-1", AccountID: "futu_sim", Symbol: "US:AAPL.US", Side: "BUY", RefPrice: 200, StopLoss: 196,
+	})
+	if err != nil || offIt.Mode != "OFFLINE_SIM" {
+		t.Fatalf("expected weekend SIMULATE intent Mode=OFFLINE_SIM, got mode=%s err=%v", offIt.Mode, err)
+	}
+	_ = ledWk.UpsertAccount(ctx, ledger.Account{
+		AccountID: "futu_real_wk", Broker: "futu", TrdEnv: "REAL", BaseCurrency: "USD", Equity: 50000, Cash: 50000,
+	})
+	_, _ = svcWk.SavePolicy(ctx, RiskPolicy{DryRunOnly: false})
+	gwWk.RegisterAdapter("futu", &mockBrokerAdapter{name: "futu", dryRun: false, trdEnv: "REAL"})
+	if _, err := gwWk.ProposeIntent(ctx, ProposeRequest{
+		IntentID: "WK-REAL-1", AccountID: "futu_real_wk", Symbol: "US:AAPL.US", Side: "BUY", RefPrice: 200, StopLoss: 196,
+	}); !errors.Is(err, market.ErrMarketClosed) {
+		t.Fatalf("expected ErrMarketClosed for weekend REAL account, got %v", err)
+	}
+
+	// #7a: Persisted risk state survives Gateway restart.
+	gw.RecordLossCooldown("CRYPTO:SOL/USDT", 2*24*time.Hour)
+	gw.SetSectorCrowding("MEME", 96.0)
+	gw.SetMarketRegime(market.MarketUS, RegimeExposure{Regime: "WEAK", MaxExposurePct: 0.25})
+	gwRestart := NewGateway(svc, led, fg, market.NewBarStore(100, market.NewCalendar()), market.NewCalendar())
+	gwRestart.SetClock(func() time.Time { return now })
+	fg.RecordTick(market.MarketCrypto, "CRYPTO:SOL/USDT", now)
+	if _, err := gwRestart.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT", Side: "BUY", RefPrice: 100, StopLoss: 95,
+	}); !errors.Is(err, ErrLossCooldown) {
+		t.Fatalf("expected persisted ErrLossCooldown after restart, got %v", err)
+	}
+
+	// #7b: Concurrent SetHASafeMode + ProposeIntent (-race clean) & dual BUY overdraft guard.
+	_ = st
+	_ = ledWk.UpsertAccount(ctx, ledger.Account{
+		AccountID: "cash_guard", Broker: "shadow", TrdEnv: "SIMULATE", BaseCurrency: "USD", Equity: 1000, Cash: 1000,
+	})
+	fgWk.RecordTick(market.MarketCrypto, "CRYPTO:BTC/USDT", weekend)
+	i1, err := gwWk.ProposeIntent(ctx, ProposeRequest{
+		IntentID: "CASH-1", AccountID: "cash_guard", Symbol: "CRYPTO:BTC/USDT", Side: "BUY", RefPrice: 100, StopLoss: 98.9,
+	})
+	if err != nil {
+		t.Fatalf("propose CASH-1: %v", err)
+	}
+	i2, err := gwWk.ProposeIntent(ctx, ProposeRequest{
+		IntentID: "CASH-2", AccountID: "cash_guard", Symbol: "CRYPTO:BTC/USDT", Side: "BUY", RefPrice: 100, StopLoss: 98.9,
+	})
+	if err != nil {
+		t.Fatalf("propose CASH-2: %v", err)
+	}
+	// Shrink cash after proposal so only one order can afford filling.
+	_ = ledWk.UpsertAccount(ctx, ledger.Account{
+		AccountID: "cash_guard", Broker: "shadow", TrdEnv: "SIMULATE", BaseCurrency: "USD", Equity: 1000, Cash: 920,
+	})
+	var wg sync.WaitGroup
+	errsCh := make(chan error, 2)
+	for _, id := range []string{i1.IntentID, i2.IntentID} {
+		wg.Add(1)
+		go func(iid string) {
+			defer wg.Done()
+			_, e := gwWk.ApproveIntent(ctx, iid, 100.0, "race-tester")
+			errsCh <- e
+		}(id)
+	}
+	wg.Wait()
+	close(errsCh)
+	var okCnt, cashErrCnt int
+	for e := range errsCh {
+		if e == nil {
+			okCnt++
+		} else if errors.Is(e, ErrInsufficientCash) {
+			cashErrCnt++
+		} else {
+			t.Fatalf("unexpected concurrent approve err: %v", e)
+		}
+	}
+	if okCnt != 1 || cashErrCnt != 1 {
+		t.Fatalf("expected exactly 1 success and 1 ErrInsufficientCash, got ok=%d cashErr=%d", okCnt, cashErrCnt)
+	}
+	cgAcc, _ := ledWk.GetAccount(ctx, "cash_guard")
+	if cgAcc == nil || cgAcc.Cash < 0 {
+		t.Fatalf("cash went negative: %+v", cgAcc)
+	}
+
+	// Race smoke check on SetHASafeMode + PlatformOverview
+	var rwg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		rwg.Add(2)
+		go func(idx int) {
+			defer rwg.Done()
+			gwWk.SetHASafeMode(idx%2 == 0, "standby-toggle")
+		}(i)
+		go func() {
+			defer rwg.Done()
+			_ = gwWk.PlatformOverview(ctx)
+		}()
+	}
+	rwg.Wait()
+
+	// #8: A-share board-specific price limits (10% main, 20% ChiNext/STAR, 30% BSE, 5% ST).
+	if err := CheckCNTradingRules("CN:600519.SH", "BUY", "", "2026-12-18", 100.0, 110.0, false); !errors.Is(err, ErrLimitLocked) {
+		t.Fatalf("expected 10%% main board limit-up block on 600519.SH, got %v", err)
+	}
+	if err := CheckCNTradingRules("CN:300750.SZ", "BUY", "", "2026-12-18", 100.0, 112.0, false); err != nil {
+		t.Fatalf("expected ChiNext 300750.SZ +12%% BUY allowed (20%% limit), got %v", err)
+	}
+	if err := CheckCNTradingRules("CN:300750.SZ", "SELL", "2026-12-17", "2026-12-18", 100.0, 88.0, false); err != nil {
+		t.Fatalf("expected ChiNext 300750.SZ -12%% SELL allowed (20%% limit), got %v", err)
+	}
+	if err := CheckCNTradingRules("CN:688981.SH", "BUY", "", "2026-12-18", 100.0, 119.9, false); !errors.Is(err, ErrLimitLocked) {
+		t.Fatalf("expected STAR 688981.SH +19.9%% limit-up block, got %v", err)
+	}
+	if err := CheckCNTradingRules("CN:430047.BJ", "BUY", "", "2026-12-18", 100.0, 125.0, false); err != nil {
+		t.Fatalf("expected BSE 430047.BJ +25%% BUY allowed (30%% limit), got %v", err)
+	}
+	if err := CheckCNTradingRules("CN:600519.SH", "BUY", "", "2026-12-18", 100.0, 105.0, true); !errors.Is(err, ErrLimitLocked) {
+		t.Fatalf("expected ST +5%% limit-up block, got %v", err)
 	}
 }
