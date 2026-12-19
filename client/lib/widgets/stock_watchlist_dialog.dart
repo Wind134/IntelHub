@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../mobile/m3_sheets.dart';
 import '../state/workspace_store.dart';
 
@@ -15,13 +16,14 @@ Future<void> showStockWatchlistManager(
   required void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast,
 }) {
   if (isDesktop) {
-    return showDialog<void>(
+    return showIntelDialog<void>(
       context: context,
+      isDesktop: true,
       barrierColor: Colors.black.withValues(alpha: 0.32),
       builder: (_) => _WinStockWatchlistDialog(store: store, onShowToast: onShowToast),
     );
   }
-  return showModalBottomSheet<void>(
+  return showIntelBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,

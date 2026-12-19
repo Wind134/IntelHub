@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/quant_models.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../desktop/winui_controls.dart';
 import '../views/capital_view.dart';
 
@@ -122,7 +123,7 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
       return;
     }
 
-    showModalBottomSheet<void>(
+    showIntelBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: t.layerBg,

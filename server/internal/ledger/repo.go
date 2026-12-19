@@ -616,6 +616,28 @@ func (r *Repo) ListOrderIntents(ctx context.Context, status string, limit int) (
 	return out, rows.Err()
 }
 
+// ListRecentNonPendingIntents returns the most recent executed/rejected/expired order intents.
+func (r *Repo) ListRecentNonPendingIntents(ctx context.Context, limit int) ([]OrderIntent, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	query := `SELECT ` + orderIntentSelectCols + ` FROM q_order_intents WHERE status != 'PENDING' ORDER BY updated_at DESC, created_at DESC LIMIT ?`
+	rows, err := r.st.ReadDB().QueryContext(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OrderIntent
+	for rows.Next() {
+		it, err := scanOrderIntent(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // ListOrderIntentsByStatuses returns intents for accountID matching any status in statuses.
 func (r *Repo) ListOrderIntentsByStatuses(ctx context.Context, accountID string, statuses []string, limit int) ([]OrderIntent, error) {
 	if len(statuses) == 0 {

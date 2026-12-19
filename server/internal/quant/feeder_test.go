@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,5 +264,106 @@ func TestBarFeederEdgeTencentAndWatchlistUniverse(t *testing.T) {
 	feeder.refreshOpenStocks(context.Background())
 	if tushareHits != 0 {
 		t.Fatalf("expected region=us to skip direct Tushare call in refreshOpenStocks, got %d hits", tushareHits)
+	}
+}
+
+func TestBarFeederGetChartBarsCacheAndLiveTailMerge(t *testing.T) {
+	var txHits int
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		txHits++
+		if strings.Contains(r.URL.Path, "fqkline") {
+			_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"day":[["2026-12-17","1500.0","1510.0","1512.0","1498.0","12000"],["2026-12-18","1510.0","1515.0","1520.0","1508.0","15000"]]}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"m30":[["202612181000","1500.0","1508.0","1510.0","1499.0","300"],["202612181030","1508.0","1512.0","1515.0","1507.0","400"]]}}}`))
+	}))
+	defer txSrv.Close()
+
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	bs := market.NewBarStore(market.DefaultRingCapacity, cal)
+	gw := NewGateway(nil, nil, fg, bs, cal)
+	feeder := NewBarFeeder(gw)
+	feeder.SetRegion("cn")
+	feeder.tencentBaseURL = txSrv.URL
+	feeder.yahooBaseURL = txSrv.URL
+
+	// Inject a fresher live 1m bar that synthesizes into 10:30 UTC+8 (02:30 UTC) and overrides close to 1516.44.
+	liveDT := time.Date(2026, 12, 18, 2, 30, 0, 0, time.UTC)
+	_ = bs.IngestBar(market.Bar{
+		Symbol: "CN:600519.SH", Timeframe: "1m", CloseTimeMS: liveDT.UnixMilli(),
+		Open: 1512.0, High: 1517.0, Low: 1511.0, Close: 1516.44, Volume: 20000,
+	})
+
+	bars30, err := feeder.GetChartBars(context.Background(), "CN:600519.SH", "30m", 500)
+	if err != nil || len(bars30) != 2 {
+		t.Fatalf("expected 2 merged 30m bars, got %+v err=%v", bars30, err)
+	}
+	if bars30[len(bars30)-1].Close != 1516.44 {
+		t.Fatalf("expected live tail override close=1516.44, got %.2f", bars30[len(bars30)-1].Close)
+	}
+
+	// Second call must hit cache (txHits stays 1).
+	hitsBefore := txHits
+	if _, err := feeder.GetChartBars(context.Background(), "CN:600519.SH", "30m", 500); err != nil {
+		t.Fatalf("cached GetChartBars failed: %v", err)
+	}
+	if txHits != hitsBefore {
+		t.Fatalf("expected cache hit with no extra HTTP call, before=%d after=%d", hitsBefore, txHits)
+	}
+
+	bars1d, err := feeder.GetChartBars(context.Background(), "CN:600519.SH", "1d", 500)
+	if err != nil || len(bars1d) != 2 {
+		t.Fatalf("expected exactly 2 deduplicated daily bars (live merged into 2026-12-18), got %+v err=%v", bars1d, err)
+	}
+	if bars1d[1].Close != 1516.44 {
+		t.Fatalf("expected merged active daily close=1516.44, got %.2f", bars1d[1].Close)
+	}
+}
+
+func TestChartTimestampAlignmentAndMergeNoDuplicates(t *testing.T) {
+	if got := tencentChartKey("430047.BJ"); got != "bj430047" {
+		t.Fatalf("expected .BJ mapped to bj430047, got %q", got)
+	}
+
+	// Binance .999 aligns to .000 and merges cleanly with Synthesize.
+	openMS := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC).UnixMilli()
+	bnCloseMS := openMS + 5*60_000 - 1
+	bnBody := []byte(`[[` +
+		`1797674400000,"95000","95100","94900","95050","10",` +
+		`1797674699999,"950500",10,"0","0","0"]]`)
+	bnBars, err := parseBinanceKlinesTF("CRYPTO:BTC/USDT", "5m", bnBody, 0)
+	if err != nil || len(bnBars) != 1 {
+		t.Fatalf("parseBinanceKlinesTF failed: %+v err=%v", bnBars, err)
+	}
+	if bnBars[0].CloseTimeMS%1000 != 0 {
+		t.Fatalf("expected Binance closeMS aligned to .000, got %d (ref %d)", bnBars[0].CloseTimeMS, bnCloseMS)
+	}
+
+	// Partial live bar must NOT clobber earlier complete historical bars.
+	cal := market.NewCalendar()
+	h1 := market.Bar{Symbol: "US:AAPL.US", Timeframe: "5m", CloseTimeMS: openMS + 5*60_000, Open: 200, High: 205, Low: 199, Close: 204, Volume: 1000}
+	h2 := market.Bar{Symbol: "US:AAPL.US", Timeframe: "5m", CloseTimeMS: openMS + 10*60_000, Open: 204, High: 206, Low: 203, Close: 205, Volume: 800}
+	l1Partial := market.Bar{Symbol: "US:AAPL.US", Timeframe: "5m", CloseTimeMS: openMS + 5*60_000, Open: 204, High: 204, Low: 204, Close: 204, Volume: 5}
+	l2Active := market.Bar{Symbol: "US:AAPL.US", Timeframe: "5m", CloseTimeMS: openMS + 10*60_000, Open: 205, High: 208, Low: 204, Close: 207, Volume: 900}
+	merged := mergeChartBars(market.MarketUS, "5m", cal, []market.Bar{h1, h2}, []market.Bar{l1Partial, l2Active})
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 merged bars, got %d", len(merged))
+	}
+	if merged[0].Open != 200 || merged[0].Volume != 1000 {
+		t.Fatalf("expected earlier historical bar preserved, got %+v", merged[0])
+	}
+	if merged[1].Open != 204 || merged[1].High != 208 || merged[1].Low != 203 || merged[1].Close != 207 {
+		t.Fatalf("expected rightmost active bar OHLC merged, got %+v", merged[1])
+	}
+
+	// Yahoo intraday timestamp shifts from open time to close time.
+	yhBody := []byte(`{"chart":{"result":[{"timestamp":[1797674400],"indicators":{"quote":[{"open":[200],"high":[202],"low":[199],"close":[201],"volume":[500]}]}}]}}`)
+	yhBars, err := parseYahooChartTF("US:AAPL.US", "5m", yhBody)
+	if err != nil || len(yhBars) != 1 {
+		t.Fatalf("parseYahooChartTF failed: %+v err=%v", yhBars, err)
+	}
+	if yhBars[0].CloseTimeMS != int64(1797674400)*1000+5*60_000 {
+		t.Fatalf("expected Yahoo 5m bar shifted to close time, got %d", yhBars[0].CloseTimeMS)
 	}
 }

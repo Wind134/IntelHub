@@ -6,9 +6,11 @@ import 'package:intel_hub_client/core/api_client.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/fluid_motion.dart';
 import 'package:intel_hub_client/core/quant_models.dart';
+import 'package:intel_hub_client/design/motion_physics.dart';
 import 'package:intel_hub_client/state/capital_store.dart';
 import 'package:intel_hub_client/state/workspace_store.dart';
 import 'package:intel_hub_client/views/capital_quant_tab.dart';
+import 'package:intel_hub_client/widgets/quant_approval_popup.dart';
 import 'package:intel_hub_client/widgets/quant_connectors_dialog.dart';
 import 'package:intel_hub_client/widgets/quant_market_quote_card.dart';
 import 'package:intel_hub_client/widgets/quant_platform_cards.dart';
@@ -331,10 +333,14 @@ void main() {
     expect(find.text('1522.00'), findsOneWidget);
     expect(find.text('A 股主力资金轮动 · T+1 波段'), findsOneWidget);
     expect(find.text('运行中'), findsOneWidget);
+    await tester.ensureVisible(find.text('暂停(CN)'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('暂停(CN)'));
     await tester.pump();
     expect(toggled, isFalse);
 
+    await tester.ensureVisible(find.text('查看说明'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('查看说明'));
     await tester.pumpAndSettle();
     expect(find.text('详细说明内容'), findsOneWidget);
@@ -484,21 +490,892 @@ void main() {
 
     expect(fakeApi.quantOverviewCalls, 1);
   });
+
+  testWidgets('QuantPositionsCard, QuantRecentOrdersCard, and US shared buying power render on 360dp Android',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    QuantPositionInfo? closedPos;
+    double? closedQty;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                QuantMarketOverviewStrip(
+                  snapshot: const QuantPlatformSnapshot(
+                    accounts: [
+                      QuantAccountInfo(
+                        accountId: 'futu_sim',
+                        broker: 'futu',
+                        trdEnv: 'SIMULATE',
+                        baseCurrency: 'HKD',
+                        equity: 7800,
+                        cash: 5000,
+                      ),
+                    ],
+                  ),
+                  onSelectMarket: (_) {},
+                ),
+                QuantPositionsCard(
+                  positions: const [
+                    QuantPositionInfo(
+                      accountId: 'futu_sim',
+                      symbol: 'HK:00700.HK',
+                      market: 'HK',
+                      qty: 100,
+                      avgCost: 390,
+                      lastPrice: 400,
+                      marketValue: 40000,
+                      unrealizedPnl: 1000,
+                      unrealizedPnlPct: 2.56,
+                      stopLoss: 380,
+                    ),
+                  ],
+                  busy: false,
+                  isDesktop: false,
+                  onSelectPosition: (_) {},
+                  onProposeClose: (pos, px, qty) async {
+                    closedPos = pos;
+                    closedQty = qty;
+                  },
+                ),
+                const QuantRecentOrdersCard(
+                  intents: [
+                    QuantOrderIntent(
+                      intentId: 'INT-1',
+                      accountId: 'futu_sim',
+                      symbol: 'HK:00700.HK',
+                      market: 'HK',
+                      side: 'BUY',
+                      qty: 100,
+                      refPrice: 390,
+                      limitPrice: 390.5,
+                      stopLoss: 0,
+                      status: 'FILLED',
+                      expiresAt: 0,
+                      createdAt: 1797600000,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('港美共享购买力'), findsOneWidget);
+    expect(find.text('当前持仓 (1)'), findsOneWidget);
+    expect(find.text('近期委托与成交记录 (1)'), findsOneWidget);
+    expect(find.text('已成交'), findsOneWidget);
+
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('提交平仓提案'));
+    await tester.pumpAndSettle();
+    expect(closedPos?.symbol, 'HK:00700.HK');
+    expect(closedQty, 100);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SymbolMarketQuoteCard supports drag pan, jump-to-latest, and 360dp OHLCV bar', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final baseMs = DateTime.utc(2026, 12, 1, 2, 0).millisecondsSinceEpoch;
+    final bars = List.generate(
+      90,
+      (i) => MarketBarItem(
+        symbol: 'CRYPTO:BTC/USDT',
+        timeframe: '30m',
+        closeTimeMs: baseMs + i * 1800000,
+        open: 90000 + i * 50,
+        high: 90100 + i * 50,
+        low: 89950 + i * 50,
+        close: 90060 + i * 50,
+        volume: 1200 + i * 10,
+        source: 'binance_30m',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SymbolMarketQuoteCard(
+              symbol: 'CRYPTO:BTC/USDT',
+              timeframe: '30m',
+              bars: bars,
+              loading: false,
+              onChangeTimeframe: (_) {},
+              onRefresh: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('90 根 · 视口 60'), findsOneWidget);
+    expect(find.textContaining('EMA9'), findsOneWidget);
+
+    // Drag right to pan into historical bars -> jump-to-latest pill appears.
+    await tester.drag(find.byType(CustomPaint).first, const Offset(120, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('回到最新 ⏭'), findsOneWidget);
+
+    await tester.tap(find.text('回到最新 ⏭'));
+    await tester.pumpAndSettle();
+    expect(find.text('回到最新 ⏭'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('QuantConnectorsDialog shows 4 Futu diagnostics badges and sync button', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    bool synced = false;
+    const initial = [
+      QuantConnectorSummary(
+        broker: 'futu',
+        enabled: true,
+        configured: true,
+        baseUrl: 'http://127.0.0.1:18820',
+        hasToken: true,
+        online: true,
+        opendConnected: true,
+        captchaRequired: false,
+        lv1Hk: true,
+        lv1Us: false,
+        quotaUsed: 12,
+        quotaMax: 300,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: QuantConnectorsDialog(
+            isDesktop: true,
+            initialConnectors: initial,
+            onSave: (broker, body) async => initial.first,
+            onTest: (broker, body) async => QuantConnectorTestResult(
+              broker: broker,
+              ok: true,
+              opendConnected: true,
+              lv1Hk: true,
+              lv1Us: false,
+            ),
+            onSyncFutuSubscriptions: () async {
+              synced = true;
+              return {'subscribed': ['HK:00700.HK', 'US:AAPL.US'], 'quota_used': 2, 'quota_max': 300};
+            },
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('OpenD 网关：已连通'), findsOneWidget);
+    expect(find.text('港股行情：已就绪'), findsOneWidget);
+    expect(find.text('美股行情：降级 Yahoo'), findsOneWidget);
+    await tester.ensureVisible(find.text('同步港美股订阅'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('同步港美股订阅'));
+    await tester.pumpAndSettle();
+    expect(synced, isTrue);
+    expect(find.textContaining('同步订阅成功：已下发 2 个港美股标的'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('IntelWorkspaceStore parses, deduplicates, and filters incoming quant_intent messages', () {
+    final spyApi = _SpyQuantApiClient();
+    final store = IntelWorkspaceStore(apiClient: spyApi)..suppressNativeNotifications = true;
+    final received = <QuantOrderIntent>[];
+    store.onQuantIntentReceived = received.add;
+    addTearDown(store.dispose);
+
+    final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 300;
+    final pendingPayload = {
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-WS-1',
+        'account_id': 'cn_shadow',
+        'symbol': 'CN:600519.SH',
+        'market': 'CN',
+        'side': 'BUY',
+        'qty': 100,
+        'ref_price': 1520.0,
+        'limit_price': 1523.0,
+        'stop_loss': 1495.0,
+        'status': 'PENDING',
+        'expires_at': futureExp,
+      },
+    };
+
+    store.handleRawStreamMessage(pendingPayload);
+    store.handleRawStreamMessage(pendingPayload); // duplicate
+    store.handleRawStreamMessage({
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-WS-FILLED',
+        'symbol': 'US:AAPL.US',
+        'status': 'FILLED',
+        'expires_at': futureExp,
+      },
+    });
+    store.handleRawStreamMessage({
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-WS-EXP',
+        'symbol': 'US:NVDA.US',
+        'status': 'PENDING',
+        'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 - 10,
+      },
+    });
+
+    expect(received.length, 1);
+    expect(received.single.intentId, 'INT-WS-1');
+    expect(received.single.symbol, 'CN:600519.SH');
+  });
+
+  testWidgets('QuantApprovalPopup renders cleanly on desktop and 360dp Android and supports approve/reject/errors',
+      (tester) async {
+    const fixedNow = 10000;
+    final spyApi = _SpyQuantApiClient();
+    final capital = CapitalStore(spyApi);
+    addTearDown(capital.dispose);
+
+    // 1. Desktop flow: inline error then approve
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    spyApi.approveError = '滑点超出护栏 1.0%';
+    final toasts = <String>[];
+    final intent = QuantOrderIntent(
+      intentId: 'INT-POP-1',
+      accountId: 'futu_sim',
+      symbol: 'US:AAPL.US',
+      market: 'US',
+      side: 'BUY',
+      qty: 10,
+      refPrice: 215.0,
+      limitPrice: 215.5,
+      stopLoss: 210.0,
+      riskPct: 0.75,
+      status: 'PENDING',
+      rationale: '多周期共振突破确认',
+      expiresAt: fixedNow + 185,
+    );
+
+    late BuildContext hostCtx;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Builder(builder: (ctx) {
+            hostCtx = ctx;
+            return const SizedBox.expand();
+          }),
+        ),
+      ),
+    );
+
+    showQuantIntentApprovalPopup(
+      context: hostCtx,
+      capital: capital,
+      intent: intent,
+      isDesktop: true,
+      nowUnixProvider: () => fixedNow,
+      onShowToast: (msg, {actionLabel, onAction}) => toasts.add(msg),
+      onOpenQuantTab: () {},
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('待人工审批下单'), findsOneWidget);
+    expect(find.text('剩余 03:05'), findsOneWidget);
+    expect(find.text('US:AAPL.US'), findsOneWidget);
+
+    await tester.tap(find.text('立即批准下单'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('滑点超出护栏 1.0%'), findsOneWidget);
+
+    spyApi.approveError = null;
+    await tester.tap(find.text('立即批准下单'));
+    await tester.pumpAndSettle();
+    expect(spyApi.approvedIds, ['INT-POP-1']);
+    expect(toasts.last, contains('已批准并执行'));
+
+    // 2. Narrow 360dp Android bottom sheet: reject action + zero overflow
+    tester.view.physicalSize = const Size(360, 780);
+    final mobileIntent = QuantOrderIntent(
+      intentId: 'INT-POP-2',
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      side: 'SELL',
+      qty: 100,
+      refPrice: 1520.0,
+      limitPrice: 1518.0,
+      stopLoss: 0,
+      status: 'PENDING',
+      rationale: '移动端窄屏平仓测试理由文案验证是否正常换行且无溢出',
+      expiresAt: fixedNow + 90,
+    );
+    showQuantIntentApprovalPopup(
+      context: hostCtx,
+      capital: capital,
+      intent: mobileIntent,
+      isDesktop: false,
+      nowUnixProvider: () => fixedNow,
+      onShowToast: (msg, {actionLabel, onAction}) => toasts.add(msg),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('剩余 01:30'), findsOneWidget);
+    await tester.tap(find.text('拒绝'));
+    await tester.pumpAndSettle();
+    expect(spyApi.rejectedIds, ['INT-POP-2']);
+    expect(toasts.last, contains('已拒绝下单意图'));
+
+    // 3. Expired intent locks approve button
+    final expiredIntent = QuantOrderIntent(
+      intentId: 'INT-POP-3',
+      accountId: 'okx_paper',
+      symbol: 'CRYPTO:BTC/USDT',
+      market: 'CRYPTO',
+      side: 'BUY',
+      qty: 0.1,
+      refPrice: 95000.0,
+      limitPrice: 95100.0,
+      stopLoss: 93000.0,
+      status: 'PENDING',
+      expiresAt: fixedNow - 5,
+    );
+    showQuantIntentApprovalPopup(
+      context: hostCtx,
+      capital: capital,
+      intent: expiredIntent,
+      isDesktop: false,
+      nowUnixProvider: () => fixedNow,
+      onShowToast: (msg, {actionLabel, onAction}) => toasts.add(msg),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('TTL 已过期'), findsOneWidget);
+    expect(find.text('已过期'), findsOneWidget);
+    await tester.tap(find.text('稍后处理'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SymbolMarketQuoteCard supports two-finger pinch zoom on Android', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final nowMs = DateTime(2026, 12, 19, 10, 0).millisecondsSinceEpoch;
+    final bars = List.generate(
+      120,
+      (i) => MarketBarItem(
+        symbol: 'US:AAPL.US',
+        timeframe: '5m',
+        open: 100 + i * 0.2,
+        high: 101 + i * 0.2,
+        low: 99 + i * 0.2,
+        close: 100.5 + i * 0.2,
+        volume: 1000.0 + i * 10,
+        closeTimeMs: nowMs + i * 300000,
+        source: 'yahoo',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SymbolMarketQuoteCard(
+              symbol: 'US:AAPL.US',
+              timeframe: '5m',
+              bars: bars,
+              loading: false,
+              onChangeTimeframe: (_) {},
+              onRefresh: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('视口 60'), findsOneWidget);
+    final chartRect = tester.getRect(find.byType(CustomPaint).last);
+    final center = chartRect.center;
+
+    // Two-finger spread (zoom in -> fewer visible bars)
+    final g1 = await tester.startGesture(center + const Offset(-20, 0), pointer: 1);
+    final g2 = await tester.startGesture(center + const Offset(20, 0), pointer: 2);
+    await g1.moveBy(const Offset(-40, 0));
+    await g2.moveBy(const Offset(40, 0));
+    await tester.pump();
+    await g1.up();
+    await g2.up();
+    await tester.pumpAndSettle();
+
+    final visTextFinder = find.textContaining('视口 ');
+    expect(visTextFinder, findsOneWidget);
+    final label = tester.widget<Text>(visTextFinder).data!;
+    final visMatch = RegExp(r'视口 (\d+)').firstMatch(label);
+    expect(visMatch, isNotNull);
+    final zoomedVis = int.parse(visMatch!.group(1)!);
+    expect(zoomedVis, lessThan(60));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('QuantPositionsCard close action uses BottomSheet on Android and Dialog on Desktop', (tester) async {
+    final pos = QuantPositionInfo(
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      qty: 100,
+      avgCost: 1500,
+      lastPrice: 1520,
+      marketValue: 152000,
+      unrealizedPnl: 2000,
+      unrealizedPnlPct: 1.33,
+    );
+
+    // Android narrow viewport -> BottomSheet
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: QuantPositionsCard(
+              positions: [pos],
+              busy: false,
+              isDesktop: false,
+              onSelectPosition: (_) {},
+              onProposeClose: (_, __, ___) async {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('提交平仓提案'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Desktop viewport -> Dialog
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(desktopOverride: true),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: QuantPositionsCard(
+              positions: [pos],
+              busy: false,
+              isDesktop: true,
+              onSelectPosition: (_) {},
+              onProposeClose: (_, __, ___) async {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.text('提交平仓提案'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('showIntelDialog and showIntelBottomSheet honor disableAnimations cleanly', (tester) async {
+    late BuildContext hostCtx;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(360, 780), disableAnimations: true),
+          child: Scaffold(
+            body: Builder(builder: (ctx) {
+              hostCtx = ctx;
+              return const SizedBox.expand();
+            }),
+          ),
+        ),
+      ),
+    );
+
+    showIntelDialog<void>(
+      context: hostCtx,
+      isDesktop: false,
+      builder: (ctx) => Dialog(
+        child: TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('关闭统一弹窗'),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('关闭统一弹窗'), findsOneWidget);
+    await tester.tap(find.text('关闭统一弹窗'));
+    await tester.pumpAndSettle();
+
+    showIntelBottomSheet<void>(
+      context: hostCtx,
+      builder: (ctx) => Material(
+        child: TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('关闭统一抽屉'),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('关闭统一抽屉'), findsOneWidget);
+    await tester.tap(find.text('关闭统一抽屉'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Close position modal edits TextFields and dismisses with zero controller dispose error',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    double? gotPx;
+    double? gotQty;
+    final pos = QuantPositionInfo(
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      qty: 100,
+      avgCost: 1500,
+      lastPrice: 1520,
+      marketValue: 152000,
+      unrealizedPnl: 2000,
+      unrealizedPnlPct: 1.33,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: QuantPositionsCard(
+              positions: [pos],
+              busy: false,
+              isDesktop: false,
+              onSelectPosition: (_) {},
+              onProposeClose: (_, px, qty) async {
+                gotPx = px;
+                gotQty = qty;
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+    await tester.tap(fields.first);
+    await tester.enterText(fields.first, '1535.50');
+    await tester.tap(fields.last);
+    await tester.enterText(fields.last, '100');
+    await tester.tap(find.text('提交平仓提案'));
+    // Pump frame-by-frame across exit animation to catch any premature dispose errors.
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpAndSettle();
+
+    expect(gotPx, 1535.5);
+    expect(gotQty, 100);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('CapitalStore clears stale bars immediately when switching symbols', () async {
+    final spyApi = _SpyQuantApiClient()
+      ..barsBySymbol['CN:600519.SH'] = [
+        MarketBarItem(
+          symbol: 'CN:600519.SH',
+          timeframe: '5m',
+          open: 1510,
+          high: 1525,
+          low: 1505,
+          close: 1520,
+          volume: 1000,
+          closeTimeMs: 1797674400000,
+        ),
+      ]
+      ..barsBySymbol['US:AAPL.US'] = [
+        MarketBarItem(
+          symbol: 'US:AAPL.US',
+          timeframe: '5m',
+          open: 210,
+          high: 216,
+          low: 209,
+          close: 215,
+          volume: 2000,
+          closeTimeMs: 1797674400000,
+        ),
+      ];
+    final cap = CapitalStore(spyApi);
+    addTearDown(cap.dispose);
+
+    await cap.loadSymbolQuote('CN:600519.SH');
+    expect(cap.selectedSymbolBarsSymbol, 'CN:600519.SH');
+    expect(cap.selectedSymbolBars.single.close, 1520);
+
+    bool clearedMidFlight = false;
+    void listener() {
+      if (cap.selectedQuoteSymbol == 'US:AAPL.US' && cap.loadingSymbolBars) {
+        clearedMidFlight = cap.selectedSymbolBars.isEmpty && cap.selectedSymbolBarsSymbol.isEmpty;
+      }
+    }
+
+    cap.addListener(listener);
+    await cap.loadSymbolQuote('US:AAPL.US');
+    cap.removeListener(listener);
+
+    expect(clearedMidFlight, isTrue);
+    expect(cap.selectedSymbolBarsSymbol, 'US:AAPL.US');
+    expect(cap.selectedSymbolBars.single.close, 215);
+
+    cap.reset();
+    expect(cap.selectedSymbolBars, isEmpty);
+    expect(cap.selectedSymbolBarsSymbol, '');
+    expect(cap.quantPlatform, isNull);
+    expect(cap.selectedQuantMarket, 'ALL');
+  });
+
+  testWidgets('IntelWorkspaceStore flushes deferred quant intent on attach and openQuantIntentById bypasses overview failure',
+      (tester) async {
+    final futureExp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 300;
+    final intent = QuantOrderIntent(
+      intentId: 'INT-DEFER-1',
+      accountId: 'futu_sim',
+      symbol: 'US:AAPL.US',
+      market: 'US',
+      side: 'BUY',
+      qty: 5,
+      refPrice: 215,
+      limitPrice: 215.5,
+      stopLoss: 210,
+      status: 'PENDING',
+      expiresAt: futureExp,
+    );
+    final spyApi = _SpyQuantApiClient()
+      ..overviewError = Exception('overview timeout')
+      ..platformSnapshotOverride = QuantPlatformSnapshot(pendingIntents: [intent]);
+    final store = IntelWorkspaceStore(apiClient: spyApi)
+      ..suppressNativeNotifications = true
+      ..authenticated = true
+      ..sessionReady = true;
+    addTearDown(store.dispose);
+
+    // 1. Early WS intent before shell binds handler gets buffered and flushed on attach.
+    store.handleRawStreamMessage({
+      'type': 'quant_intent',
+      'payload': {
+        'intent_id': 'INT-DEFER-1',
+        'account_id': 'futu_sim',
+        'symbol': 'US:AAPL.US',
+        'market': 'US',
+        'side': 'BUY',
+        'qty': 5,
+        'ref_price': 215.0,
+        'status': 'PENDING',
+        'expires_at': futureExp,
+      },
+    });
+
+    final received = <String>[];
+    await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+    store.attachQuantIntentHandler((it) => received.add(it.intentId));
+    await tester.pump();
+    expect(received, ['INT-DEFER-1']);
+
+    // 2. openQuantIntentById fetches platform directly even when overview endpoint fails.
+    received.clear();
+    await store.openQuantIntentById('INT-DEFER-1');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(received, ['INT-DEFER-1']);
+  });
+
+  testWidgets('SymbolMarketQuoteCard renders 95000 BTC and pinches inside vertical ListView without scrolling it',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final listCtrl = ScrollController();
+    addTearDown(listCtrl.dispose);
+    final nowMs = DateTime(2026, 12, 19, 10, 0).millisecondsSinceEpoch;
+    final bars = List.generate(
+      120,
+      (i) => MarketBarItem(
+        symbol: 'CRYPTO:BTC/USDT',
+        timeframe: '5m',
+        open: 95000 + i * 25.0,
+        high: 95120 + i * 25.0,
+        low: 94910 + i * 25.0,
+        close: 95060 + i * 25.0,
+        volume: 1200.0 + i * 5,
+        closeTimeMs: nowMs + i * 300000,
+        source: 'binance',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ListView(
+            controller: listCtrl,
+            children: [
+              SymbolMarketQuoteCard(
+                symbol: 'CRYPTO:BTC/USDT',
+                timeframe: '5m',
+                bars: bars,
+                loading: false,
+                onChangeTimeframe: (_) {},
+                onRefresh: () {},
+              ),
+              const SizedBox(height: 900),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final rect = tester.getRect(find.byType(CustomPaint).last);
+    final center = rect.center;
+    final g1 = await tester.startGesture(center + const Offset(-20, 0), pointer: 10);
+    final g2 = await tester.startGesture(center + const Offset(20, 0), pointer: 11);
+    await g1.moveBy(const Offset(-35, -35));
+    await g2.moveBy(const Offset(35, -35));
+    await tester.pump();
+    await g1.up();
+    await g2.up();
+    await tester.pumpAndSettle();
+
+    expect(listCtrl.offset, closeTo(0.0, 2.0));
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _SpyQuantApiClient extends IntelApiClient {
   _SpyQuantApiClient() : super(baseUrl: 'https://example.invalid', apiToken: 'tok');
 
   int quantOverviewCalls = 0;
+  Object? overviewError;
+  QuantPlatformSnapshot? platformSnapshotOverride;
+  final Map<String, List<MarketBarItem>> barsBySymbol = {};
+  String? approveError;
+  final List<String> approvedIds = [];
+  final List<String> rejectedIds = [];
+
+  @override
+  Future<List<MarketBarItem>> fetchMarketBars(String symbol, {String timeframe = '5m', int limit = 500}) async {
+    return barsBySymbol[symbol.toUpperCase()] ?? const [];
+  }
+
+  @override
+  Future<QuantOrderIntent> approveOrderIntent(String intentId, {double? currentPrice}) async {
+    if (approveError != null) {
+      throw Exception(approveError);
+    }
+    approvedIds.add(intentId);
+    return QuantOrderIntent(
+      intentId: intentId,
+      accountId: 'futu_sim',
+      symbol: 'US:AAPL.US',
+      market: 'US',
+      side: 'BUY',
+      qty: 10,
+      refPrice: 215,
+      limitPrice: 215.5,
+      stopLoss: 210,
+      status: 'FILLED',
+      expiresAt: 0,
+    );
+  }
+
+  @override
+  Future<QuantOrderIntent> rejectOrderIntent(String intentId, {String reason = ''}) async {
+    rejectedIds.add(intentId);
+    return QuantOrderIntent(
+      intentId: intentId,
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      side: 'SELL',
+      qty: 100,
+      refPrice: 1520,
+      limitPrice: 1518,
+      stopLoss: 0,
+      status: 'REJECTED',
+      expiresAt: 0,
+    );
+  }
 
   @override
   Future<QuantOverviewPayload> fetchQuantOverview() async {
     quantOverviewCalls++;
+    if (overviewError != null) throw overviewError!;
     return QuantOverviewPayload.fromJson(const {});
   }
 
   @override
-  Future<QuantPlatformSnapshot> fetchQuantPlatform() async => const QuantPlatformSnapshot();
+  Future<QuantPlatformSnapshot> fetchQuantPlatform() async =>
+      platformSnapshotOverride ?? const QuantPlatformSnapshot();
 
   @override
   Future<QuantSignalsPayload> fetchQuantSignals({int horizon = 5}) async => const QuantSignalsPayload();

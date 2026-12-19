@@ -5,6 +5,7 @@ import '../core/fluid_motion.dart';
 import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../mobile/m3_sheets.dart';
 import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
@@ -229,6 +230,8 @@ class _CapitalViewState extends State<CapitalView> {
                         capital: cap,
                         isDesktop: widget.isDesktop,
                         onShowToast: widget.onShowToast,
+                        isIntentNotified: widget.store.hasNotifiedQuantIntent,
+                        onMarkIntentNotified: widget.store.markQuantIntentNotified,
                       ),
                     CapitalMarketTab.watchlist => CapitalWatchlistTab(
                         capital: cap,
@@ -633,10 +636,16 @@ class _SegmentItemState extends State<_SegmentItem> {
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
-        onTap: widget.onTap,
+        onTap: () {
+          IntelHaptics.selection();
+          widget.onTap();
+        },
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          curve: Curves.easeOutCubic,
+          duration: MotionPhysics.resolveIn(
+            context,
+            widget.isDesktop ? MotionPhysics.winuiSelectorSlide : MotionPhysics.m3CategorySlide,
+          ),
+          curve: widget.isDesktop ? MotionPhysics.fluentStandard : MotionPhysics.m3Emphasized,
           alignment: Alignment.center,
           padding: EdgeInsets.symmetric(horizontal: widget.isDesktop ? 10 : 9),
           decoration: BoxDecoration(
@@ -773,7 +782,7 @@ Future<void> showCapitalDetailBottomSheet({
   required WidgetBuilder bodyBuilder,
 }) {
   final t = context.intelTokens;
-  return showModalBottomSheet<void>(
+  return showIntelBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,

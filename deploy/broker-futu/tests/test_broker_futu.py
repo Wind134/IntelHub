@@ -312,6 +312,28 @@ class BrokerFutuTests(unittest.TestCase):
             srv.server_close()
         self.assertEqual(attached, [("http://127.0.0.1:45547", "hub-tok-456")])
 
+    def test_quota_pool_thread_safety(self) -> None:
+        import threading
+        pool = QuotaPool(max_total=120, pinned_cap=20, dynamic_cap=80, cooldown_cap=20, cooldown_sec=0.01)
+        errors: list[Exception] = []
+
+        def worker(tid: int) -> None:
+            try:
+                for i in range(40):
+                    sym = f"HK:{(tid * 100 + i) % 95:05d}.HK"
+                    pool.subscribe([sym], pinned=False)
+                    _ = pool.status()
+                    _ = pool.is_subscribed(sym)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(t,)) for t in range(6)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(errors, [])
+
 
 if __name__ == "__main__":
     unittest.main()

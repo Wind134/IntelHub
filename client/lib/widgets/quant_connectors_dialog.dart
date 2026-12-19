@@ -13,12 +13,14 @@ class QuantConnectorsDialog extends StatefulWidget {
     required this.initialConnectors,
     required this.onSave,
     required this.onTest,
+    this.onSyncFutuSubscriptions,
   });
 
   final bool isDesktop;
   final List<QuantConnectorSummary> initialConnectors;
   final Future<QuantConnectorSummary> Function(String broker, Map<String, dynamic> body) onSave;
   final Future<QuantConnectorTestResult> Function(String broker, Map<String, dynamic> body) onTest;
+  final Future<Map<String, dynamic>> Function()? onSyncFutuSubscriptions;
 
   @override
   State<QuantConnectorsDialog> createState() => _QuantConnectorsDialogState();
@@ -118,6 +120,32 @@ class _QuantConnectorsDialogState extends State<QuantConnectorsDialog> {
       if (!mounted) return;
       setState(() {
         _statusMsg = '测试请求异常：$e';
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _syncFutuSubs() async {
+    final fn = widget.onSyncFutuSubscriptions;
+    if (fn == null) return;
+    setState(() {
+      _busy = true;
+      _statusMsg = null;
+    });
+    try {
+      final res = await fn();
+      if (!mounted) return;
+      final syms = (res['subscribed'] as List?)?.length ?? 0;
+      final used = (res['quota_used'] as num?)?.toInt() ?? 0;
+      final max = (res['quota_max'] as num?)?.toInt() ?? 300;
+      setState(() {
+        _statusMsg = '同步订阅成功：已下发 $syms 个港美股标的（额度水位 $used / $max）';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _statusMsg = '同步订阅失败：$e';
       });
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -237,6 +265,55 @@ class _QuantConnectorsDialogState extends State<QuantConnectorsDialog> {
         ),
         const SizedBox(height: 6),
         Text(desc, style: _regular(context, size: 12)),
+        if (b == 'futu') ...[
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(9),
+            decoration: BoxDecoration(
+              color: t.accentSoft,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: t.accent.withValues(alpha: 0.25)),
+            ),
+            child: Text(
+              '接入步骤：① 在本机或备机启动并登录 FutuOpenD（完成手机/图形验证码，默认 127.0.0.1:11111）→ ② 启动 deploy/broker-futu 侧车（默认 127.0.0.1:18820）→ ③ 下方填写地址与 Bearer Token 后点击「测试连接」。',
+              style: _regular(context, size: 11.5, color: t.textPrimary),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Builder(builder: (_) {
+            final opendOk = tr?.opendConnected ?? sum?.opendConnected ?? false;
+            final captcha = tr?.captchaRequired ?? sum?.captchaRequired ?? false;
+            final lv1Hk = tr?.lv1Hk ?? sum?.lv1Hk ?? false;
+            final lv1Us = tr?.lv1Us ?? sum?.lv1Us ?? false;
+            return Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                CapitalBadge(
+                  text: opendOk ? 'OpenD 网关：已连通' : 'OpenD 网关：未连通',
+                  bg: (opendOk ? t.green : t.textTertiary).withValues(alpha: 0.14),
+                  fg: opendOk ? t.green : t.textSecondary,
+                ),
+                CapitalBadge(
+                  text: captcha ? '登录验证：需在 OpenD 完成验证码' : '登录验证：正常',
+                  bg: (captcha ? t.amber : t.green).withValues(alpha: 0.14),
+                  fg: captcha ? t.amber : t.green,
+                ),
+                CapitalBadge(
+                  text: lv1Hk ? '港股行情：已就绪' : '港股行情：降级 Yahoo',
+                  bg: (lv1Hk ? t.green : t.amber).withValues(alpha: 0.14),
+                  fg: lv1Hk ? t.green : t.amber,
+                ),
+                CapitalBadge(
+                  text: lv1Us ? '美股行情：已就绪' : '美股行情：降级 Yahoo',
+                  bg: (lv1Us ? t.green : t.amber).withValues(alpha: 0.14),
+                  fg: lv1Us ? t.green : t.amber,
+                ),
+              ],
+            );
+          }),
+        ],
         const SizedBox(height: 12),
         TextField(
           controller: _urlCtrl[b],
@@ -372,6 +449,12 @@ class _QuantConnectorsDialogState extends State<QuantConnectorsDialog> {
           alignment: WrapAlignment.end,
           children: [
             if (widget.isDesktop) ...[
+              if (b == 'futu' && widget.onSyncFutuSubscriptions != null)
+                WinButton(
+                  variant: WinButtonVariant.standard,
+                  label: '同步港美股订阅',
+                  onPressed: (_busy || !online) ? null : _syncFutuSubs,
+                ),
               WinButton(
                 variant: WinButtonVariant.standard,
                 label: _busy ? '测活中…' : '测试连接',
@@ -383,6 +466,11 @@ class _QuantConnectorsDialogState extends State<QuantConnectorsDialog> {
                 onPressed: _busy ? null : _saveActive,
               ),
             ] else ...[
+              if (b == 'futu' && widget.onSyncFutuSubscriptions != null)
+                OutlinedButton(
+                  onPressed: (_busy || !online) ? null : _syncFutuSubs,
+                  child: const Text('同步港美股订阅'),
+                ),
               OutlinedButton(
                 onPressed: _busy ? null : _testActive,
                 child: Text(_busy ? '测活中…' : '测试连接'),

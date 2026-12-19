@@ -3,6 +3,7 @@ package quant
 import (
 	"context"
 	"errors"
+	"math"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -572,5 +573,120 @@ func TestPR1EmergencyExitOfflineSimRiskPersistOverdraftAndCNLimits(t *testing.T)
 	}
 	if err := CheckCNTradingRules("CN:600519.SH", "BUY", "", "2026-12-18", 100.0, 105.0, true); !errors.Is(err, ErrLimitLocked) {
 		t.Fatalf("expected ST +5%% limit-up block, got %v", err)
+	}
+}
+
+func TestPositionViewRecentIntentsAndPersistedClosedStats(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "posview.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	led := ledger.NewRepo(st)
+	if err := led.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	_ = led.UpsertAccount(ctx, ledger.Account{
+		AccountID:    "okx_paper",
+		Broker:       "okx",
+		TrdEnv:       "SIMULATE",
+		BaseCurrency: "USDT",
+		Equity:       10000,
+		Cash:         10000,
+	})
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	bars := market.NewBarStore(market.DefaultRingCapacity, cal)
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	fg.SetClock(func() time.Time { return now })
+	gw := NewGateway(NewService(st, nil), led, fg, bars, cal)
+	gw.SetClock(func() time.Time { return now })
+
+	_ = bars.IngestBar(market.Bar{
+		Symbol: "CRYPTO:SOL/USDT", Timeframe: "1m", CloseTimeMS: now.UnixMilli(),
+		Open: 100, High: 100, Low: 100, Close: 100, Volume: 10,
+	})
+	fg.RecordTick(market.MarketCrypto, "CRYPTO:SOL/USDT", now)
+
+	buy, err := gw.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT", Side: "BUY",
+		RefPrice: 100, StopLoss: 90, MaxRiskPct: 1.0,
+	})
+	if err != nil {
+		t.Fatalf("propose buy: %v", err)
+	}
+	if _, err := gw.ApproveIntent(ctx, buy.IntentID, 100, "tester"); err != nil {
+		t.Fatalf("approve buy: %v", err)
+	}
+
+	// Price rallies +10% to 110 -> verify PositionView unrealized PnL.
+	_ = bars.IngestBar(market.Bar{
+		Symbol: "CRYPTO:SOL/USDT", Timeframe: "1m", CloseTimeMS: now.Add(time.Minute).UnixMilli(),
+		Open: 110, High: 110, Low: 110, Close: 110, Volume: 10,
+	})
+	snap := gw.PlatformOverview(ctx)
+	if len(snap.OpenPositions) != 1 {
+		t.Fatalf("expected 1 open position, got %d", len(snap.OpenPositions))
+	}
+	pv := snap.OpenPositions[0]
+	if pv.LastPrice != 110 || pv.UnrealizedPnL <= 0 || math.Abs(pv.UnrealizedPnLPct-10.0) > 0.01 {
+		t.Fatalf("unexpected PositionView metrics: %+v", pv)
+	}
+	if len(snap.RecentIntents) != 1 || snap.RecentIntents[0].Status != "FILLED" {
+		t.Fatalf("expected 1 FILLED recent intent, got %+v", snap.RecentIntents)
+	}
+
+	// Sell for profit -> closed stats persisted across NewGateway reload.
+	now = now.Add(time.Minute)
+	fg.RecordTick(market.MarketCrypto, "CRYPTO:SOL/USDT", now)
+	sell, err := gw.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT", Side: "SELL",
+		Qty: pv.Qty, RefPrice: 110,
+	})
+	if err != nil {
+		t.Fatalf("propose sell: %v", err)
+	}
+	if _, err := gw.ApproveIntent(ctx, sell.IntentID, 110, "tester"); err != nil {
+		t.Fatalf("approve sell: %v", err)
+	}
+
+	gwReload := NewGateway(NewService(st, nil), led, fg, bars, cal)
+	snap2 := gwReload.PlatformOverview(ctx)
+	if snap2.ClosedTrades != 1 || snap2.WinTrades != 1 || snap2.WinRatePct != 100.0 || snap2.RealizedPnL <= 0 {
+		t.Fatalf("expected persisted winning closed trade stats, got %+v", snap2)
+	}
+	if len(snap2.RecentIntents) != 2 {
+		t.Fatalf("expected 2 recent intents after sell, got %d", len(snap2.RecentIntents))
+	}
+
+	// Partial sell followed by final close must count as exactly 1 additional closed trade (total 2).
+	buy2, err := gwReload.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT", Side: "BUY",
+		Qty: 2, RefPrice: 100, StopLoss: 90,
+	})
+	if err != nil {
+		t.Fatalf("propose buy2: %v", err)
+	}
+	if _, err := gwReload.ApproveIntent(ctx, buy2.IntentID, 100, "tester"); err != nil {
+		t.Fatalf("approve buy2: %v", err)
+	}
+	// Risk sizer determines actual bought quantity (buy2.Qty); sell 1 first (partial), then oversell remaining+5.
+	sellPartial := ledger.OrderIntent{
+		IntentID: "INT-PART-1", AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT",
+		Market: market.MarketCrypto, Side: "SELL", Qty: buy2.Qty, RefPrice: 105,
+	}
+	if err := gwReload.applyFillDelta(ctx, "okx_paper", &sellPartial, 1, 105, 0, now); err != nil {
+		t.Fatalf("partial sell 1: %v", err)
+	}
+	if stMid := gwReload.PlatformOverview(ctx); stMid.ClosedTrades != 1 {
+		t.Fatalf("partial reduce must not increment ClosedTrades, got %d", stMid.ClosedTrades)
+	}
+	// Oversell delta clamped cleanly to remaining position (buy2.Qty - 1).
+	if err := gwReload.applyFillDelta(ctx, "okx_paper", &sellPartial, buy2.Qty+5, 105, 0, now); err != nil {
+		t.Fatalf("final oversell clamped: %v", err)
+	}
+	if stEnd := gwReload.PlatformOverview(ctx); stEnd.ClosedTrades != 2 {
+		t.Fatalf("expected exactly 2 closed trades after full close, got %+v", stEnd)
 	}
 }

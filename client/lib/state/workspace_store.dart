@@ -10,6 +10,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../core/api_client.dart';
 import '../core/auth_screen.dart';
 import '../core/models.dart';
+import '../core/quant_models.dart';
 import '../core/updater.dart';
 import '../core/url_safety.dart';
 import '../platform/fcm_service.dart';
@@ -387,14 +388,49 @@ class IntelWorkspaceStore extends ChangeNotifier {
   int _wsGen = 0;
   int _lastEventId = 0;
   final Set<int> _notifiedIds = <int>{};
+  final Set<String> _notifiedQuantIntentIds = <String>{};
   String? _pendingEventCode;
+  String? _pendingQuantIntentId;
+  QuantOrderIntent? _deferredQuantIntent;
   bool _disposed = false;
 
   /// Hook invoked by notification taps so Desktop/Mobile shells can navigate/open detail.
   void Function(IntelEvent ev)? onNotificationEventOpened;
 
+  /// Hook invoked when a new pending quant OrderIntent arrives or is tapped from a notification.
+  void Function(QuantOrderIntent intent)? onQuantIntentReceived;
+
+  /// Binds the active shell's quant approval popup handler and flushes any intent that arrived early.
+  void attachQuantIntentHandler(void Function(QuantOrderIntent intent) handler) {
+    onQuantIntentReceived = handler;
+    final deferred = _deferredQuantIntent;
+    if (deferred != null) {
+      _deferredQuantIntent = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!_disposed && onQuantIntentReceived == handler) {
+          handler(deferred);
+        }
+      });
+    }
+  }
+
+  void _deliverQuantIntent(QuantOrderIntent intent) {
+    final handler = onQuantIntentReceived;
+    if (handler != null) {
+      handler(intent);
+    } else {
+      _deferredQuantIntent = intent;
+    }
+  }
+
+  bool hasNotifiedQuantIntent(String intentId) =>
+      _notifiedQuantIntentIds.contains(intentId.trim());
+
   /// Optional hook invoked when auth expires or logs out to surface a toast/snackbar.
   void Function(String message)? onSystemMessage;
+
+  @visibleForTesting
+  bool suppressNativeNotifications = false;
 
   @visibleForTesting
   bool? androidPlatformOverride;
@@ -662,7 +698,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     if (Platform.isWindows) {
       await WindowsTrayController.instance.init(onTest: fireTestNotification);
     }
-    await NativeNotifier.instance.init(onTap: (code) => openEventByCode(code));
+    await NativeNotifier.instance.init(onTap: handleNotificationPayload);
 
     if (Platform.isAndroid) {
       detectedRefreshHz = await NativeNotifier.instance.setAndroidHighRefreshRate(highFpsMotion);
@@ -673,8 +709,19 @@ class IntelWorkspaceStore extends ChangeNotifier {
           syncDeviceToServer();
           _safeNotify();
         },
-        onEventTap: (code) => openEventByCode(code),
+        onEventTap: handleNotificationPayload,
         onForegroundMessage: (msg) {
+          if (msg.data['event_type']?.toString() == 'quant.intent') {
+            if (!wsConnected) {
+              final intentId = msg.data['quant_intent_id']?.toString().trim() ?? '';
+              if (intentId.isNotEmpty && !_notifiedQuantIntentIds.contains(intentId)) {
+                unawaited(openQuantIntentById(intentId, switchTab: false));
+              } else {
+                unawaited(capital.refreshQuantSilent());
+              }
+            }
+            return;
+          }
           final code = msg.data['event_code']?.toString() ?? '';
           if (code == 'EVT-FCM-TEST') {
             NativeNotifier.instance.showBreakingAlert(IntelEvent(
@@ -1071,6 +1118,9 @@ class IntelWorkspaceStore extends ChangeNotifier {
     summaryExpandedById.clear();
     drillStack.clear();
     _notifiedIds.clear();
+    _notifiedQuantIntentIds.clear();
+    _pendingQuantIntentId = null;
+    _deferredQuantIntent = null;
     _lastEventId = 0;
     loadedFirsthandOnce = false;
     loadedArchiveOnce = false;
@@ -1138,6 +1188,11 @@ class IntelWorkspaceStore extends ChangeNotifier {
     if (pending != null && pending.isNotEmpty) {
       _pendingEventCode = null;
       unawaited(openEventByCode(pending));
+    }
+    final pendingIntent = _pendingQuantIntentId;
+    if (pendingIntent != null && pendingIntent.isNotEmpty) {
+      _pendingQuantIntentId = null;
+      unawaited(openQuantIntentById(pendingIntent));
     }
   }
 
@@ -1377,11 +1432,44 @@ class IntelWorkspaceStore extends ChangeNotifier {
     } catch (_) {}
   }
 
+  void markQuantIntentNotified(String intentId) {
+    final cleanId = intentId.trim();
+    if (cleanId.isEmpty) return;
+    _notifiedQuantIntentIds.add(cleanId);
+    if (_notifiedQuantIntentIds.length > 200) {
+      final dropCount = _notifiedQuantIntentIds.length - 100;
+      _notifiedQuantIntentIds.removeAll(_notifiedQuantIntentIds.take(dropCount).toList());
+    }
+  }
+
   @visibleForTesting
   void handleRawStreamMessage(Map<String, dynamic> msg) {
     final type = msg['type'] as String? ?? '';
     if (type == 'quant_intent') {
       unawaited(capital.refreshQuantSilent());
+      final rawPayload = msg['payload'];
+      if (rawPayload is Map<String, dynamic>) {
+        final intent = QuantOrderIntent.fromJson(rawPayload);
+        final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final isPending = intent.status.toUpperCase() == 'PENDING';
+        final notExpired = intent.expiresAt <= 0 || intent.expiresAt > nowUnix;
+        if (intent.intentId.isNotEmpty &&
+            isPending &&
+            notExpired &&
+            !_notifiedQuantIntentIds.contains(intent.intentId)) {
+          markQuantIntentNotified(intent.intentId);
+          final isAndroidBg = _isAndroidPlatform && !appInForeground;
+          if (!suppressNativeNotifications) {
+            if (Platform.isWindows || isAndroidBg) {
+              unawaited(NativeNotifier.instance.showQuantIntentAlert(intent));
+            }
+          }
+          // On Android background, only fire OS notification to avoid blocking future notification taps.
+          if (!isAndroidBg) {
+            _deliverQuantIntent(intent);
+          }
+        }
+      }
       return;
     }
     if (msg['event'] is Map<String, dynamic>) {
@@ -1671,11 +1759,64 @@ class IntelWorkspaceStore extends ChangeNotifier {
   // Selection, Detail, Optimistic Bookmark, Entity Drill-Down & Per-Event AI
   // ---------------------------------------------------------------------------
 
+  Future<void> handleNotificationPayload(String payload) async {
+    final clean = payload.trim();
+    if (clean.isEmpty) return;
+    if (clean.startsWith(NativeNotifier.quantIntentPayloadPrefix)) {
+      await openQuantIntentById(clean.substring(NativeNotifier.quantIntentPayloadPrefix.length));
+      return;
+    }
+    await openEventByCode(clean);
+  }
+
+  Future<void> openQuantIntentById(String intentId, {bool switchTab = true}) async {
+    final cleanId = intentId.trim();
+    if (cleanId.isEmpty) return;
+    if (Platform.isWindows && !suppressNativeNotifications) {
+      try {
+        await WindowsTrayController.instance.showMainWindow();
+      } catch (_) {}
+    }
+    if (!authenticated || !sessionReady) {
+      _pendingQuantIntentId = cleanId;
+      return;
+    }
+    if (switchTab) {
+      setNavIndex(1);
+      await capital.setTab(CapitalMarketTab.quant);
+    }
+    try {
+      final snap = await capital.api.fetchQuantPlatform();
+      if (_disposed || !authenticated || !sessionReady) return;
+      capital.quantPlatform = snap;
+    } catch (_) {
+      if (_disposed || !authenticated || !sessionReady) return;
+    }
+    QuantOrderIntent? matched;
+    for (final it in capital.quantPlatform?.pendingIntents ?? const <QuantOrderIntent>[]) {
+      if (it.intentId == cleanId) {
+        matched = it;
+        break;
+      }
+    }
+    if (matched != null) {
+      markQuantIntentNotified(cleanId);
+      if (switchTab && matched.market.isNotEmpty) {
+        capital.setQuantMarket(matched.market);
+      }
+      _deliverQuantIntent(matched);
+    } else if (switchTab) {
+      onSystemMessage?.call('该下单审批单已处理或已超过 5 分钟有效期');
+    }
+  }
+
   Future<void> openEventByCode(String code) async {
     final cleanCode = code.trim();
     if (!isValidEventCode(cleanCode)) return;
-    if (Platform.isWindows) {
-      await WindowsTrayController.instance.showMainWindow();
+    if (Platform.isWindows && !suppressNativeNotifications) {
+      try {
+        await WindowsTrayController.instance.showMainWindow();
+      } catch (_) {}
     }
     if (!authenticated || !sessionReady) {
       _pendingEventCode = cleanCode;

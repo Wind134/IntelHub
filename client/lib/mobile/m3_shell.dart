@@ -1,15 +1,20 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 
 import '../core/models.dart';
+import '../core/quant_models.dart';
 import '../desktop/winui_detail_pane.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
+import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
 import '../views/briefing_view.dart';
 import '../views/capital_view.dart';
 import '../views/settings_view.dart';
+import '../widgets/quant_approval_popup.dart';
 import 'm3_detail_page.dart';
 import 'm3_live_page.dart';
 
@@ -49,11 +54,21 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
 
     widget.store.addListener(_onStoreChanged);
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
+    widget.store.attachQuantIntentHandler(_handleQuantIntentReceived);
     widget.store.onSystemMessage = _showMessage;
   }
 
   @override
   void dispose() {
+    if (widget.store.onNotificationEventOpened == _handleNotificationOpened) {
+      widget.store.onNotificationEventOpened = null;
+    }
+    if (widget.store.onQuantIntentReceived == _handleQuantIntentReceived) {
+      widget.store.onQuantIntentReceived = null;
+    }
+    if (widget.store.onSystemMessage == _showMessage) {
+      widget.store.onSystemMessage = null;
+    }
     _tabAnimCtrl.removeStatusListener(_onTabAnimStatus);
     _tabAnimCtrl.dispose();
     widget.store.removeListener(_onStoreChanged);
@@ -117,6 +132,24 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
       initialEvent: ev,
       sequence: widget.store.visibleLiveEvents,
     );
+  }
+
+  void _handleQuantIntentReceived(QuantOrderIntent intent) {
+    if (!mounted) return;
+    unawaited(showQuantIntentApprovalPopup(
+      context: context,
+      capital: widget.store.capital,
+      intent: intent,
+      isDesktop: false,
+      onShowToast: _showMessage,
+      onOpenQuantTab: () {
+        widget.store.setNavIndex(1);
+        unawaited(widget.store.capital.setTab(CapitalMarketTab.quant));
+        if (intent.market.isNotEmpty) {
+          widget.store.capital.setQuantMarket(intent.market);
+        }
+      },
+    ));
   }
 
   void _showMessage(String message, {String? actionLabel, VoidCallback? onAction}) {

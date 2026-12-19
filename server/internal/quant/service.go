@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -375,6 +376,47 @@ func BuildSignalCandidates(snaps []capital.CryptoMarketSnapshot) []SignalCandida
 	return out
 }
 
+// parseFlexInt parses JSON integers encoded as int, float (e.g. 3.0), string, "unlimited", +inf, or null.
+func parseFlexInt(raw json.RawMessage) (int, bool) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return 0, false
+	}
+	var f float64
+	if json.Unmarshal(raw, &f) == nil {
+		if math.IsNaN(f) || math.IsInf(f, -1) {
+			return 0, false
+		}
+		if math.IsInf(f, 1) || f > math.MaxInt32 {
+			return -1, true
+		}
+		if f < math.MinInt32 {
+			return 0, false
+		}
+		return int(math.Round(f)), true
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		norm := strings.ToLower(strings.TrimSpace(str))
+		if norm == "unlimited" || norm == "inf" || norm == "+inf" || norm == "infinity" {
+			return -1, true
+		}
+		if v, err := strconv.ParseFloat(norm, 64); err == nil {
+			if math.IsNaN(v) || math.IsInf(v, -1) {
+				return 0, false
+			}
+			if math.IsInf(v, 1) || v > math.MaxInt32 {
+				return -1, true
+			}
+			if v < math.MinInt32 {
+				return 0, false
+			}
+			return int(math.Round(v)), true
+		}
+	}
+	return 0, false
+}
+
 func (s *Service) fetchSidecarConfig(ctx context.Context) (*SidecarLiveConfig, error) {
 	rawCfg, err := s.sidecarReq(ctx, http.MethodGet, "/api/v1/show_config", nil)
 	if err != nil {
@@ -385,7 +427,7 @@ func (s *Service) fetchSidecarConfig(ctx context.Context) (*SidecarLiveConfig, e
 		Strategy      string          `json:"strategy"`
 		Timeframe     string          `json:"timeframe"`
 		DryRun        *bool           `json:"dry_run"`
-		MaxOpenTrades int             `json:"max_open_trades"`
+		MaxOpenTrades json.RawMessage `json:"max_open_trades"`
 		StakeAmount   json.RawMessage `json:"stake_amount"`
 		StakeCurrency string          `json:"stake_currency"`
 		Exchange      string          `json:"exchange"`
@@ -393,10 +435,11 @@ func (s *Service) fetchSidecarConfig(ctx context.Context) (*SidecarLiveConfig, e
 	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
 		return nil, fmt.Errorf("parse sidecar show_config: %w", err)
 	}
+	maxTrades, _ := parseFlexInt(cfg.MaxOpenTrades)
 	live := &SidecarLiveConfig{
 		// Fail-safe: missing dry_run is treated as false (live mode) so start guard cannot be bypassed.
 		DryRun:        cfg.DryRun != nil && *cfg.DryRun,
-		MaxOpenTrades: cfg.MaxOpenTrades,
+		MaxOpenTrades: maxTrades,
 		StakeCurrency: strings.TrimSpace(cfg.StakeCurrency),
 		Exchange:      strings.ToLower(strings.TrimSpace(cfg.Exchange)),
 		Strategy:      strings.TrimSpace(cfg.Strategy),
@@ -435,7 +478,9 @@ func computePolicyMismatches(pol RiskPolicy, live *SidecarLiveConfig) []string {
 	if live.Exchange != "" && pol.Exchange != "" && !strings.EqualFold(live.Exchange, strings.TrimSpace(pol.Exchange)) {
 		out = append(out, fmt.Sprintf("交易所不一致：本地选择 %s，Sidecar 实际配置 %s", strings.ToUpper(pol.Exchange), strings.ToUpper(live.Exchange)))
 	}
-	if live.MaxOpenTrades > 0 && pol.MaxOpenTrades > 0 && live.MaxOpenTrades != pol.MaxOpenTrades {
+	if live.MaxOpenTrades < 0 && pol.MaxOpenTrades > 0 {
+		out = append(out, fmt.Sprintf("最大持仓数不一致：本地上限 %d，Sidecar 为无限制 (%d)", pol.MaxOpenTrades, live.MaxOpenTrades))
+	} else if live.MaxOpenTrades > 0 && pol.MaxOpenTrades > 0 && live.MaxOpenTrades != pol.MaxOpenTrades {
 		out = append(out, fmt.Sprintf("最大持仓数不一致：本地上限 %d，Sidecar 实际 %d", pol.MaxOpenTrades, live.MaxOpenTrades))
 	}
 	if pol.MaxStakeUSD > 0 {

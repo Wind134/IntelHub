@@ -7,6 +7,7 @@ import '../core/updater.dart';
 import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../platform/native_notifier.dart';
 
 /// Platform-native OTA update UI:
@@ -15,15 +16,16 @@ import '../platform/native_notifier.dart';
 Future<void> showOtaUpdateDialog(BuildContext context, ReleaseInfo info) async {
   final isDesktop = context.intelTokens.isDesktop;
   if (isDesktop) {
-    await showDialog<void>(
+    await showIntelDialog<void>(
       context: context,
+      isDesktop: true,
       barrierColor: Colors.black.withValues(alpha: 0.32),
       barrierDismissible: true,
       builder: (_) => _OtaUpdateDialog(info: info, isDesktop: true),
     );
     return;
   }
-  await showModalBottomSheet<void>(
+  await showIntelBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,

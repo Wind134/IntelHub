@@ -808,8 +808,9 @@ Future<void> showOriginalSourceDialog(BuildContext context, IntelEvent ev) async
   }
 
   // Android Material 3 Expressive rounded floating bottom sheet
-  await showModalBottomSheet<void>(
+  await showIntelBottomSheet<void>(
     context: context,
+    isScrollControlled: false,
     backgroundColor: Colors.transparent,
     barrierColor: Colors.black.withValues(alpha: 0.36),
     builder: (ctx) => SafeArea(

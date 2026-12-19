@@ -17,10 +17,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"intel-hub/internal/ledger"
 	"intel-hub/internal/model"
 )
 
@@ -126,10 +128,6 @@ func (f *FCMNotifier) sendMessage(ctx context.Context, device model.ClientDevice
 	if !f.Enabled() || device.FCMToken == "" {
 		return nil
 	}
-	tok, err := f.getAccessToken(ctx)
-	if err != nil {
-		return err
-	}
 
 	channelID := "intel_high"
 	if ev.Score >= 9 || eventType == "event.major_update" {
@@ -168,6 +166,109 @@ func (f *FCMNotifier) sendMessage(ctx context.Context, device model.ClientDevice
 		},
 	}
 
+	return f.sendPayload(ctx, payload)
+}
+
+// SendQuantIntentToDevice dispatches a high-priority Android notification for a pending OrderIntent.
+func (f *FCMNotifier) SendQuantIntentToDevice(ctx context.Context, device model.ClientDevice, it ledger.OrderIntent) error {
+	if !f.Enabled() || device.FCMToken == "" || strings.TrimSpace(it.IntentID) == "" {
+		return nil
+	}
+	ttlSec := 300
+	if it.ExpiresAt > 0 {
+		rem := int(it.ExpiresAt - time.Now().Unix())
+		if rem <= 0 {
+			return nil
+		}
+		if rem < ttlSec {
+			ttlSec = rem
+		}
+		if ttlSec < 30 {
+			ttlSec = 30
+		}
+	}
+	title := fmt.Sprintf("⚡ 待审批下单 · %s %s", it.Side, it.Symbol)
+	bodyText := formatQuantIntentBody(it, ttlSec)
+	tag := "quant:" + it.IntentID
+	payload := map[string]any{
+		"message": map[string]any{
+			"token": device.FCMToken,
+			"notification": map[string]any{
+				"title": title,
+				"body":  bodyText,
+			},
+			"data": map[string]string{
+				"event_type":      "quant.intent",
+				"quant_intent_id": it.IntentID,
+				"symbol":          it.Symbol,
+				"market":          string(it.Market),
+				"side":            it.Side,
+			},
+			"android": map[string]any{
+				"priority":       "HIGH",
+				"ttl":            fmt.Sprintf("%ds", ttlSec),
+				"direct_boot_ok": true,
+				"notification": map[string]any{
+					"channel_id":              "intel_critical",
+					"tag":                     tag,
+					"icon":                    "ic_stat_intel",
+					"color":                   "#0066FF",
+					"notification_priority":   "PRIORITY_MAX",
+					"default_sound":           true,
+					"default_vibrate_timings": true,
+				},
+			},
+		},
+	}
+	return f.sendPayload(ctx, payload)
+}
+
+func formatQuantPrice(p float64) string {
+	if p == 0 {
+		return "0.00"
+	}
+	abs := p
+	if abs < 0 {
+		abs = -abs
+	}
+	switch {
+	case abs < 0.01:
+		return strconv.FormatFloat(p, 'f', 6, 64)
+	case abs < 1:
+		return strconv.FormatFloat(p, 'f', 4, 64)
+	default:
+		return fmt.Sprintf("%.2f", p)
+	}
+}
+
+func formatQuantQty(q float64) string {
+	return strconv.FormatFloat(q, 'f', -1, 64)
+}
+
+func formatQuantIntentBody(it ledger.OrderIntent, ttlSec int) string {
+	parts := []string{
+		fmt.Sprintf("数量 %s · 参考价 %s", formatQuantQty(it.Qty), formatQuantPrice(it.RefPrice)),
+	}
+	if it.StopLoss > 0 {
+		parts = append(parts, fmt.Sprintf("止损 %s", formatQuantPrice(it.StopLoss)))
+	}
+	mins := (ttlSec + 59) / 60
+	if mins < 1 {
+		mins = 1
+	}
+	parts = append(parts, fmt.Sprintf("%d分钟内有效", mins))
+	body := strings.Join(parts, " · ")
+	if r := strings.TrimSpace(it.Rationale); r != "" {
+		body += " | " + truncateRunes(r, 80)
+	}
+	return body
+}
+
+func (f *FCMNotifier) sendPayload(ctx context.Context, payload map[string]any) error {
+	tok, err := f.getAccessToken(ctx)
+	if err != nil {
+		return err
+	}
 	body, _ := json.Marshal(payload)
 	endpoint := f.sendEndpointOverride
 	if endpoint == "" {

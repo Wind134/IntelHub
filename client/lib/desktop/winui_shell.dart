@@ -6,14 +6,17 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../core/models.dart';
+import '../core/quant_models.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 import '../platform/windows_tray.dart';
+import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
 import '../views/briefing_view.dart';
 import '../views/capital_view.dart';
 import '../views/settings_view.dart';
+import '../widgets/quant_approval_popup.dart';
 import '../widgets/score_tier_badge.dart';
 import 'winui_controls.dart';
 import 'winui_detail_pane.dart';
@@ -59,11 +62,21 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       });
     }
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
-    widget.store.onSystemMessage = (msg) => _showCornerToast(msg);
+    widget.store.attachQuantIntentHandler(_handleQuantIntentReceived);
+    widget.store.onSystemMessage = _showCornerToast;
   }
 
   @override
   void dispose() {
+    if (widget.store.onNotificationEventOpened == _handleNotificationOpened) {
+      widget.store.onNotificationEventOpened = null;
+    }
+    if (widget.store.onQuantIntentReceived == _handleQuantIntentReceived) {
+      widget.store.onQuantIntentReceived = null;
+    }
+    if (widget.store.onSystemMessage == _showCornerToast) {
+      widget.store.onSystemMessage = null;
+    }
     HardwareKeyboard.instance.removeHandler(_handleGlobalKeyEvent);
     if (Platform.isWindows) {
       windowManager.removeListener(this);
@@ -104,7 +117,30 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     });
   }
 
+  void _handleQuantIntentReceived(QuantOrderIntent intent) {
+    if (!mounted) return;
+    setState(() {
+      _aiDrawerOpen = false;
+      _statusFlyoutOpen = false;
+    });
+    unawaited(showQuantIntentApprovalPopup(
+      context: context,
+      capital: widget.store.capital,
+      intent: intent,
+      isDesktop: true,
+      onShowToast: _showCornerToast,
+      onOpenQuantTab: () {
+        widget.store.setNavIndex(1);
+        unawaited(widget.store.capital.setTab(CapitalMarketTab.quant));
+        if (intent.market.isNotEmpty) {
+          widget.store.capital.setQuantMarket(intent.market);
+        }
+      },
+    ));
+  }
+
   void _showCornerToast(String message, {String? actionLabel, VoidCallback? onAction}) {
+    if (!mounted) return;
     _toastTimer?.cancel();
     setState(() {
       _toastMessage = message;

@@ -535,6 +535,10 @@ class QuantPositionInfo {
   final double qty;
   final double avgCost;
   final double stopLoss;
+  final double lastPrice;
+  final double marketValue;
+  final double unrealizedPnl;
+  final double unrealizedPnlPct;
 
   const QuantPositionInfo({
     required this.accountId,
@@ -544,17 +548,33 @@ class QuantPositionInfo {
     required this.qty,
     required this.avgCost,
     this.stopLoss = 0,
+    this.lastPrice = 0,
+    this.marketValue = 0,
+    this.unrealizedPnl = 0,
+    this.unrealizedPnlPct = 0,
   });
 
-  factory QuantPositionInfo.fromJson(Map<String, dynamic> j) => QuantPositionInfo(
-        accountId: (j['account_id'] as String?) ?? '',
-        symbol: (j['symbol'] as String?) ?? '',
-        market: (j['market'] as String?) ?? '',
-        side: (j['side'] as String?) ?? 'LONG',
-        qty: (j['qty'] as num?)?.toDouble() ?? 0,
-        avgCost: (j['avg_cost'] as num?)?.toDouble() ?? 0,
-        stopLoss: (j['stop_loss'] as num?)?.toDouble() ?? 0,
-      );
+  factory QuantPositionInfo.fromJson(Map<String, dynamic> j) {
+    final qty = (j['qty'] as num?)?.toDouble() ?? 0;
+    final avg = (j['avg_cost'] as num?)?.toDouble() ?? 0;
+    final last = (j['last_price'] as num?)?.toDouble() ?? avg;
+    final mv = (j['market_value'] as num?)?.toDouble() ?? (qty * last);
+    final pnl = (j['unrealized_pnl'] as num?)?.toDouble() ?? ((last - avg) * qty);
+    final pct = (j['unrealized_pnl_pct'] as num?)?.toDouble() ?? (avg > 0 ? (last - avg) / avg * 100.0 : 0.0);
+    return QuantPositionInfo(
+      accountId: (j['account_id'] as String?) ?? '',
+      symbol: (j['symbol'] as String?) ?? '',
+      market: (j['market'] as String?) ?? '',
+      side: (j['side'] as String?) ?? 'LONG',
+      qty: qty,
+      avgCost: avg,
+      stopLoss: (j['stop_loss'] as num?)?.toDouble() ?? 0,
+      lastPrice: last,
+      marketValue: mv,
+      unrealizedPnl: pnl,
+      unrealizedPnlPct: pct,
+    );
+  }
 }
 
 class QuantPlatformSnapshot {
@@ -565,7 +585,13 @@ class QuantPlatformSnapshot {
   final List<MarketFreshnessInfo> marketFreshness;
   final List<QuantAccountInfo> accounts;
   final List<QuantOrderIntent> pendingIntents;
+  final List<QuantOrderIntent> recentIntents;
   final List<QuantPositionInfo> openPositions;
+  final int closedTrades;
+  final int winTrades;
+  final int lossTrades;
+  final double realizedPnl;
+  final double winRatePct;
   final int bufferedSymbols;
   final int auditEntries;
   final bool auditValid;
@@ -579,7 +605,13 @@ class QuantPlatformSnapshot {
     this.marketFreshness = const [],
     this.accounts = const [],
     this.pendingIntents = const [],
+    this.recentIntents = const [],
     this.openPositions = const [],
+    this.closedTrades = 0,
+    this.winTrades = 0,
+    this.lossTrades = 0,
+    this.realizedPnl = 0,
+    this.winRatePct = 0,
     this.bufferedSymbols = 0,
     this.auditEntries = 0,
     this.auditValid = false,
@@ -603,10 +635,19 @@ class QuantPlatformSnapshot {
             .whereType<Map>()
             .map((e) => QuantOrderIntent.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
+        recentIntents: ((j['recent_intents'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantOrderIntent.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
         openPositions: ((j['open_positions'] as List?) ?? const [])
             .whereType<Map>()
             .map((e) => QuantPositionInfo.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
+        closedTrades: (j['closed_trades'] as num?)?.toInt() ?? 0,
+        winTrades: (j['win_trades'] as num?)?.toInt() ?? 0,
+        lossTrades: (j['loss_trades'] as num?)?.toInt() ?? 0,
+        realizedPnl: (j['realized_pnl'] as num?)?.toDouble() ?? 0,
+        winRatePct: (j['win_rate_pct'] as num?)?.toDouble() ?? 0,
         bufferedSymbols: (j['buffered_symbols'] as num?)?.toInt() ?? 0,
         auditEntries: (j['audit_entries'] as num?)?.toInt() ?? 0,
         auditValid: (j['audit_valid'] as bool?) ?? false,
@@ -1005,6 +1046,10 @@ class QuantConnectorSummary {
   final String trdEnv;
   final bool online;
   final String statusText;
+  final bool opendConnected;
+  final bool captchaRequired;
+  final bool lv1Hk;
+  final bool lv1Us;
   final int quotaUsed;
   final int quotaMax;
   final int lastTickAt;
@@ -1023,6 +1068,10 @@ class QuantConnectorSummary {
     this.trdEnv = 'SIMULATE',
     this.online = false,
     this.statusText = '未启用',
+    this.opendConnected = false,
+    this.captchaRequired = false,
+    this.lv1Hk = false,
+    this.lv1Us = false,
     this.quotaUsed = 0,
     this.quotaMax = 0,
     this.lastTickAt = 0,
@@ -1042,6 +1091,10 @@ class QuantConnectorSummary {
         trdEnv: (j['trd_env'] as String?) ?? 'SIMULATE',
         online: (j['online'] as bool?) ?? false,
         statusText: (j['status_text'] as String?) ?? '未启用',
+        opendConnected: (j['opend_connected'] as bool?) ?? false,
+        captchaRequired: (j['captcha_required'] as bool?) ?? false,
+        lv1Hk: (j['lv1_hk'] as bool?) ?? false,
+        lv1Us: (j['lv1_us'] as bool?) ?? false,
         quotaUsed: (j['quota_used'] as num?)?.toInt() ?? 0,
         quotaMax: (j['quota_max'] as num?)?.toInt() ?? 0,
         lastTickAt: (j['last_tick_at'] as num?)?.toInt() ?? 0,
@@ -1055,6 +1108,10 @@ class QuantConnectorTestResult {
   final String trdEnv;
   final bool dryRun;
   final bool connected;
+  final bool opendConnected;
+  final bool captchaRequired;
+  final bool lv1Hk;
+  final bool lv1Us;
   final int quotaUsed;
   final int quotaMax;
   final String message;
@@ -1067,6 +1124,10 @@ class QuantConnectorTestResult {
     this.trdEnv = '',
     this.dryRun = true,
     this.connected = false,
+    this.opendConnected = false,
+    this.captchaRequired = false,
+    this.lv1Hk = false,
+    this.lv1Us = false,
     this.quotaUsed = 0,
     this.quotaMax = 0,
     this.message = '',
@@ -1080,6 +1141,10 @@ class QuantConnectorTestResult {
         trdEnv: (j['trd_env'] as String?) ?? '',
         dryRun: (j['dry_run'] as bool?) ?? true,
         connected: (j['connected'] as bool?) ?? false,
+        opendConnected: (j['opend_connected'] as bool?) ?? false,
+        captchaRequired: (j['captcha_required'] as bool?) ?? false,
+        lv1Hk: (j['lv1_hk'] as bool?) ?? false,
+        lv1Us: (j['lv1_us'] as bool?) ?? false,
         quotaUsed: (j['quota_used'] as num?)?.toInt() ?? 0,
         quotaMax: (j['quota_max'] as num?)?.toInt() ?? 0,
         message: (j['message'] as String?) ?? '',

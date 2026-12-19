@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"intel-hub/internal/config"
+	"intel-hub/internal/ledger"
 	"intel-hub/internal/model"
 )
 
@@ -153,6 +154,73 @@ func (f *FeishuNotifier) SendDigestCard(ctx context.Context, d model.DailyDigest
 			},
 		},
 		"elements": elements,
+	}
+	if strings.TrimSpace(f.cfg.FeishuWebhook) != "" {
+		return f.sendWebhook(ctx, card)
+	}
+	_, err := f.sendAppMessage(ctx, card)
+	return err
+}
+
+// SendQuantIntentCard pushes a pending OrderIntent approval reminder card to Feishu.
+func (f *FeishuNotifier) SendQuantIntentCard(ctx context.Context, it ledger.OrderIntent) error {
+	if !f.Enabled() || strings.TrimSpace(it.IntentID) == "" {
+		return nil
+	}
+	expireStr := "即将过期"
+	if it.ExpiresAt > 0 {
+		rem := int(it.ExpiresAt - time.Now().Unix())
+		if rem <= 0 {
+			return nil
+		}
+		mins := (rem + 59) / 60
+		expireStr = fmt.Sprintf("%s 过期（约 %d 分钟有效）", time.Unix(it.ExpiresAt, 0).In(shanghaiLoc).Format("15:04:05"), mins)
+	}
+	safeSym := sanitizeFeishuMarkdown(it.Symbol)
+	safeAcc := sanitizeFeishuMarkdown(it.AccountID)
+	priceLine := fmt.Sprintf("**参考价**：%s", formatQuantPrice(it.RefPrice))
+	if it.LimitPrice > 0 {
+		priceLine = fmt.Sprintf("**参考价 / 限价**：%s / %s", formatQuantPrice(it.RefPrice), formatQuantPrice(it.LimitPrice))
+	}
+	lines := []string{
+		fmt.Sprintf("**标的**：`%s`（%s · %s）", safeSym, it.Market, safeAcc),
+		fmt.Sprintf("**方向 / 数量**：**%s** %s", it.Side, formatQuantQty(it.Qty)),
+		priceLine,
+	}
+	if it.StopLoss > 0 {
+		lines = append(lines, fmt.Sprintf("**硬止损**：%s", formatQuantPrice(it.StopLoss)))
+	}
+	if it.RiskPct > 0 {
+		lines = append(lines, fmt.Sprintf("**风险占比**：%.2f%%（滑点护栏 %.1f%%）", it.RiskPct, it.MaxSlippagePct))
+	}
+	lines = append(lines, fmt.Sprintf("**有效期**：%s", expireStr))
+	if r := sanitizeFeishuMarkdown(it.Rationale); r != "" {
+		lines = append(lines, fmt.Sprintf("**触发理由**：%s", truncateRunes(r, 200)))
+	}
+	card := map[string]any{
+		"config": map[string]any{"wide_screen_mode": true},
+		"header": map[string]any{
+			"template": "orange",
+			"title": map[string]any{
+				"tag":     "plain_text",
+				"content": fmt.Sprintf("⚡ 待审批下单 · %s %s", it.Side, it.Symbol),
+			},
+		},
+		"elements": []any{
+			map[string]any{
+				"tag":     "markdown",
+				"content": strings.Join(lines, "\n"),
+			},
+			map[string]any{
+				"tag": "note",
+				"elements": []any{
+					map[string]any{
+						"tag":     "plain_text",
+						"content": fmt.Sprintf("请前往 Windows / Android 客户端及时批准或拒绝 · %s", it.IntentID),
+					},
+				},
+			},
+		},
 	}
 	if strings.TrimSpace(f.cfg.FeishuWebhook) != "" {
 		return f.sendWebhook(ctx, card)

@@ -366,6 +366,7 @@ func runServe(args []string) {
 	barFeeder.SetRegion(cfg.NormalizedRegion())
 	barFeeder.SetTushareToken(cfg.Server.TushareToken)
 	barFeeder.SetExtraSymbolsProvider(extraQuantSyms)
+	quantConnectors.SetSymbolsProvider(barFeeder.ActiveSymbols)
 	srv.SetBarFeeder(barFeeder)
 	strategyRunner := quant.NewStrategyRunner(quantGw, quant.DefaultRunnerInterval, func(it ledger.OrderIntent) {
 		srv.BroadcastQuantIntent(it)

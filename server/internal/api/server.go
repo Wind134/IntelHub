@@ -148,8 +148,7 @@ func (s *Server) SetQuantConnectors(m *quant.ConnectorManager) {
 	s.quantConnectors = m
 }
 
-// BroadcastQuantIntent notifies connected WebSocket clients of a newly generated OrderIntent.
-func (s *Server) BroadcastQuantIntent(it ledger.OrderIntent) {
+func (s *Server) broadcastQuantIntentWS(it ledger.OrderIntent) {
 	if s.hub == nil {
 		return
 	}
@@ -158,6 +157,55 @@ func (s *Server) BroadcastQuantIntent(it ledger.OrderIntent) {
 		Payload: it,
 		SentAt:  time.Now().Unix(),
 	})
+}
+
+// BroadcastQuantIntent notifies connected WebSocket clients of a newly generated OrderIntent
+// and dispatches async Feishu + Android FCM push alerts for PENDING intents on the primary node.
+func (s *Server) BroadcastQuantIntent(it ledger.OrderIntent) {
+	s.broadcastQuantIntentWS(it)
+	if s.cfg == nil || s.cfg.IsStandby() || (s.store != nil && s.store.IsReadOnly()) {
+		return
+	}
+	if !strings.EqualFold(it.Status, "PENDING") || strings.TrimSpace(it.IntentID) == "" {
+		return
+	}
+	if it.ExpiresAt > 0 && it.ExpiresAt <= time.Now().Unix() {
+		return
+	}
+	intent := it
+	if s.feishu != nil && s.feishu.Enabled() && s.GetNotificationPolicy().EnableFeishu {
+		s.trackGo(func() {
+			nctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := s.feishu.SendQuantIntentCard(nctx, intent); err != nil {
+				log.Printf("[feishu:quant_intent] intent=%s err=%v", intent.IntentID, err)
+			}
+		})
+	}
+	if s.fcm != nil && s.fcm.Enabled() && s.store != nil {
+		s.trackGo(func() {
+			nctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			devices, err := s.store.ListFCMDevices(nctx)
+			if err != nil || len(devices) == 0 {
+				return
+			}
+			nowBJ := time.Now().In(shanghaiLoc)
+			eligible := make([]model.ClientDevice, 0, len(devices))
+			for _, dev := range devices {
+				if !intent.IsEmergencyExit && inQuietHours(dev.QuietHours, nowBJ) {
+					continue
+				}
+				eligible = append(eligible, dev)
+			}
+			if len(eligible) == 0 {
+				return
+			}
+			s.dispatchFCMWithLabel(nctx, "fcm:quant_intent", intent.IntentID, eligible, func(c context.Context, d model.ClientDevice) error {
+				return s.fcm.SendQuantIntentToDevice(c, d, intent)
+			})
+		})
+	}
 }
 
 // QuantService returns the underlying quant sidecar policy service.
@@ -407,6 +455,10 @@ func (s *Server) dispatchFCMToDevices(ctx context.Context, tag string, devices [
 }
 
 func (s *Server) dispatchFCMWithSender(ctx context.Context, tag string, devices []model.ClientDevice, ev *model.IntelEvent, sendFn func(context.Context, model.ClientDevice) error) (sent int, pruned int, lastErr error) {
+	return s.dispatchFCMWithLabel(ctx, tag, ev.EventCode, devices, sendFn)
+}
+
+func (s *Server) dispatchFCMWithLabel(ctx context.Context, tag string, label string, devices []model.ClientDevice, sendFn func(context.Context, model.ClientDevice) error) (sent int, pruned int, lastErr error) {
 	if s.fcm == nil || !s.fcm.Enabled() || len(devices) == 0 {
 		return 0, 0, nil
 	}
@@ -445,7 +497,7 @@ func (s *Server) dispatchFCMWithSender(ctx context.Context, tag string, devices 
 		}(dev)
 	}
 	wg.Wait()
-	log.Printf("[%s] event=%s sent=%d/%d pruned=%d", tag, ev.EventCode, sent, len(devices), pruned)
+	log.Printf("[%s] target=%s sent=%d/%d pruned=%d", tag, label, sent, len(devices), pruned)
 	return sent, pruned, lastErr
 }
 
@@ -602,6 +654,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/quant/connectors", s.auth(s.handleListQuantConnectors))
 		mux.HandleFunc("PUT /api/v1/quant/connectors/{broker}", s.auth(s.handleSaveQuantConnector))
 		mux.HandleFunc("POST /api/v1/quant/connectors/{broker}/test", s.auth(s.handleTestQuantConnector))
+		mux.HandleFunc("POST /api/v1/quant/connectors/futu/sync-subscriptions", s.auth(s.handleSyncFutuSubscriptions))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1772,6 +1825,7 @@ func (s *Server) handleQuantProposeIntent(w http.ResponseWriter, r *http.Request
 		writeQuantDomainError(w, err)
 		return
 	}
+	s.broadcastQuantIntentWS(intent)
 	writeJSON(w, http.StatusCreated, intent)
 }
 
@@ -1898,14 +1952,42 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
 		return
 	}
-	tf := strings.TrimSpace(r.URL.Query().Get("timeframe"))
+	tf := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("timeframe")))
 	if tf == "" {
 		tf = "1m"
 	}
 	limit := 200
+	if tf == "30m" || tf == "1d" {
+		limit = 500
+	}
 	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
 		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2400 {
 			limit = n
+		}
+	}
+	canon, mkt, _, _ := market.NormalizeSymbol(symbol)
+	if canon == "" {
+		canon = symbol
+	}
+	if (mkt == market.MarketHK || mkt == market.MarketUS) &&
+		s.quantConnectors != nil &&
+		s.cfg != nil && !s.cfg.IsStandby() &&
+		(s.store == nil || !s.store.IsReadOnly()) &&
+		s.quantGw != nil && s.quantGw.Calendar().IsTradingSession(mkt, time.Now().UTC()) {
+		isActive := s.barFeeder == nil
+		if !isActive {
+			for _, sym := range s.barFeeder.ActiveSymbols(r.Context()) {
+				if sym == canon {
+					isActive = true
+					break
+				}
+			}
+		}
+		if isActive {
+			latest, hasLatest := s.quantGw.Bars().LatestBar(canon)
+			if !hasLatest || !strings.EqualFold(latest.Source, "futu") || time.Since(time.UnixMilli(latest.CloseTimeMS)) > 2*time.Minute {
+				s.quantConnectors.SubscribeFutuSymbolAsync(canon)
+			}
 		}
 	}
 	if len(s.quantGw.Bars().ListBars(symbol, 1)) == 0 && s.barFeeder != nil {
@@ -1913,7 +1995,15 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.barFeeder.WarmSymbol(wctx, symbol)
 		cancel()
 	}
-	bars, err := s.quantGw.Bars().Synthesize(symbol, tf)
+	var (
+		bars []market.Bar
+		err  error
+	)
+	if tf != "1m" && s.barFeeder != nil {
+		bars, err = s.barFeeder.GetChartBars(r.Context(), symbol, tf, limit)
+	} else {
+		bars, err = s.quantGw.Bars().Synthesize(symbol, tf)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -1923,10 +2013,6 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(bars) > limit {
 		bars = bars[len(bars)-limit:]
-	}
-	canon, _, _, _ := market.NormalizeSymbol(symbol)
-	if canon == "" {
-		canon = symbol
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"symbol":    canon,
@@ -2205,6 +2291,28 @@ func (s *Server) handleTestQuantConnector(w http.ResponseWriter, r *http.Request
 	res, err := s.quantConnectors.TestConnector(r.Context(), broker, override)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSyncFutuSubscriptions(w http.ResponseWriter, r *http.Request) {
+	if s.quantConnectors == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "connector manager unavailable"})
+		return
+	}
+	var req struct {
+		Symbols []string `json:"symbols"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+	}
+	res, err := s.quantConnectors.SyncFutuSubscriptions(r.Context(), req.Symbols)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
