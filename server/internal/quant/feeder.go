@@ -1,6 +1,7 @@
 package quant
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,8 +24,10 @@ const (
 	defaultBinanceVisionBaseURL  = "https://data-api.binance.vision"
 	defaultYahooChartBaseURL     = "https://query1.finance.yahoo.com"
 	defaultTencentKLineBaseURL   = "https://ifzq.gtimg.cn"
+	defaultTushareBaseURL        = "https://api.tushare.pro"
 	defaultFeederUserAgent       = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 	feederWarmCooldown           = 30 * time.Second
+	feederTushareStkMinsCooldown = 65 * time.Second
 	feederExternalSidecarGuard   = 2 * time.Minute
 	feederCryptoRefreshInterval  = 20 * time.Second
 	feederStockRefreshInterval   = 60 * time.Second
@@ -49,9 +52,12 @@ type BarFeeder struct {
 	binanceBaseURL string
 	yahooBaseURL   string
 	tencentBaseURL string
+	tushareBaseURL string
+	tushareToken   string
 
-	mu       sync.Mutex
-	warmedAt map[string]time.Time
+	mu                 sync.Mutex
+	warmedAt           map[string]time.Time
+	tushareStkMinsLast time.Time
 }
 
 func NewBarFeeder(gw *Gateway) *BarFeeder {
@@ -62,8 +68,22 @@ func NewBarFeeder(gw *Gateway) *BarFeeder {
 		binanceBaseURL: defaultBinanceVisionBaseURL,
 		yahooBaseURL:   defaultYahooChartBaseURL,
 		tencentBaseURL: defaultTencentKLineBaseURL,
+		tushareBaseURL: defaultTushareBaseURL,
 		warmedAt:       make(map[string]time.Time),
 	}
+}
+
+// SetTushareToken configures the optional Tushare Pro token for A-share rt_min / stk_mins feeds.
+func (f *BarFeeder) SetTushareToken(token string) {
+	f.mu.Lock()
+	f.tushareToken = strings.TrimSpace(token)
+	f.mu.Unlock()
+}
+
+func (f *BarFeeder) getTushareToken() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tushareToken
 }
 
 // ToYahooTicker maps canonical symbols (CN/HK/US) to Yahoo Finance chart tickers.
@@ -355,12 +375,12 @@ func ParseTencentM1(canonSym, txKey string, body []byte) ([]market.Bar, error) {
 		if err != nil {
 			continue
 		}
-		// Tencent mkline uses OCHL order: [time, open, close, high, low, volume].
+		// Tencent mkline uses OCHL order ([time, open, close, high, low, volume_lots]) in lots of 100 shares.
 		o := parseJSONFloat(r[1])
 		c := parseJSONFloat(r[2])
 		h := parseJSONFloat(r[3])
 		l := parseJSONFloat(r[4])
-		v := parseJSONFloat(r[5])
+		v := parseJSONFloat(r[5]) * 100.0
 		if o <= 0 || h <= 0 || l <= 0 || c <= 0 {
 			continue
 		}
@@ -407,6 +427,196 @@ func sortBarsAsc(bars []market.Bar) {
 	})
 }
 
+// ParseTushareMinBars parses Tushare Pro rt_min / stk_mins JSON responses into ascending unadjusted 1m bars.
+func ParseTushareMinBars(canonSym string, body []byte, source string) ([]market.Bar, error) {
+	var payload struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			Fields []string `json:"fields"`
+			Items  [][]any  `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	if payload.Code != 0 {
+		return nil, fmt.Errorf("tushare code=%d msg=%s", payload.Code, payload.Msg)
+	}
+	col := make(map[string]int, len(payload.Data.Fields))
+	for i, name := range payload.Data.Fields {
+		col[strings.ToLower(strings.TrimSpace(name))] = i
+	}
+	timeIdx, ok := col["time"]
+	if !ok {
+		timeIdx, ok = col["trade_time"]
+	}
+	if !ok {
+		return nil, fmt.Errorf("tushare response missing time/trade_time field")
+	}
+	getFloat := func(row []any, key string) float64 {
+		idx, exists := col[key]
+		if !exists || idx >= len(row) || row[idx] == nil {
+			return 0
+		}
+		switch v := row[idx].(type) {
+		case float64:
+			return v
+		case string:
+			fv, _ := strconv.ParseFloat(strings.TrimSpace(v), 64)
+			return fv
+		default:
+			return 0
+		}
+	}
+	getStr := func(row []any, idx int) string {
+		if idx < 0 || idx >= len(row) || row[idx] == nil {
+			return ""
+		}
+		return strings.TrimSpace(fmt.Sprintf("%v", row[idx]))
+	}
+
+	bars := make([]market.Bar, 0, len(payload.Data.Items))
+	for _, row := range payload.Data.Items {
+		tsRaw := getStr(row, timeIdx)
+		var dt time.Time
+		var err error
+		if len(tsRaw) >= 19 {
+			dt, err = time.ParseInLocation("2006-01-02 15:04:05", tsRaw[:19], shanghaiTZ)
+		} else if len(tsRaw) >= 16 {
+			dt, err = time.ParseInLocation("2006-01-02 15:04", tsRaw[:16], shanghaiTZ)
+		} else {
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		o := getFloat(row, "open")
+		h := getFloat(row, "high")
+		l := getFloat(row, "low")
+		c := getFloat(row, "close")
+		v := getFloat(row, "vol")
+		amt := getFloat(row, "amount")
+		if o <= 0 || h <= 0 || l <= 0 || c <= 0 {
+			continue
+		}
+		if h < o || h < c {
+			h = math.Max(h, math.Max(o, c))
+		}
+		if l > o || l > c {
+			l = math.Min(l, math.Min(o, c))
+		}
+		b := market.Bar{
+			Symbol:      canonSym,
+			Timeframe:   "1m",
+			CloseTimeMS: dt.UTC().UnixMilli(),
+			Open:        o,
+			High:        h,
+			Low:         l,
+			Close:       c,
+			Volume:      math.Max(0, v),
+			Turnover:    math.Max(0, amt),
+			Adjusted:    false,
+			Source:      source,
+		}
+		if b.Valid() == nil {
+			bars = append(bars, b)
+		}
+	}
+	sortBarsAsc(bars)
+	return bars, nil
+}
+
+func (f *BarFeeder) doTushareQuery(ctx context.Context, apiName string, params map[string]any) ([]byte, error) {
+	tok := f.getTushareToken()
+	if tok == "" {
+		return nil, fmt.Errorf("tushare token not configured")
+	}
+	payload, err := json.Marshal(map[string]any{
+		"api_name": apiName,
+		"token":    tok,
+		"params":   params,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.tushareBaseURL, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", defaultFeederUserAgent)
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("tushare %s HTTP %d", apiName, resp.StatusCode)
+	}
+	return body, nil
+}
+
+// FetchTushareRTMin fetches the latest authoritative A-share 1m bar via Tushare Pro rt_min.
+func (f *BarFeeder) FetchTushareRTMin(ctx context.Context, canonSym string) ([]market.Bar, error) {
+	canon, mkt, code, err := market.NormalizeSymbol(canonSym)
+	if err != nil {
+		return nil, err
+	}
+	if mkt != market.MarketCN {
+		return nil, fmt.Errorf("tushare rt_min supports CN symbols only: %s", canon)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	body, err := f.doTushareQuery(cctx, "rt_min", map[string]any{
+		"ts_code": code,
+		"freq":    "1MIN",
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseTushareMinBars(canon, body, "tushare_rt_min")
+}
+
+// FetchTushareStkMins fetches historical A-share 1m bars via Tushare Pro stk_mins
+// guarded by a 65s cooldown to respect the 1-request/minute account quota.
+func (f *BarFeeder) FetchTushareStkMins(ctx context.Context, canonSym string, limit int) ([]market.Bar, error) {
+	canon, mkt, code, err := market.NormalizeSymbol(canonSym)
+	if err != nil {
+		return nil, err
+	}
+	if mkt != market.MarketCN {
+		return nil, fmt.Errorf("tushare stk_mins supports CN symbols only: %s", canon)
+	}
+	if limit <= 0 || limit > 2400 {
+		limit = 240
+	}
+	now := time.Now()
+	f.mu.Lock()
+	if !f.tushareStkMinsLast.IsZero() && now.Sub(f.tushareStkMinsLast) < feederTushareStkMinsCooldown {
+		f.mu.Unlock()
+		return nil, fmt.Errorf("tushare stk_mins cooldown active (1 call/min limit)")
+	}
+	f.tushareStkMinsLast = now
+	f.mu.Unlock()
+
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	body, err := f.doTushareQuery(cctx, "stk_mins", map[string]any{
+		"ts_code": code,
+		"freq":    "1min",
+		"limit":   limit,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ParseTushareMinBars(canon, body, "tushare_stk_mins")
+}
+
 // FetchCryptoBars fetches unadjusted 1m candles from OKX V5 with Binance Vision fallback.
 func (f *BarFeeder) FetchCryptoBars(ctx context.Context, canonSym string, limit int) ([]market.Bar, bool, error) {
 	_, _, code, err := market.NormalizeSymbol(canonSym)
@@ -440,23 +650,25 @@ func (f *BarFeeder) FetchCryptoBars(ctx context.Context, canonSym string, limit 
 	return bars, len(bars) > 0, nil
 }
 
-// FetchStockBars fetches unadjusted 1m bars from Yahoo Finance with Tencent fallback for CN symbols.
+// FetchStockBars fetches unadjusted 1m bars from Yahoo Finance with Tencent and Tushare Pro
+// fallbacks/overlays for A-share symbols.
 func (f *BarFeeder) FetchStockBars(ctx context.Context, canonSym string) ([]market.Bar, error) {
 	canon, mkt, code, err := market.NormalizeSymbol(canonSym)
 	if err != nil {
 		return nil, err
 	}
+	var bars []market.Bar
 	ticker := ToYahooTicker(canon)
 	yfURL := fmt.Sprintf("%s/v8/finance/chart/%s?interval=1m&range=5d", f.yahooBaseURL, url.QueryEscape(ticker))
 	body, yfErr := f.doGET(ctx, yfURL)
 	if yfErr == nil {
-		if bars, perr := ParseYahooChart(canon, body); perr == nil && len(bars) > 0 {
-			return bars, nil
+		if parsed, perr := ParseYahooChart(canon, body); perr == nil && len(parsed) > 0 {
+			bars = parsed
 		} else if perr != nil {
 			yfErr = perr
 		}
 	}
-	if mkt == market.MarketCN {
+	if len(bars) == 0 && mkt == market.MarketCN {
 		txPrefix := "sz"
 		if strings.HasSuffix(code, ".SH") {
 			txPrefix = "sh"
@@ -465,15 +677,51 @@ func (f *BarFeeder) FetchStockBars(ctx context.Context, canonSym string) ([]mark
 		txKey := txPrefix + digits
 		txURL := fmt.Sprintf("%s/appstock/app/kline/mkline?param=%s,m1,,240", f.tencentBaseURL, txKey)
 		if tBody, tErr := f.doGET(ctx, txURL); tErr == nil {
-			if bars, perr := ParseTencentM1(canon, txKey, tBody); perr == nil && len(bars) > 0 {
-				return bars, nil
+			if parsed, perr := ParseTencentM1(canon, txKey, tBody); perr == nil && len(parsed) > 0 {
+				bars = parsed
 			}
 		}
+	}
+	if len(bars) == 0 && mkt == market.MarketCN && f.getTushareToken() != "" {
+		if parsed, terr := f.FetchTushareStkMins(ctx, canon, 240); terr == nil && len(parsed) > 0 {
+			bars = parsed
+		}
+	}
+	// Overlay authoritative Tushare rt_min latest 1m candle for CN with a short 6s budget.
+	if mkt == market.MarketCN && f.getTushareToken() != "" {
+		rctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		rtBars, terr := f.FetchTushareRTMin(rctx, canon)
+		cancel()
+		if terr == nil && len(rtBars) > 0 {
+			bars = mergeBarsByCloseTime(bars, rtBars)
+		}
+	}
+	if len(bars) > 0 {
+		return bars, nil
 	}
 	if yfErr != nil {
 		return nil, yfErr
 	}
 	return nil, fmt.Errorf("no bars returned for %s", canon)
+}
+
+func mergeBarsByCloseTime(base, overlay []market.Bar) []market.Bar {
+	if len(overlay) == 0 {
+		return base
+	}
+	m := make(map[int64]market.Bar, len(base)+len(overlay))
+	for _, b := range base {
+		m[b.CloseTimeMS] = b
+	}
+	for _, b := range overlay {
+		m[b.CloseTimeMS] = b
+	}
+	out := make([]market.Bar, 0, len(m))
+	for _, b := range m {
+		out = append(out, b)
+	}
+	sortBarsAsc(out)
+	return out
 }
 
 func (f *BarFeeder) ingestBars(canonSym string, mkt market.Market, bars []market.Bar, markLive bool) int {
@@ -595,6 +843,15 @@ func (f *BarFeeder) refreshOpenStocks(ctx context.Context) {
 		}
 		if f.hasFreshExternalBar(canon, now) {
 			continue
+		}
+		if mkt == market.MarketCN && f.getTushareToken() != "" {
+			rctx, rcancel := context.WithTimeout(ctx, 6*time.Second)
+			rtBars, rerr := f.FetchTushareRTMin(rctx, canon)
+			rcancel()
+			if rerr == nil && len(rtBars) > 0 {
+				f.ingestBars(canon, mkt, rtBars, true)
+				continue
+			}
 		}
 		cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		bars, err := f.FetchStockBars(cctx, canon)

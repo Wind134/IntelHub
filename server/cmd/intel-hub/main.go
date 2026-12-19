@@ -366,6 +366,7 @@ func runServe(args []string) {
 	})
 	srv.SetQuantReconciler(reconciler)
 	barFeeder := quant.NewBarFeeder(quantGw)
+	barFeeder.SetTushareToken(cfg.Server.TushareToken)
 	srv.SetBarFeeder(barFeeder)
 	if !cfg.IsStandby() && !st.IsReadOnly() {
 		reconciler.Start(ctx)

@@ -46,8 +46,8 @@ func TestBarFeederParsersAndFallback(t *testing.T) {
 		t.Fatalf("ParseTencentM1 got %d bars err=%v", len(txBars), err)
 	}
 	wantUTC := time.Date(2026, 12, 18, 7, 0, 0, 0, time.UTC).UnixMilli() // 15:00 CST -> 07:00 UTC
-	if txBars[0].CloseTimeMS != wantUTC || txBars[0].Open != 1520.98 || txBars[0].Close != 1516.44 {
-		t.Fatalf("unexpected Tencent bar: %+v (want ts=%d)", txBars[0], wantUTC)
+	if txBars[0].CloseTimeMS != wantUTC || txBars[0].Open != 1520.98 || txBars[0].Close != 1516.44 || txBars[0].Volume != 228300 {
+		t.Fatalf("unexpected Tencent bar: %+v (want ts=%d vol=228300)", txBars[0], wantUTC)
 	}
 
 	// 4. Binance Vision fallback when OKX returns 500
@@ -84,6 +84,60 @@ func TestBarFeederParsersAndFallback(t *testing.T) {
 	})
 	if !feeder.hasFreshExternalBar("HK:00700.HK", now) {
 		t.Fatalf("expected hasFreshExternalBar true for fresh futu bar")
+	}
+}
+
+func TestBarFeederTushareParserOverlayAndRateLimit(t *testing.T) {
+	// 1. rt_min schema (fields: time, open, close, high, low, vol, amount) in UTC+8
+	rtJSON := []byte(`{"code":0,"msg":"","data":{
+		"fields":["ts_code","freq","time","open","close","high","low","vol","amount"],
+		"items":[["600519.SH","1MIN","2026-12-18 15:00:00",1516.44,1516.44,1516.44,1516.44,228283.0,346177472]]
+	}}`)
+	rtBars, err := ParseTushareMinBars("CN:600519.SH", rtJSON, "tushare_rt_min")
+	if err != nil || len(rtBars) != 1 {
+		t.Fatalf("ParseTushareMinBars rt_min got %d bars err=%v", len(rtBars), err)
+	}
+	wantUTC := time.Date(2026, 12, 18, 7, 0, 0, 0, time.UTC).UnixMilli()
+	if rtBars[0].CloseTimeMS != wantUTC || rtBars[0].Close != 1516.44 || rtBars[0].Adjusted {
+		t.Fatalf("unexpected rt_min bar: %+v", rtBars[0])
+	}
+
+	// 2. stk_mins schema (trade_time) + 65s cooldown guard
+	stkJSON := []byte(`{"code":0,"msg":"","data":{
+		"fields":["ts_code","trade_time","open","close","high","low","vol","amount"],
+		"items":[
+			["600519.SH","2026-12-18 14:59:00",1520.98,1520.98,1520.98,1520.98,1000.0,1520980.0],
+			["600519.SH","2026-12-18 15:00:00",1520.98,1516.44,1520.98,1516.44,228300.0,346177472.0]
+		]
+	}}`)
+	stkBars, err := ParseTushareMinBars("CN:600519.SH", stkJSON, "tushare_stk_mins")
+	if err != nil || len(stkBars) != 2 || stkBars[0].CloseTimeMS >= stkBars[1].CloseTimeMS {
+		t.Fatalf("ParseTushareMinBars stk_mins failed: len=%d err=%v", len(stkBars), err)
+	}
+
+	tsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(stkJSON)
+	}))
+	defer tsSrv.Close()
+	gw := NewGateway(nil, nil, market.NewFreshnessGuard(nil), market.NewBarStore(200, nil), nil)
+	feeder := NewBarFeeder(gw)
+	feeder.tushareBaseURL = tsSrv.URL
+	feeder.SetTushareToken("test-token")
+
+	if bars, err := feeder.FetchTushareStkMins(context.Background(), "CN:600519.SH", 10); err != nil || len(bars) != 2 {
+		t.Fatalf("first stk_mins call failed: len=%d err=%v", len(bars), err)
+	}
+	if _, err := feeder.FetchTushareStkMins(context.Background(), "CN:600519.SH", 10); err == nil {
+		t.Fatalf("expected cooldown error on immediate second stk_mins call")
+	}
+
+	// 3. Overlay prefers Tushare rt_min over Yahoo bar with same close timestamp.
+	merged := mergeBarsByCloseTime(
+		[]market.Bar{{Symbol: "CN:600519.SH", CloseTimeMS: wantUTC, Close: 1516.40, Source: "yahoo_1m"}},
+		rtBars,
+	)
+	if len(merged) != 1 || merged[0].Source != "tushare_rt_min" || merged[0].Close != 1516.44 {
+		t.Fatalf("expected tushare_rt_min overlay to win, got %+v", merged)
 	}
 }
 
