@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/fluid_motion.dart';
 import 'package:intel_hub_client/core/quant_models.dart';
+import 'package:intel_hub_client/widgets/quant_connectors_dialog.dart';
 import 'package:intel_hub_client/widgets/quant_market_quote_card.dart';
 import 'package:intel_hub_client/widgets/quant_platform_cards.dart';
 import 'package:intel_hub_client/widgets/quant_strategy_panel.dart';
@@ -376,5 +377,56 @@ void main() {
     // 4 wheel steps at max 220px clamped delta each (capped streakBoost <= 1.28) must not exceed ~680px
     expect(ctrl.offset, greaterThan(200));
     expect(ctrl.offset, lessThan(680));
+  });
+
+  testWidgets('QuantConnectorsDialog renders cleanly on Desktop and narrow 360dp Android', (tester) async {
+    const initial = [
+      QuantConnectorSummary(
+        broker: 'futu',
+        enabled: true,
+        configured: true,
+        baseUrl: 'http://127.0.0.1:18820',
+        hasToken: true,
+        tokenMask: 'fu****ok',
+        trdEnv: 'SIMULATE',
+        online: true,
+        quotaUsed: 25,
+        quotaMax: 300,
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: QuantConnectorsDialog(
+            isDesktop: false,
+            initialConnectors: initial,
+            onSave: (broker, body) async => initial.first,
+            onTest: (broker, body) async => QuantConnectorTestResult(
+              broker: broker,
+              ok: true,
+              latencyMs: 12,
+              trdEnv: 'SIMULATE',
+              message: 'FUTU 侧车连通正常',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('通道连接与平台配置'), findsOneWidget);
+    expect(find.text('富途订阅额度水位：25 / 300'), findsOneWidget);
+    await tester.tap(find.text('测试连接'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('连通成功 (12ms)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

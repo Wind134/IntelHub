@@ -8,6 +8,7 @@ import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../state/capital_store.dart';
+import '../widgets/quant_connectors_dialog.dart';
 import '../widgets/quant_market_quote_card.dart';
 import '../widgets/quant_platform_cards.dart';
 import '../widgets/quant_strategy_panel.dart';
@@ -323,6 +324,44 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     } catch (e) {
       widget.onShowToast('风控护栏拦截：$e');
     }
+  }
+
+  Future<void> _openConnectorsDialog() async {
+    List<QuantConnectorSummary> initial = widget.capital.quantConnectors;
+    try {
+      initial = await widget.capital.loadQuantConnectors();
+    } catch (_) {
+      // Fall back to cached summaries if initial probe times out.
+    }
+    if (!mounted) return;
+    if (widget.isDesktop) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.32),
+        builder: (_) => QuantConnectorsDialog(
+          isDesktop: true,
+          initialConnectors: initial,
+          onSave: widget.capital.saveQuantConnector,
+          onTest: (broker, body) => widget.capital.testQuantConnector(broker, body: body),
+        ),
+      );
+      return;
+    }
+    final t = context.intelTokens;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: t.layerBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => QuantConnectorsDialog(
+        isDesktop: false,
+        initialConnectors: initial,
+        onSave: widget.capital.saveQuantConnector,
+        onTest: (broker, body) => widget.capital.testQuantConnector(broker, body: body),
+      ),
+    );
   }
 
   bool _accountMatchesMarket(QuantAccountInfo acc, String market) => switch (market) {
@@ -753,6 +792,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 icon: Icons.tune_rounded,
                 label: '风控护栏',
                 onPressed: busy ? null : () => _openRiskEditor(pol),
+              ),
+              WinButton(
+                variant: WinButtonVariant.standard,
+                height: 28,
+                icon: Icons.cable_rounded,
+                label: '通道配置',
+                onPressed: busy ? null : _openConnectorsDialog,
               ),
               if (data.sidecarConfigured) ...[
                 WinButton(

@@ -322,16 +322,9 @@ func runServe(args []string) {
 		}
 	}
 	quantGw := quant.NewGateway(srv.QuantService(), ledRepo, fg, barStore, cal)
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("BROKER_FUTU_ENABLED")), "true") {
-		if futuURL := strings.TrimSpace(os.Getenv("BROKER_FUTU_URL")); futuURL != "" {
-			quantGw.RegisterAdapter("futu", quant.NewHTTPBrokerAdapter("futu", futuURL, os.Getenv("BROKER_FUTU_TOKEN")))
-		}
-	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("BROKER_QMT_ENABLED")), "true") {
-		if qmtURL := strings.TrimSpace(os.Getenv("BROKER_QMT_URL")); qmtURL != "" {
-			quantGw.RegisterAdapter("qmt", quant.NewHTTPBrokerAdapter("qmt", qmtURL, os.Getenv("BROKER_QMT_TOKEN")))
-		}
-	}
+	quantConnectors := quant.NewConnectorManager(st, quantGw, srv.QuantService(), cfg.Server.APIToken)
+	quantConnectors.LoadAndApply(ctx)
+	srv.SetQuantConnectors(quantConnectors)
 	if cfg.IsStandby() {
 		quantGw.SetHASafeMode(true, "node configured as standby read-only")
 	} else if strings.TrimSpace(cfg.HA.StateFile) != "" {
@@ -368,9 +361,14 @@ func runServe(args []string) {
 	barFeeder := quant.NewBarFeeder(quantGw)
 	barFeeder.SetTushareToken(cfg.Server.TushareToken)
 	srv.SetBarFeeder(barFeeder)
+	strategyRunner := quant.NewStrategyRunner(quantGw, quant.DefaultRunnerInterval, func(it ledger.OrderIntent) {
+		srv.BroadcastQuantIntent(it)
+	})
+	srv.SetStrategyRunner(strategyRunner)
 	if !cfg.IsStandby() && !st.IsReadOnly() {
 		reconciler.Start(ctx)
 		barFeeder.Start(ctx)
+		strategyRunner.Start(ctx)
 	}
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {

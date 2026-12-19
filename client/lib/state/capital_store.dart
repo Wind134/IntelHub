@@ -49,6 +49,7 @@ class CapitalStore extends ChangeNotifier {
   QuantResonanceReport? lastResonance;
   bool loadingResonance = false;
   QuantStrategiesPayload? quantStrategies;
+  List<QuantConnectorSummary> quantConnectors = [];
   String selectedQuoteSymbol = 'CN:600519.SH';
   String selectedBarTimeframe = '5m';
   List<MarketBarItem> selectedSymbolBars = [];
@@ -506,6 +507,36 @@ class CapitalStore extends ChangeNotifier {
         _safeNotify();
       }
     }
+  }
+
+  Future<List<QuantConnectorSummary>> loadQuantConnectors() async {
+    final list = await api.fetchQuantConnectors();
+    if (!_disposed) {
+      quantConnectors = list;
+      _safeNotify();
+    }
+    return list;
+  }
+
+  Future<QuantConnectorSummary> saveQuantConnector(
+    String broker,
+    Map<String, dynamic> body,
+  ) async {
+    final saved = await api.saveQuantConnector(broker, body);
+    if (!_disposed) {
+      await Future.wait([
+        loadQuantConnectors(),
+        refreshQuantSilent(),
+      ]);
+    }
+    return saved;
+  }
+
+  Future<QuantConnectorTestResult> testQuantConnector(
+    String broker, {
+    Map<String, dynamic>? body,
+  }) {
+    return api.testQuantConnector(broker, body: body);
   }
 
   Future<QuantResonanceReport> queryResonance(String symbol) async {

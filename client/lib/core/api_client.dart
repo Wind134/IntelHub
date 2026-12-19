@@ -1030,4 +1030,47 @@ class IntelApiClient {
     }
     return QuantMarketStrategyState.fromJson(_decodeJsonObject(resp));
   }
+
+  Future<List<QuantConnectorSummary>> fetchQuantConnectors() async {
+    final data = await _capitalGet('/api/v1/quant/connectors');
+    final raw = (data['connectors'] as List?) ?? const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => QuantConnectorSummary.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  Future<QuantConnectorSummary> saveQuantConnector(
+    String broker,
+    Map<String, dynamic> body,
+  ) async {
+    final resp = await _http
+        .put(
+          Uri.parse('$_cleanBase/api/v1/quant/connectors/${Uri.encodeComponent(broker.trim().toLowerCase())}'),
+          headers: _headers,
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantConnectorSummary.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<QuantConnectorTestResult> testQuantConnector(
+    String broker, {
+    Map<String, dynamic>? body,
+  }) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/connectors/${Uri.encodeComponent(broker.trim().toLowerCase())}/test'),
+          headers: _headers,
+          body: jsonEncode(body ?? const <String, dynamic>{}),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantConnectorTestResult.fromJson(_decodeJsonObject(resp));
+  }
 }

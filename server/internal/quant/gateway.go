@@ -247,6 +247,17 @@ func (g *Gateway) RegisterAdapter(broker string, a BrokerAdapter) {
 	g.mu.Unlock()
 }
 
+func (g *Gateway) UnregisterAdapter(broker string) {
+	g.mu.Lock()
+	delete(g.adapters, strings.ToLower(strings.TrimSpace(broker)))
+	g.mu.Unlock()
+}
+
+// ActiveStrategies returns the persisted concurrent strategy IDs configured per market.
+func (g *Gateway) ActiveStrategies(ctx context.Context) map[market.Market][]string {
+	return g.loadPersistedStrategies(ctx)
+}
+
 func (g *Gateway) SetHASafeMode(active bool, reason string) {
 	g.mu.Lock()
 	g.haSafeMode.Store(active)

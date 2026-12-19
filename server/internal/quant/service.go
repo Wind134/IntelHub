@@ -187,6 +187,7 @@ type Service struct {
 	capRepoMu   sync.RWMutex
 	capRepo     *capital.Repo
 	http        *http.Client
+	sidecarMu   sync.RWMutex
 	sidecarURL  string
 	sidecarUser string
 	sidecarPass string
@@ -211,11 +212,20 @@ func (s *Service) SetCapitalRepo(repo *capital.Repo) {
 	s.capRepoMu.Unlock()
 }
 
-// ConfigureSidecar overrides sidecar connection parameters (used in unit tests or runtime setup).
+// ConfigureSidecar overrides sidecar connection parameters (used in unit tests or runtime hot-reload).
 func (s *Service) ConfigureSidecar(baseURL, user, pass string) {
+	s.sidecarMu.Lock()
 	s.sidecarURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	s.sidecarUser = strings.TrimSpace(user)
 	s.sidecarPass = strings.TrimSpace(pass)
+	s.sidecarMu.Unlock()
+}
+
+// SidecarConfig returns the current thread-safe Freqtrade sidecar credentials.
+func (s *Service) SidecarConfig() (baseURL, user, pass string) {
+	s.sidecarMu.RLock()
+	defer s.sidecarMu.RUnlock()
+	return s.sidecarURL, s.sidecarUser, s.sidecarPass
 }
 
 func (s *Service) getCapRepo() *capital.Repo {
@@ -283,7 +293,8 @@ func (s *Service) SavePolicy(ctx context.Context, next RiskPolicy) (RiskPolicy, 
 }
 
 func (s *Service) sidecarReq(ctx context.Context, method, path string, body any) ([]byte, error) {
-	if s.sidecarURL == "" {
+	baseURL, user, pass := s.SidecarConfig()
+	if baseURL == "" {
 		return nil, fmt.Errorf("sidecar not configured")
 	}
 	var reader io.Reader
@@ -294,15 +305,15 @@ func (s *Service) sidecarReq(ctx context.Context, method, path string, body any)
 		}
 		reader = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, s.sidecarURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
 	if err != nil {
 		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if s.sidecarUser != "" || s.sidecarPass != "" {
-		req.SetBasicAuth(s.sidecarUser, s.sidecarPass)
+	if user != "" || pass != "" {
+		req.SetBasicAuth(user, pass)
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
@@ -439,8 +450,9 @@ func computePolicyMismatches(pol RiskPolicy, live *SidecarLiveConfig) []string {
 
 func (s *Service) Overview(ctx context.Context) OverviewPayload {
 	policy := s.LoadPolicy(ctx)
+	sidecarURL, _, _ := s.SidecarConfig()
 	ov := OverviewPayload{
-		SidecarConfigured: s.sidecarURL != "",
+		SidecarConfigured: sidecarURL != "",
 		SidecarState:      "offline",
 		Policy:            policy,
 		OpenTrades:        []OpenTrade{},
@@ -458,7 +470,7 @@ func (s *Service) Overview(ctx context.Context) OverviewPayload {
 		}
 	}
 
-	if s.sidecarURL == "" {
+	if sidecarURL == "" {
 		return ov
 	}
 
@@ -709,7 +721,8 @@ func (s *Service) SetKillSwitch(ctx context.Context, active bool) (RiskPolicy, e
 	if err != nil {
 		return saved, err
 	}
-	if active && s.sidecarURL != "" {
+	sidecarURL, _, _ := s.SidecarConfig()
+	if active && sidecarURL != "" {
 		var errs []string
 		if _, err := s.sidecarReq(ctx, http.MethodPost, "/api/v1/stopbuy", nil); err != nil {
 			errs = append(errs, "stopbuy: "+err.Error())
@@ -736,8 +749,9 @@ func (s *Service) Control(ctx context.Context, action string) error {
 	if act == "start" && pol.KillSwitchActive {
 		return fmt.Errorf("紧急熔断开关 (Kill-Switch) 处于激活状态，请先解除熔断再启动交易")
 	}
-	if s.sidecarURL == "" {
-		return fmt.Errorf("未配置 QUANT_FREQTRADE_URL，请先按 deploy/freqtrade/README.md 启动 Freqtrade Sidecar")
+	sidecarURL, _, _ := s.SidecarConfig()
+	if sidecarURL == "" {
+		return fmt.Errorf("未配置 QUANT_FREQTRADE_URL，请先在「通道配置」或环境变量中配置 Freqtrade Sidecar")
 	}
 	if act == "start" {
 		liveCfg, err := s.fetchSidecarConfig(ctx)
