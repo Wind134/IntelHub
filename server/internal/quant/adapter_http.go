@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -105,6 +106,21 @@ func (a *HTTPBrokerAdapter) SubmitLimitOrder(ctx context.Context, intent ledger.
 		return "", err
 	}
 	return strings.TrimSpace(res.BrokerOrderID), nil
+}
+
+func (a *HTTPBrokerAdapter) FetchOrderStatus(ctx context.Context, brokerOrderID string) (OrderExecutionStatus, error) {
+	id := strings.TrimSpace(brokerOrderID)
+	if id == "" {
+		return OrderExecutionStatus{}, fmt.Errorf("broker order id required")
+	}
+	var res OrderExecutionStatus
+	if err := a.doJSON(ctx, http.MethodGet, "/orders/"+url.PathEscape(id), nil, &res); err != nil {
+		return OrderExecutionStatus{}, err
+	}
+	if res.BrokerOrderID == "" {
+		res.BrokerOrderID = id
+	}
+	return res, nil
 }
 
 func (a *HTTPBrokerAdapter) CancelAllOrders(ctx context.Context) error {

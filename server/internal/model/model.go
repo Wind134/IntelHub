@@ -235,10 +235,11 @@ type SystemOverview struct {
 
 // StreamMessage is broadcast over WebSocket /api/v1/stream to connected clients.
 type StreamMessage struct {
-	Type   string      `json:"type"` // event.created | event.verified | event.bookmarked | heartbeat
-	SeqID  int64       `json:"seq_id,omitempty"`
-	Event  *IntelEvent `json:"event,omitempty"`
-	SentAt int64       `json:"sent_at"`
+	Type    string      `json:"type"` // event.created | event.verified | event.bookmarked | heartbeat | quant_intent
+	SeqID   int64       `json:"seq_id,omitempty"`
+	Event   *IntelEvent `json:"event,omitempty"`
+	Payload any         `json:"payload,omitempty"`
+	SentAt  int64       `json:"sent_at"`
 }
 
 // EventFilter controls listing and historical querying.

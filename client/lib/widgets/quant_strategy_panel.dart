@@ -227,6 +227,10 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
             ],
           ),
           const SizedBox(height: 8),
+          if (widget.payload?.runner != null) ...[
+            _buildRunnerTelemetryStrip(context, mkt, widget.payload!.runner!),
+            const SizedBox(height: 8),
+          ],
           if (activeState != null) ...[
             LayoutBuilder(
               builder: (context, constraints) {
@@ -395,6 +399,66 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
                 ),
               );
             }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRunnerTelemetryStrip(
+    BuildContext context,
+    String mkt,
+    QuantRunnerStatus runner,
+  ) {
+    final t = context.intelTokens;
+    final stat = mkt == 'ALL' ? null : runner.byMarket[mkt];
+    final lastTs = stat?.lastScanAt ?? runner.lastScanAt;
+    String clockText = '等待首轮扫描';
+    if (lastTs > 0) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(lastTs * 1000).toLocal();
+      final hh = dt.hour.toString().padLeft(2, '0');
+      final mm = dt.minute.toString().padLeft(2, '0');
+      final ss = dt.second.toString().padLeft(2, '0');
+      clockText = '$hh:$mm:$ss';
+    }
+    final scanned = stat?.symbolsScanned ??
+        runner.byMarket.values.fold<int>(0, (acc, e) => acc + e.symbolsScanned);
+    final hits = stat?.hitsGenerated ??
+        runner.byMarket.values.fold<int>(0, (acc, e) => acc + e.hitsGenerated);
+    final note = stat?.lastNote ?? '';
+    final fg = runner.running ? t.green : t.textSecondary;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: fg.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: fg.withValues(alpha: 0.28)),
+      ),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                runner.running ? '后台引擎运行中 (${runner.intervalSec}s/轮)' : '后台引擎待机',
+                style: _semiStyle(context, size: 11.5, color: fg),
+              ),
+            ],
+          ),
+          Text('最近扫描: $clockText', style: _regularStyle(context, size: 11.5)),
+          Text('样本: $scanned 只 · 命中提案: $hits', style: _regularStyle(context, size: 11.5)),
+          if (note.isNotEmpty)
+            Text(note, style: _regularStyle(context, size: 11.0, color: t.textTertiary)),
         ],
       ),
     );

@@ -6,6 +6,8 @@ server:
   # api_token 建议通过环境变量 INTEL_API_TOKEN 注入，切勿明文提交到仓库
   api_token: ""
   public_url: "https://intel.example.com"
+  # 节点所在地区（cn / us / jp / sg / hk / eu 等，可由环境变量 INTEL_REGION 覆盖），用于自动优化行情源路由优先级
+  region: "us"
 
 budget:
   monthly_cap_usd: 2.80

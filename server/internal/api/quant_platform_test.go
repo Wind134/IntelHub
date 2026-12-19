@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 	"time"
@@ -334,5 +335,38 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	})
 	if rrStratToggle.Code != http.StatusOK {
 		t.Fatalf("expected 200 on strategies/toggle POST, got %d %s", rrStratToggle.Code, rrStratToggle.Body.String())
+	}
+
+	// PR 2: Dynamic connector configuration & live probe APIs
+	cm := quant.NewConnectorManager(st, gw, srv.QuantService(), token)
+	srv.SetQuantConnectors(cm)
+	futuMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			_, _ = w.Write([]byte(`{"ok":true,"trd_env":{"dry_run":true,"trd_env":"SIMULATE","enabled":true},"quota":{"total_used":10,"max_total":300}}`))
+			return
+		}
+		if r.URL.Path == "/trd-env" && r.Header.Get("Authorization") == "Bearer tok-123" {
+			_, _ = w.Write([]byte(`{"dry_run":true,"trd_env":"SIMULATE"}`))
+			return
+		}
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer futuMock.Close()
+
+	rrConnSave := doJSONReq(t, h, http.MethodPut, "/api/v1/quant/connectors/futu", token, map[string]any{
+		"enabled":      true,
+		"base_url":     futuMock.URL,
+		"bearer_token": "tok-123",
+	})
+	if rrConnSave.Code != http.StatusOK {
+		t.Fatalf("expected 200 saving futu connector, got %d %s", rrConnSave.Code, rrConnSave.Body.String())
+	}
+	rrConnList := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/connectors", token, nil)
+	if rrConnList.Code != http.StatusOK {
+		t.Fatalf("expected 200 listing connectors, got %d %s", rrConnList.Code, rrConnList.Body.String())
+	}
+	rrConnTest := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/connectors/futu/test", token, map[string]any{})
+	if rrConnTest.Code != http.StatusOK {
+		t.Fatalf("expected 200 testing futu connector, got %d %s", rrConnTest.Code, rrConnTest.Body.String())
 	}
 }

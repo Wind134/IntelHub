@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
+
+	"intel-hub/internal/market"
 )
 
 var (
@@ -120,17 +123,46 @@ func CheckUSPDT(accountEquityUSD float64, usedIn5DayWindow int, isEmergencyExit 
 	return nil
 }
 
-// CheckCNTradingRules enforces A-share T+1 settlement and limit-up/limit-down guards.
-func CheckCNTradingRules(side, openedDayKey, currentDayKey string, prevClose, currentPrice float64) error {
+// CNPriceLimitRatio returns the exchange daily price limit ratio for A-share symbols.
+func CNPriceLimitRatio(symbol string, isST bool) float64 {
+	if isST {
+		return 0.05
+	}
+	code := strings.ToUpper(strings.TrimSpace(symbol))
+	if canon, _, c, err := market.NormalizeSymbol(code); err == nil && strings.HasPrefix(canon, "CN:") {
+		code = c
+	} else {
+		code = strings.TrimPrefix(code, "CN:")
+	}
+	if strings.HasSuffix(code, ".BJ") ||
+		strings.HasPrefix(code, "43") ||
+		strings.HasPrefix(code, "83") ||
+		strings.HasPrefix(code, "87") ||
+		strings.HasPrefix(code, "92") {
+		return 0.30
+	}
+	if strings.HasPrefix(code, "300") ||
+		strings.HasPrefix(code, "301") ||
+		strings.HasPrefix(code, "688") ||
+		strings.HasPrefix(code, "689") {
+		return 0.20
+	}
+	return 0.10
+}
+
+// CheckCNTradingRules enforces A-share T+1 settlement and board-aware limit-up/limit-down guards.
+func CheckCNTradingRules(symbol, side, openedDayKey, currentDayKey string, prevClose, currentPrice float64, isST bool) error {
 	if side == "SELL" && openedDayKey != "" && currentDayKey != "" && openedDayKey == currentDayKey {
 		return fmt.Errorf("%w (%s)", ErrAShareTPlusOne, currentDayKey)
 	}
 	if prevClose > 0 && currentPrice > 0 {
-		if side == "BUY" && currentPrice >= prevClose*1.098 {
-			return fmt.Errorf("%w: buy blocked near limit-up (%.2f vs prevClose %.2f)", ErrLimitLocked, currentPrice, prevClose)
+		limit := CNPriceLimitRatio(symbol, isST)
+		guard := math.Max(0.01, limit-0.002)
+		if side == "BUY" && currentPrice >= prevClose*(1.0+guard) {
+			return fmt.Errorf("%w: buy blocked near +%.0f%% limit-up (%.2f vs prevClose %.2f)", ErrLimitLocked, limit*100, currentPrice, prevClose)
 		}
-		if side == "SELL" && currentPrice <= prevClose*0.902 {
-			return fmt.Errorf("%w: sell blocked near limit-down (%.2f vs prevClose %.2f)", ErrLimitLocked, currentPrice, prevClose)
+		if side == "SELL" && currentPrice <= prevClose*(1.0-guard) {
+			return fmt.Errorf("%w: sell blocked near -%.0f%% limit-down (%.2f vs prevClose %.2f)", ErrLimitLocked, limit*100, currentPrice, prevClose)
 		}
 	}
 	return nil

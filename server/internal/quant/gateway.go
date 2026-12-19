@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strings"
 	"sync"
@@ -26,13 +28,25 @@ var (
 	ErrSlippageExceeded           = errors.New("current price drifted beyond max allowed slippage")
 	ErrMarketPriceStale           = errors.New("latest market bar stale or missing for live approval")
 	ErrInstrumentMetadataRequired = errors.New("instrument lot_size metadata required before buying")
+	ErrInsufficientCash           = errors.New("insufficient account cash for buy fill")
 )
+
+// OrderExecutionStatus reports real execution state of an order placed on an external broker sidecar.
+type OrderExecutionStatus struct {
+	BrokerOrderID string  `json:"broker_order_id"`
+	Status        string  `json:"status"` // SUBMITTED | PARTIALLY_FILLED | FILLED | CANCELLED | REJECTED
+	FilledQty     float64 `json:"filled_qty"`
+	AvgFillPrice  float64 `json:"avg_fill_price"`
+	Fee           float64 `json:"fee"`
+	RejectReason  string  `json:"reject_reason,omitempty"`
+}
 
 // BrokerAdapter abstracts execution sidecars (broker-futu, freqtrade, or shadow ledger).
 type BrokerAdapter interface {
 	Name() string
 	LiveMode(ctx context.Context) (dryRun bool, trdEnv string, err error)
 	SubmitLimitOrder(ctx context.Context, intent ledger.OrderIntent) (brokerOrderID string, err error)
+	FetchOrderStatus(ctx context.Context, brokerOrderID string) (OrderExecutionStatus, error)
 	CancelAllOrders(ctx context.Context) error
 	FetchAccountState(ctx context.Context) (equity float64, positions map[string]float64, err error)
 }
@@ -52,6 +66,8 @@ type ProposeRequest struct {
 	MaxSlippagePct  float64 `json:"max_slippage_pct"`
 	Rationale       string  `json:"rationale"`
 	IsEmergencyExit bool    `json:"is_emergency_exit"`
+	IsST            bool    `json:"is_st,omitempty"`
+	AllowOfflineSim bool    `json:"allow_offline_sim,omitempty"`
 }
 
 type PlatformSnapshot struct {
@@ -72,6 +88,7 @@ type PlatformSnapshot struct {
 // Gateway coordinates Phase 0+ multi-market safety gates, sizing, TTL approval, and fenced execution.
 type Gateway struct {
 	mu               sync.RWMutex
+	fillMu           sync.Mutex
 	service          *Service
 	ledger           *ledger.Repo
 	freshness        *market.FreshnessGuard
@@ -100,7 +117,7 @@ func NewGateway(svc *Service, led *ledger.Repo, fg *market.FreshnessGuard, bars 
 	if bars == nil {
 		bars = market.NewBarStore(market.DefaultRingCapacity, cal)
 	}
-	return &Gateway{
+	gw := &Gateway{
 		service:   svc,
 		ledger:    led,
 		freshness: fg,
@@ -124,6 +141,62 @@ func NewGateway(svc *Service, led *ledger.Repo, fg *market.FreshnessGuard, bars 
 		},
 		nowFn:     time.Now,
 		intentTTL: 5 * time.Minute,
+	}
+	gw.loadRiskState(context.Background())
+	return gw
+}
+
+const (
+	riskKeyLossCooldowns  = "loss_cooldowns"
+	riskKeySectorCrowding = "sector_crowding"
+	riskKeyMarketRegimes  = "market_regimes"
+)
+
+func (g *Gateway) loadRiskState(ctx context.Context) {
+	if g.ledger == nil {
+		return
+	}
+	all, err := g.ledger.LoadAllRiskState(ctx)
+	if err != nil {
+		return
+	}
+	nowUnix := g.now().Unix()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if raw, ok := all[riskKeyLossCooldowns]; ok && raw != "" {
+		var m map[string]int64
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			for sym, until := range m {
+				if until > nowUnix {
+					g.lossCooldowns[sym] = until
+				}
+			}
+		}
+	}
+	if raw, ok := all[riskKeySectorCrowding]; ok && raw != "" {
+		var m map[string]float64
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			g.sectorCrowding = m
+		}
+	}
+	if raw, ok := all[riskKeyMarketRegimes]; ok && raw != "" {
+		var m map[market.Market]RegimeExposure
+		if json.Unmarshal([]byte(raw), &m) == nil {
+			g.marketRegimes = m
+		}
+	}
+}
+
+func (g *Gateway) persistRiskState(key string, val any) {
+	if g.ledger == nil {
+		return
+	}
+	b, err := json.Marshal(val)
+	if err != nil {
+		return
+	}
+	if err := g.ledger.SetRiskState(context.Background(), key, string(b)); err != nil {
+		log.Printf("[quant-gw] persist risk state %s failed: %v", key, err)
 	}
 }
 
@@ -174,6 +247,17 @@ func (g *Gateway) RegisterAdapter(broker string, a BrokerAdapter) {
 	g.mu.Unlock()
 }
 
+func (g *Gateway) UnregisterAdapter(broker string) {
+	g.mu.Lock()
+	delete(g.adapters, strings.ToLower(strings.TrimSpace(broker)))
+	g.mu.Unlock()
+}
+
+// ActiveStrategies returns the persisted concurrent strategy IDs configured per market.
+func (g *Gateway) ActiveStrategies(ctx context.Context) map[market.Market][]string {
+	return g.loadPersistedStrategies(ctx)
+}
+
 func (g *Gateway) SetHASafeMode(active bool, reason string) {
 	g.mu.Lock()
 	g.haSafeMode.Store(active)
@@ -181,10 +265,23 @@ func (g *Gateway) SetHASafeMode(active bool, reason string) {
 	g.mu.Unlock()
 }
 
+func (g *Gateway) haSafeModeStatus() (bool, string) {
+	g.mu.RLock()
+	active := g.haSafeMode.Load()
+	reason := g.haSafeModeReason
+	g.mu.RUnlock()
+	return active, reason
+}
+
 func (g *Gateway) SetMarketRegime(mkt market.Market, exp RegimeExposure) {
 	g.mu.Lock()
 	g.marketRegimes[mkt] = exp
+	snap := make(map[market.Market]RegimeExposure, len(g.marketRegimes))
+	for k, v := range g.marketRegimes {
+		snap[k] = v
+	}
 	g.mu.Unlock()
+	g.persistRiskState(riskKeyMarketRegimes, snap)
 }
 
 func (g *Gateway) SetSectorCrowding(sector string, pctile float64) {
@@ -194,7 +291,12 @@ func (g *Gateway) SetSectorCrowding(sector string, pctile float64) {
 	}
 	g.mu.Lock()
 	g.sectorCrowding[k] = pctile
+	snap := make(map[string]float64, len(g.sectorCrowding))
+	for sk, sv := range g.sectorCrowding {
+		snap[sk] = sv
+	}
 	g.mu.Unlock()
+	g.persistRiskState(riskKeySectorCrowding, snap)
 }
 
 func (g *Gateway) RecordLossCooldown(symbol string, d time.Duration) {
@@ -202,10 +304,18 @@ func (g *Gateway) RecordLossCooldown(symbol string, d time.Duration) {
 	if err != nil {
 		canon = strings.ToUpper(strings.TrimSpace(symbol))
 	}
-	until := g.now().Add(d).Unix()
+	nowUnix := g.now().Unix()
+	until := nowUnix + int64(d.Seconds())
 	g.mu.Lock()
 	g.lossCooldowns[canon] = until
+	snap := make(map[string]int64, len(g.lossCooldowns))
+	for sk, sv := range g.lossCooldowns {
+		if sv > nowUnix {
+			snap[sk] = sv
+		}
+	}
 	g.mu.Unlock()
+	g.persistRiskState(riskKeyLossCooldowns, snap)
 }
 
 // EvaluateExits runs KHunter fixed/ADX-elastic/stale exit rules against open positions of accountID.
@@ -339,17 +449,20 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 		return ledger.OrderIntent{}, fmt.Errorf("account %q not found", req.AccountID)
 	}
 
+	isEmergencySell := side == "SELL" && req.IsEmergencyExit
 	pol := DefaultRiskPolicy()
 	if g.service != nil {
 		pol = g.service.LoadPolicy(ctx)
 	}
-	if pol.KillSwitchActive && !req.IsEmergencyExit {
+	if pol.KillSwitchActive && !isEmergencySell {
 		return ledger.OrderIntent{}, ErrKillSwitchActive
 	}
-	if side == "BUY" && g.IsHASafeMode() {
-		return ledger.OrderIntent{}, fmt.Errorf("%w (%s)", ErrHASafeModeActive, g.haSafeModeReason)
+	if side == "BUY" {
+		if safe, reason := g.haSafeModeStatus(); safe {
+			return ledger.OrderIntent{}, fmt.Errorf("%w (%s)", ErrHASafeModeActive, reason)
+		}
 	}
-	if acc.ReconcileFrozen && !req.IsEmergencyExit {
+	if acc.ReconcileFrozen && !isEmergencySell {
 		return ledger.OrderIntent{}, fmt.Errorf("%w: %s", ErrAccountFrozen, acc.FrozenReason)
 	}
 
@@ -378,10 +491,28 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 		}
 	}
 
-	// Single-market freshness check (STALE on one market never blocks another market).
-	if !req.IsEmergencyExit {
+	intentMode := strings.ToUpper(strings.TrimSpace(acc.TrdEnv))
+	if intentMode == "REAL" {
+		intentMode = "LIVE"
+	} else if intentMode == "" {
+		intentMode = "SIMULATE"
+	}
+	// Single-market freshness check (REAL always hard-blocks; SIMULATE allows off-hours/explicit offline drill).
+	if !isEmergencySell {
 		if err := g.freshness.CheckOpenAndFresh(mkt); err != nil {
-			return ledger.OrderIntent{}, err
+			if strings.EqualFold(acc.TrdEnv, "REAL") {
+				return ledger.OrderIntent{}, err
+			}
+			if errors.Is(err, market.ErrMarketClosed) || req.AllowOfflineSim {
+				intentMode = "OFFLINE_SIM"
+				if req.RefPrice <= 0 && g.bars != nil {
+					if b, ok := g.bars.LatestBar(canonSym); ok && b.Close > 0 {
+						req.RefPrice = b.Close
+					}
+				}
+			} else {
+				return ledger.OrderIntent{}, err
+			}
 		}
 	}
 
@@ -432,7 +563,7 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 		if pos != nil {
 			openedDay = pos.OpenedDayKey
 		}
-		if err := CheckCNTradingRules(side, openedDay, curDay, req.PrevClose, req.RefPrice); err != nil {
+		if err := CheckCNTradingRules(canonSym, side, openedDay, curDay, req.PrevClose, req.RefPrice, req.IsST); err != nil {
 			return ledger.OrderIntent{}, err
 		}
 	}
@@ -518,8 +649,10 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 		ExpectedTrdEnv: acc.TrdEnv,
 		RiskAmountBase: riskBase,
 		RiskPct:        riskPct,
-		Status:         "PENDING",
-		Rationale:      strings.TrimSpace(req.Rationale),
+		Status:          "PENDING",
+		IsEmergencyExit: isEmergencySell,
+		Mode:            intentMode,
+		Rationale:       strings.TrimSpace(req.Rationale),
 		ExpiresAt:      now.Add(ttl).Unix(),
 		CreatedAt:      now.Unix(),
 		UpdatedAt:      now.Unix(),
@@ -561,23 +694,29 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 		return *intent, ErrIntentExpired
 	}
 
+	isEmergencySell := intent.Side == "SELL" && intent.IsEmergencyExit
 	pol := DefaultRiskPolicy()
 	if g.service != nil {
 		pol = g.service.LoadPolicy(ctx)
 	}
-	if pol.KillSwitchActive {
+	if pol.KillSwitchActive && !isEmergencySell {
 		return *intent, ErrKillSwitchActive
 	}
-	if intent.Side == "BUY" && g.IsHASafeMode() {
-		return *intent, fmt.Errorf("%w (%s)", ErrHASafeModeActive, g.haSafeModeReason)
+	if intent.Side == "BUY" {
+		if safe, reason := g.haSafeModeStatus(); safe {
+			return *intent, fmt.Errorf("%w (%s)", ErrHASafeModeActive, reason)
+		}
 	}
 
 	acc, err := g.ledger.GetAccount(ctx, intent.AccountID)
 	if err != nil || acc == nil {
 		return *intent, fmt.Errorf("account %q unavailable", intent.AccountID)
 	}
-	if acc.ReconcileFrozen {
+	if acc.ReconcileFrozen && !isEmergencySell {
 		return *intent, fmt.Errorf("%w: %s", ErrAccountFrozen, acc.FrozenReason)
+	}
+	if intent.ExpectedTrdEnv != "" && !strings.EqualFold(intent.ExpectedTrdEnv, acc.TrdEnv) {
+		return *intent, fmt.Errorf("%w: intent expects=%s account=%s", ErrTrdEnvMismatch, intent.ExpectedTrdEnv, acc.TrdEnv)
 	}
 	if err := g.checkPolicyAndAdapterEnv(ctx, acc); err != nil {
 		return *intent, err
@@ -646,16 +785,23 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 			_, _ = g.ledger.AppendAudit(ctx, "intent_submit_failed", actor, map[string]any{"intent_id": intentID, "error": serr.Error()})
 			return *intent, serr
 		}
+		_, _ = g.ledger.UpdateOrderIntentExecution(ctx, intentID, "APPROVED", "SUBMITTED", brokerID, 0, 0, "")
+		intent.Status = "SUBMITTED"
+		intent.BrokerOrderID = brokerID
 		_, _ = g.ledger.AppendAudit(ctx, "intent_submitted", actor, map[string]any{"intent_id": intentID, "broker_order_id": brokerID})
+		// Best-effort immediate fill poll so instant simulated fills sync local positions immediately.
+		_ = g.syncSingleOrderIntent(ctx, acc.AccountID, *intent, ad, now)
 	} else {
 		// Shadow execution update for simulated accounts without an external sidecar
-		if ferr := g.applyShadowFill(ctx, acc, intent, currentPrice, now); ferr != nil {
+		if ferr := g.applyFillDelta(ctx, acc.AccountID, intent, intent.Qty, currentPrice, -1, now); ferr != nil {
 			_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "REJECTED", ferr.Error(), 0)
 			_, _ = g.ledger.AppendAudit(ctx, "intent_shadow_fill_failed", actor, map[string]any{"intent_id": intentID, "error": ferr.Error()})
 			return *intent, ferr
 		}
-		_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "FILLED", "", execLimit)
+		_, _ = g.ledger.UpdateOrderIntentExecution(ctx, intentID, "APPROVED", "FILLED", "", intent.Qty, currentPrice, "")
 		intent.Status = "FILLED"
+		intent.FilledQty = intent.Qty
+		intent.AvgFillPrice = currentPrice
 		_, _ = g.ledger.AppendAudit(ctx, "intent_shadow_filled", actor, map[string]any{"intent_id": intentID, "fill_price": currentPrice})
 	}
 	updated, _ := g.ledger.GetOrderIntent(ctx, intentID)
@@ -665,15 +811,102 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 	return *intent, nil
 }
 
-func (g *Gateway) applyShadowFill(ctx context.Context, acc *ledger.Account, intent *ledger.OrderIntent, fillPrice float64, now time.Time) error {
+// SyncPendingOrders polls external sidecar execution status for SUBMITTED / PARTIALLY_FILLED intents
+// and applies incremental fills to local q_positions and q_accounts before reconciliation.
+func (g *Gateway) SyncPendingOrders(ctx context.Context, accountID string, ad BrokerAdapter) error {
+	if g.ledger == nil || ad == nil {
+		return nil
+	}
+	intents, err := g.ledger.ListOrderIntentsByStatuses(ctx, accountID, []string{"SUBMITTED", "PARTIALLY_FILLED"}, 100)
+	if err != nil {
+		return err
+	}
+	now := g.now()
+	var firstErr error
+	for _, it := range intents {
+		if err := g.syncSingleOrderIntent(ctx, accountID, it, ad, now); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func (g *Gateway) syncSingleOrderIntent(ctx context.Context, accountID string, it ledger.OrderIntent, ad BrokerAdapter, now time.Time) error {
+	if strings.TrimSpace(it.BrokerOrderID) == "" {
+		return nil
+	}
+	st, err := ad.FetchOrderStatus(ctx, it.BrokerOrderID)
+	if err != nil {
+		return err
+	}
+	normStatus := strings.ToUpper(strings.TrimSpace(st.Status))
+	if normStatus == "" {
+		normStatus = it.Status
+	}
+	fillPrice := st.AvgFillPrice
+	if fillPrice <= 0 {
+		fillPrice = it.LimitPrice
+	}
+	if fillPrice <= 0 {
+		fillPrice = it.RefPrice
+	}
+	deltaQty := st.FilledQty - it.FilledQty
+	if deltaQty > 1e-8 {
+		feeOverride := -1.0
+		if st.Fee >= 0 && st.FilledQty > 0 && it.FilledQty == 0 {
+			feeOverride = st.Fee
+		}
+		if ferr := g.applyFillDelta(ctx, accountID, &it, deltaQty, fillPrice, feeOverride, now); ferr != nil {
+			return ferr
+		}
+	}
+	finalQty := st.FilledQty
+	if finalQty < it.FilledQty {
+		finalQty = it.FilledQty
+	}
+	finalPrice := st.AvgFillPrice
+	if finalPrice <= 0 {
+		finalPrice = it.AvgFillPrice
+	}
+	if normStatus != it.Status || math.Abs(finalQty-it.FilledQty) > 1e-8 || strings.TrimSpace(st.RejectReason) != it.RejectReason {
+		_, err = g.ledger.UpdateOrderIntentExecution(ctx, it.IntentID, "", normStatus, it.BrokerOrderID, finalQty, finalPrice, st.RejectReason)
+		if err != nil {
+			return err
+		}
+		_, _ = g.ledger.AppendAudit(ctx, "intent_broker_synced", "reconciler", map[string]any{
+			"intent_id":       it.IntentID,
+			"broker_order_id": it.BrokerOrderID,
+			"status":          normStatus,
+			"filled_qty":      finalQty,
+			"avg_fill_price":  finalPrice,
+		})
+	}
+	return nil
+}
+
+// applyFillDelta serializes per-account cash/equity/position updates and rejects BUY overdrafts.
+func (g *Gateway) applyFillDelta(ctx context.Context, accountID string, intent *ledger.OrderIntent, deltaQty, fillPrice, feeOverride float64, now time.Time) error {
+	if deltaQty <= 0 {
+		return nil
+	}
+	g.fillMu.Lock()
+	defer g.fillMu.Unlock()
+
+	acc, err := g.ledger.GetAccount(ctx, accountID)
+	if err != nil || acc == nil {
+		return fmt.Errorf("account %q unavailable", accountID)
+	}
 	inst, _ := g.ledger.GetInstrument(ctx, intent.Symbol)
 	instrCur := market.DefaultCurrency(intent.Market)
 	if inst != nil && inst.Currency != "" {
 		instrCur = inst.Currency
 	}
 	fx := g.FXRate(instrCur, acc.BaseCurrency)
-	notionalBase := intent.Qty * fillPrice * fx
-	feeBase := ledger.EstimateTradeFee(intent.Market, intent.Side, notionalBase)
+	notionalBase := deltaQty * fillPrice * fx
+	feeBase := feeOverride
+	if feeBase < 0 {
+		feeBase = ledger.EstimateTradeFee(intent.Market, intent.Side, notionalBase)
+	}
 	dayKey := g.cal.TradingDayKey(intent.Market, now.UTC())
 
 	pos, err := g.ledger.GetPosition(ctx, acc.AccountID, intent.Symbol)
@@ -681,17 +914,18 @@ func (g *Gateway) applyShadowFill(ctx context.Context, acc *ledger.Account, inte
 		return err
 	}
 	if intent.Side == "BUY" {
-		acc.Cash -= notionalBase + feeBase
-		if acc.Cash < 0 {
-			acc.Cash = 0
+		required := notionalBase + feeBase
+		if acc.Cash+1e-6 < required {
+			return fmt.Errorf("%w: need=%.2f cash=%.2f", ErrInsufficientCash, required, acc.Cash)
 		}
+		acc.Cash = math.Max(0, acc.Cash-required)
 		acc.Equity = math.Max(0, acc.Equity-feeBase)
-		newQty := intent.Qty
+		newQty := deltaQty
 		newAvg := fillPrice
 		openedDay := dayKey
 		if pos != nil && pos.Qty > 0 {
-			newQty = pos.Qty + intent.Qty
-			newAvg = (pos.Qty*pos.AvgCost + intent.Qty*fillPrice) / newQty
+			newQty = pos.Qty + deltaQty
+			newAvg = (pos.Qty*pos.AvgCost + deltaQty*fillPrice) / newQty
 			if pos.OpenedDayKey != "" {
 				openedDay = pos.OpenedDayKey
 			}
@@ -713,12 +947,12 @@ func (g *Gateway) applyShadowFill(ctx context.Context, acc *ledger.Account, inte
 		if intent.Market == market.MarketUS && pos.OpenedDayKey == dayKey {
 			_ = g.ledger.RecordPDTEvent(ctx, acc.AccountID, intent.Symbol, dayKey)
 		}
-		rem := pos.Qty - intent.Qty
+		rem := pos.Qty - deltaQty
 		if rem < 1e-8 {
 			rem = 0
 		}
 		acc.Cash += math.Max(0, notionalBase-feeBase)
-		pnlBase := (fillPrice-pos.AvgCost)*intent.Qty*fx - feeBase
+		pnlBase := (fillPrice-pos.AvgCost)*deltaQty*fx - feeBase
 		acc.Equity += pnlBase
 		if pnlBase < 0 {
 			g.mu.RLock()
@@ -803,12 +1037,10 @@ func (g *Gateway) PlatformOverview(ctx context.Context) PlatformSnapshot {
 	if g.service != nil {
 		pol = g.service.LoadPolicy(ctx)
 	}
-	g.mu.RLock()
-	safeReason := g.haSafeModeReason
-	g.mu.RUnlock()
+	safeMode, safeReason := g.haSafeModeStatus()
 
 	snap := PlatformSnapshot{
-		HASafeMode:       g.IsHASafeMode(),
+		HASafeMode:       safeMode,
 		HASafeModeReason: safeReason,
 		KillSwitchActive: pol.KillSwitchActive,
 		DryRunOnly:       pol.DryRunOnly,

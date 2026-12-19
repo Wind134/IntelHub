@@ -928,13 +928,174 @@ class QuantMarketStrategyState {
   }
 }
 
+class QuantRunnerMarketStat {
+  final String market;
+  final int lastScanAt;
+  final int symbolsScanned;
+  final int activeStrategies;
+  final int hitsGenerated;
+  final int exitsGenerated;
+  final String lastNote;
+
+  const QuantRunnerMarketStat({
+    required this.market,
+    this.lastScanAt = 0,
+    this.symbolsScanned = 0,
+    this.activeStrategies = 0,
+    this.hitsGenerated = 0,
+    this.exitsGenerated = 0,
+    this.lastNote = '',
+  });
+
+  factory QuantRunnerMarketStat.fromJson(Map<String, dynamic> j) => QuantRunnerMarketStat(
+        market: (j['market'] as String?) ?? '',
+        lastScanAt: (j['last_scan_at'] as num?)?.toInt() ?? 0,
+        symbolsScanned: (j['symbols_scanned'] as num?)?.toInt() ?? 0,
+        activeStrategies: (j['active_strategies'] as num?)?.toInt() ?? 0,
+        hitsGenerated: (j['hits_generated'] as num?)?.toInt() ?? 0,
+        exitsGenerated: (j['exits_generated'] as num?)?.toInt() ?? 0,
+        lastNote: (j['last_note'] as String?) ?? '',
+      );
+}
+
+class QuantRunnerStatus {
+  final bool running;
+  final int intervalSec;
+  final int lastScanAt;
+  final int totalScans;
+  final Map<String, QuantRunnerMarketStat> byMarket;
+
+  const QuantRunnerStatus({
+    this.running = false,
+    this.intervalSec = 60,
+    this.lastScanAt = 0,
+    this.totalScans = 0,
+    this.byMarket = const {},
+  });
+
+  factory QuantRunnerStatus.fromJson(Map<String, dynamic> j) {
+    final raw = j['by_market'] is Map ? Map<String, dynamic>.from(j['by_market'] as Map) : const <String, dynamic>{};
+    final bm = <String, QuantRunnerMarketStat>{};
+    for (final e in raw.entries) {
+      if (e.value is Map) {
+        bm[e.key.toUpperCase()] = QuantRunnerMarketStat.fromJson(Map<String, dynamic>.from(e.value as Map));
+      }
+    }
+    return QuantRunnerStatus(
+      running: (j['running'] as bool?) ?? false,
+      intervalSec: (j['interval_sec'] as num?)?.toInt() ?? 60,
+      lastScanAt: (j['last_scan_at'] as num?)?.toInt() ?? 0,
+      totalScans: (j['total_scans'] as num?)?.toInt() ?? 0,
+      byMarket: bm,
+    );
+  }
+}
+
+class QuantConnectorSummary {
+  final String broker; // futu | freqtrade | qmt
+  final bool enabled;
+  final bool configured;
+  final String baseUrl;
+  final bool hasToken;
+  final String tokenMask;
+  final String username;
+  final bool hasPassword;
+  final String opendHost;
+  final int opendPort;
+  final String trdEnv;
+  final bool online;
+  final String statusText;
+  final int quotaUsed;
+  final int quotaMax;
+  final int lastTickAt;
+
+  const QuantConnectorSummary({
+    required this.broker,
+    this.enabled = false,
+    this.configured = false,
+    this.baseUrl = '',
+    this.hasToken = false,
+    this.tokenMask = '',
+    this.username = '',
+    this.hasPassword = false,
+    this.opendHost = '127.0.0.1',
+    this.opendPort = 11111,
+    this.trdEnv = 'SIMULATE',
+    this.online = false,
+    this.statusText = '未启用',
+    this.quotaUsed = 0,
+    this.quotaMax = 0,
+    this.lastTickAt = 0,
+  });
+
+  factory QuantConnectorSummary.fromJson(Map<String, dynamic> j) => QuantConnectorSummary(
+        broker: (j['broker'] as String?) ?? '',
+        enabled: (j['enabled'] as bool?) ?? false,
+        configured: (j['configured'] as bool?) ?? false,
+        baseUrl: (j['base_url'] as String?) ?? '',
+        hasToken: (j['has_token'] as bool?) ?? false,
+        tokenMask: (j['token_mask'] as String?) ?? '',
+        username: (j['username'] as String?) ?? '',
+        hasPassword: (j['has_password'] as bool?) ?? false,
+        opendHost: (j['opend_host'] as String?) ?? '127.0.0.1',
+        opendPort: (j['opend_port'] as num?)?.toInt() ?? 11111,
+        trdEnv: (j['trd_env'] as String?) ?? 'SIMULATE',
+        online: (j['online'] as bool?) ?? false,
+        statusText: (j['status_text'] as String?) ?? '未启用',
+        quotaUsed: (j['quota_used'] as num?)?.toInt() ?? 0,
+        quotaMax: (j['quota_max'] as num?)?.toInt() ?? 0,
+        lastTickAt: (j['last_tick_at'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class QuantConnectorTestResult {
+  final String broker;
+  final bool ok;
+  final int latencyMs;
+  final String trdEnv;
+  final bool dryRun;
+  final bool connected;
+  final int quotaUsed;
+  final int quotaMax;
+  final String message;
+  final String error;
+
+  const QuantConnectorTestResult({
+    required this.broker,
+    this.ok = false,
+    this.latencyMs = 0,
+    this.trdEnv = '',
+    this.dryRun = true,
+    this.connected = false,
+    this.quotaUsed = 0,
+    this.quotaMax = 0,
+    this.message = '',
+    this.error = '',
+  });
+
+  factory QuantConnectorTestResult.fromJson(Map<String, dynamic> j) => QuantConnectorTestResult(
+        broker: (j['broker'] as String?) ?? '',
+        ok: (j['ok'] as bool?) ?? false,
+        latencyMs: (j['latency_ms'] as num?)?.toInt() ?? 0,
+        trdEnv: (j['trd_env'] as String?) ?? '',
+        dryRun: (j['dry_run'] as bool?) ?? true,
+        connected: (j['connected'] as bool?) ?? false,
+        quotaUsed: (j['quota_used'] as num?)?.toInt() ?? 0,
+        quotaMax: (j['quota_max'] as num?)?.toInt() ?? 0,
+        message: (j['message'] as String?) ?? '',
+        error: (j['error'] as String?) ?? '',
+      );
+}
+
 class QuantStrategiesPayload {
   final List<QuantMarketStrategySpec> catalog;
   final List<QuantMarketStrategyState> states;
+  final QuantRunnerStatus? runner;
 
   const QuantStrategiesPayload({
     this.catalog = const [],
     this.states = const [],
+    this.runner,
   });
 
   factory QuantStrategiesPayload.fromJson(Map<String, dynamic> j) => QuantStrategiesPayload(
@@ -946,6 +1107,9 @@ class QuantStrategiesPayload {
             .whereType<Map>()
             .map((e) => QuantMarketStrategyState.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
+        runner: j['runner'] is Map
+            ? QuantRunnerStatus.fromJson(Map<String, dynamic>.from(j['runner'] as Map))
+            : null,
       );
 }
 

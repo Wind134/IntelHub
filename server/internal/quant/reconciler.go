@@ -47,6 +47,9 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) ([]ledger.ReconcileResul
 		if ad == nil {
 			continue
 		}
+		if err := r.gw.SyncPendingOrders(ctx, acc.AccountID, ad); err != nil {
+			log.Printf("[reconcile] sync pending orders failed account=%s broker=%s err=%v", acc.AccountID, acc.Broker, err)
+		}
 		eq, pos, err := ad.FetchAccountState(ctx)
 		if err != nil {
 			log.Printf("[reconcile] fetch state failed account=%s broker=%s err=%v", acc.AccountID, acc.Broker, err)

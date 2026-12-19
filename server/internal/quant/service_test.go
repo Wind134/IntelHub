@@ -49,10 +49,10 @@ func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
 	var gotAuth bool
 	ftSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, p, ok := r.BasicAuth()
+		mu.Lock()
 		if ok && u == "ftuser" && p == "ftpass" {
 			gotAuth = true
 		}
-		mu.Lock()
 		calls = append(calls, r.Method+" "+r.URL.Path)
 		mu.Unlock()
 		switch r.URL.Path {
@@ -131,8 +131,11 @@ func TestQuantRiskPolicyKillSwitchAndSignals(t *testing.T) {
 	svc.ConfigureSidecar(ftSrv.URL, "ftuser", "ftpass")
 
 	ov := svc.Overview(ctx)
-	if !ov.SidecarConnected || !gotAuth || ov.SidecarState != "running" {
-		t.Fatalf("expected connected sidecar with basic auth, got %+v auth=%v", ov, gotAuth)
+	mu.Lock()
+	authOK := gotAuth
+	mu.Unlock()
+	if !ov.SidecarConnected || !authOK || ov.SidecarState != "running" {
+		t.Fatalf("expected connected sidecar with basic auth, got %+v auth=%v", ov, authOK)
 	}
 	if len(ov.OpenTrades) != 1 || ov.OpenTrades[0].Pair != "BTC/USDT:USDT" || ov.Profit.WinRatePct != 70.0 {
 		t.Fatalf("unexpected trades/profit: trades=%+v profit=%+v", ov.OpenTrades, ov.Profit)

@@ -67,6 +67,9 @@ type Server struct {
 	quantSvc             *quant.Service
 	quantGw              *quant.Gateway
 	quantReconciler      *quant.Reconciler
+	barFeeder            *quant.BarFeeder
+	strategyRunner       *quant.StrategyRunner
+	quantConnectors      *quant.ConnectorManager
 	onStockWatchChanged  func(context.Context)
 	wg                   sync.WaitGroup
 }
@@ -128,6 +131,33 @@ func (s *Server) SetQuantGateway(gw *quant.Gateway) {
 // SetQuantReconciler attaches the 5-minute position/equity reconciler.
 func (s *Server) SetQuantReconciler(r *quant.Reconciler) {
 	s.quantReconciler = r
+}
+
+// SetBarFeeder attaches the built-in four-market OHLCV feeder for on-demand symbol warmup.
+func (s *Server) SetBarFeeder(f *quant.BarFeeder) {
+	s.barFeeder = f
+}
+
+// SetStrategyRunner attaches the periodic background StrategyRunner for telemetry exposure.
+func (s *Server) SetStrategyRunner(r *quant.StrategyRunner) {
+	s.strategyRunner = r
+}
+
+// SetQuantConnectors attaches the encrypted dynamic connector config manager.
+func (s *Server) SetQuantConnectors(m *quant.ConnectorManager) {
+	s.quantConnectors = m
+}
+
+// BroadcastQuantIntent notifies connected WebSocket clients of a newly generated OrderIntent.
+func (s *Server) BroadcastQuantIntent(it ledger.OrderIntent) {
+	if s.hub == nil {
+		return
+	}
+	s.hub.Broadcast(model.StreamMessage{
+		Type:    "quant_intent",
+		Payload: it,
+		SentAt:  time.Now().Unix(),
+	})
 }
 
 // QuantService returns the underlying quant sidecar policy service.
@@ -569,6 +599,9 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/quant/strategies", s.auth(s.handleGetQuantStrategies))
 		mux.HandleFunc("PATCH /api/v1/quant/strategies", s.auth(s.handleSetQuantStrategy))
 		mux.HandleFunc("POST /api/v1/quant/strategies/toggle", s.auth(s.handleToggleQuantStrategy))
+		mux.HandleFunc("GET /api/v1/quant/connectors", s.auth(s.handleListQuantConnectors))
+		mux.HandleFunc("PUT /api/v1/quant/connectors/{broker}", s.auth(s.handleSaveQuantConnector))
+		mux.HandleFunc("POST /api/v1/quant/connectors/{broker}/test", s.auth(s.handleTestQuantConnector))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1803,6 +1836,7 @@ func writeQuantDomainErrorWithIntent(w http.ResponseWriter, err error, intent le
 		errors.Is(err, quant.ErrReverseConflict),
 		errors.Is(err, quant.ErrSlippageExceeded),
 		errors.Is(err, quant.ErrMarketPriceStale),
+		errors.Is(err, quant.ErrInsufficientCash),
 		errors.Is(err, quant.ErrTrdEnvMismatch),
 		errors.Is(err, quant.ErrRegimeExposureCap),
 		errors.Is(err, quant.ErrSectorCrowded),
@@ -1874,6 +1908,11 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
+	if len(s.quantGw.Bars().ListBars(symbol, 1)) == 0 && s.barFeeder != nil {
+		wctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		_, _ = s.barFeeder.WarmSymbol(wctx, symbol)
+		cancel()
+	}
 	bars, err := s.quantGw.Bars().Synthesize(symbol, tf)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1907,6 +1946,11 @@ func (s *Server) handleQuantResonance(w http.ResponseWriter, r *http.Request) {
 	if symbol == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "symbol is required"})
 		return
+	}
+	if len(s.quantGw.Bars().ListBars(symbol, 1)) == 0 && s.barFeeder != nil {
+		wctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		_, _ = s.barFeeder.WarmSymbol(wctx, symbol)
+		cancel()
 	}
 	rep, err := market.AnalyzeResonance(s.quantGw.Bars(), symbol)
 	if err != nil {
@@ -2103,10 +2147,67 @@ func (s *Server) handleQuantReconcile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetQuantStrategies(w http.ResponseWriter, r *http.Request) {
 	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"catalog": quant.MarketStrategyCatalog(),
 		"states":  s.quantGw.ListMarketStrategyStates(r.Context(), mkt),
+	}
+	if s.strategyRunner != nil {
+		resp["runner"] = s.strategyRunner.Status()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleListQuantConnectors(w http.ResponseWriter, r *http.Request) {
+	if s.quantConnectors == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"connectors": []quant.ConnectorSummary{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"connectors": s.quantConnectors.ListSummaries(r.Context()),
 	})
+}
+
+func (s *Server) handleSaveQuantConnector(w http.ResponseWriter, r *http.Request) {
+	if s.quantConnectors == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "connector manager unavailable"})
+		return
+	}
+	broker := strings.TrimSpace(r.PathValue("broker"))
+	var req quant.ConnectorUpdateRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	sum, err := s.quantConnectors.SaveAndApply(r.Context(), broker, req)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+func (s *Server) handleTestQuantConnector(w http.ResponseWriter, r *http.Request) {
+	if s.quantConnectors == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "connector manager unavailable"})
+		return
+	}
+	broker := strings.TrimSpace(r.PathValue("broker"))
+	var req quant.ConnectorUpdateRequest
+	var override *quant.ConnectorUpdateRequest
+	if r.Body != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			override = &req
+		} else if !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+			return
+		}
+	}
+	res, err := s.quantConnectors.TestConnector(r.Context(), broker, override)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleSetQuantStrategy(w http.ResponseWriter, r *http.Request) {

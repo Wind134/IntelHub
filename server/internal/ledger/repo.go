@@ -73,27 +73,38 @@ CREATE TABLE IF NOT EXISTS q_positions (
 );
 
 CREATE TABLE IF NOT EXISTS q_order_intents (
-    intent_id        TEXT PRIMARY KEY,
-    account_id       TEXT NOT NULL,
-    symbol           TEXT NOT NULL,
-    market           TEXT NOT NULL,
-    side             TEXT NOT NULL,
-    qty              REAL NOT NULL,
-    ref_price        REAL NOT NULL,
-    limit_price      REAL NOT NULL,
-    stop_loss        REAL NOT NULL DEFAULT 0,
-    max_slippage_pct REAL NOT NULL DEFAULT 1.0,
-    expected_trd_env TEXT NOT NULL,
-    risk_amount_base REAL NOT NULL DEFAULT 0,
-    risk_pct         REAL NOT NULL DEFAULT 0,
-    status           TEXT NOT NULL,
-    rationale        TEXT NOT NULL DEFAULT '',
-    reject_reason    TEXT NOT NULL DEFAULT '',
-    expires_at       INTEGER NOT NULL,
-    created_at       INTEGER NOT NULL,
-    updated_at       INTEGER NOT NULL
+    intent_id         TEXT PRIMARY KEY,
+    account_id        TEXT NOT NULL,
+    symbol            TEXT NOT NULL,
+    market            TEXT NOT NULL,
+    side              TEXT NOT NULL,
+    qty               REAL NOT NULL,
+    ref_price         REAL NOT NULL,
+    limit_price       REAL NOT NULL,
+    stop_loss         REAL NOT NULL DEFAULT 0,
+    max_slippage_pct  REAL NOT NULL DEFAULT 1.0,
+    expected_trd_env  TEXT NOT NULL,
+    risk_amount_base  REAL NOT NULL DEFAULT 0,
+    risk_pct          REAL NOT NULL DEFAULT 0,
+    status            TEXT NOT NULL,
+    broker_order_id   TEXT NOT NULL DEFAULT '',
+    filled_qty        REAL NOT NULL DEFAULT 0,
+    avg_fill_price    REAL NOT NULL DEFAULT 0,
+    is_emergency_exit INTEGER NOT NULL DEFAULT 0,
+    mode              TEXT NOT NULL DEFAULT '',
+    rationale         TEXT NOT NULL DEFAULT '',
+    reject_reason     TEXT NOT NULL DEFAULT '',
+    expires_at        INTEGER NOT NULL,
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_q_intents_status ON q_order_intents(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS q_risk_state (
+    state_key  TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS q_frozen_signals (
     signal_id         TEXT PRIMARY KEY,
@@ -173,6 +184,20 @@ CREATE INDEX IF NOT EXISTS idx_q_eod_date ON q_eod_reports(report_date DESC);
 	defer r.st.UnlockWrite()
 	if _, err := r.st.WriteDB().Exec(schema); err != nil {
 		return fmt.Errorf("ledger migrate: %w", err)
+	}
+
+	// Idempotent in-place column upgrades for existing SQLite databases.
+	alterStmts := []string{
+		`ALTER TABLE q_order_intents ADD COLUMN broker_order_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE q_order_intents ADD COLUMN filled_qty REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE q_order_intents ADD COLUMN avg_fill_price REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE q_order_intents ADD COLUMN is_emergency_exit INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE q_order_intents ADD COLUMN mode TEXT NOT NULL DEFAULT ''`,
+	}
+	for _, stmt := range alterStmts {
+		if _, err := r.st.WriteDB().Exec(stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return fmt.Errorf("ledger migrate alter (%s): %w", stmt, err)
+		}
 	}
 
 	now := time.Now().Unix()
@@ -435,19 +460,25 @@ func (r *Repo) CreateOrderIntent(ctx context.Context, intent OrderIntent) (Order
 	if intent.UpdatedAt <= 0 {
 		intent.UpdatedAt = now
 	}
+	emgInt := 0
+	if intent.IsEmergencyExit {
+		emgInt = 1
+	}
 
 	r.st.LockWrite()
 	defer r.st.UnlockWrite()
 	res, err := r.st.WriteDB().ExecContext(ctx, `
 		INSERT OR IGNORE INTO q_order_intents(
 			intent_id, account_id, symbol, market, side, qty, ref_price, limit_price, stop_loss,
-			max_slippage_pct, expected_trd_env, risk_amount_base, risk_pct, status, rationale, reject_reason,
-			expires_at, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			max_slippage_pct, expected_trd_env, risk_amount_base, risk_pct, status,
+			broker_order_id, filled_qty, avg_fill_price, is_emergency_exit, mode,
+			rationale, reject_reason, expires_at, created_at, updated_at
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, intent.IntentID, intent.AccountID, intent.Symbol, string(intent.Market), intent.Side, intent.Qty,
 		intent.RefPrice, intent.LimitPrice, intent.StopLoss, intent.MaxSlippagePct, intent.ExpectedTrdEnv,
-		intent.RiskAmountBase, intent.RiskPct, intent.Status, intent.Rationale, intent.RejectReason,
-		intent.ExpiresAt, intent.CreatedAt, intent.UpdatedAt)
+		intent.RiskAmountBase, intent.RiskPct, intent.Status,
+		intent.BrokerOrderID, intent.FilledQty, intent.AvgFillPrice, emgInt, intent.Mode,
+		intent.Rationale, intent.RejectReason, intent.ExpiresAt, intent.CreatedAt, intent.UpdatedAt)
 	if err != nil {
 		return OrderIntent{}, false, err
 	}
@@ -462,24 +493,36 @@ func (r *Repo) CreateOrderIntent(ctx context.Context, intent OrderIntent) (Order
 	return *existing, false, nil
 }
 
-func (r *Repo) GetOrderIntent(ctx context.Context, intentID string) (*OrderIntent, error) {
+func scanOrderIntent(scanFn func(dest ...any) error) (OrderIntent, error) {
 	var it OrderIntent
 	var mktStr string
-	err := r.st.ReadDB().QueryRowContext(ctx, `
-		SELECT intent_id, account_id, symbol, market, side, qty, ref_price, limit_price, stop_loss,
-		       max_slippage_pct, expected_trd_env, risk_amount_base, risk_pct, status, rationale, reject_reason,
-		       expires_at, created_at, updated_at
-		FROM q_order_intents WHERE intent_id = ?
-	`, intentID).Scan(&it.IntentID, &it.AccountID, &it.Symbol, &mktStr, &it.Side, &it.Qty, &it.RefPrice,
+	var emgInt int
+	err := scanFn(&it.IntentID, &it.AccountID, &it.Symbol, &mktStr, &it.Side, &it.Qty, &it.RefPrice,
 		&it.LimitPrice, &it.StopLoss, &it.MaxSlippagePct, &it.ExpectedTrdEnv, &it.RiskAmountBase, &it.RiskPct,
-		&it.Status, &it.Rationale, &it.RejectReason, &it.ExpiresAt, &it.CreatedAt, &it.UpdatedAt)
+		&it.Status, &it.BrokerOrderID, &it.FilledQty, &it.AvgFillPrice, &emgInt, &it.Mode,
+		&it.Rationale, &it.RejectReason, &it.ExpiresAt, &it.CreatedAt, &it.UpdatedAt)
+	if err != nil {
+		return OrderIntent{}, err
+	}
+	it.Market = market.Market(mktStr)
+	it.IsEmergencyExit = emgInt != 0
+	return it, nil
+}
+
+const orderIntentSelectCols = `intent_id, account_id, symbol, market, side, qty, ref_price, limit_price, stop_loss,
+	max_slippage_pct, expected_trd_env, risk_amount_base, risk_pct, status,
+	broker_order_id, filled_qty, avg_fill_price, is_emergency_exit, mode,
+	rationale, reject_reason, expires_at, created_at, updated_at`
+
+func (r *Repo) GetOrderIntent(ctx context.Context, intentID string) (*OrderIntent, error) {
+	it, err := scanOrderIntent(r.st.ReadDB().QueryRowContext(ctx,
+		`SELECT `+orderIntentSelectCols+` FROM q_order_intents WHERE intent_id = ?`, intentID).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	it.Market = market.Market(mktStr)
 	return &it, nil
 }
 
@@ -507,13 +550,49 @@ func (r *Repo) UpdateOrderIntentStatus(ctx context.Context, intentID, fromStatus
 	return aff > 0, nil
 }
 
+// UpdateOrderIntentExecution updates broker execution fields (broker_order_id, filled_qty, avg_fill_price, status).
+// When fromStatus is empty, updates unconditionally by intent_id.
+func (r *Repo) UpdateOrderIntentExecution(ctx context.Context, intentID, fromStatus, toStatus, brokerOrderID string, filledQty, avgFillPrice float64, rejectReason string) (bool, error) {
+	now := time.Now().Unix()
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	var res sql.Result
+	var err error
+	if strings.TrimSpace(fromStatus) != "" {
+		res, err = r.st.WriteDB().ExecContext(ctx, `
+			UPDATE q_order_intents
+			SET status = ?,
+			    broker_order_id = CASE WHEN ? <> '' THEN ? ELSE broker_order_id END,
+			    filled_qty = ?,
+			    avg_fill_price = ?,
+			    reject_reason = ?,
+			    updated_at = ?
+			WHERE intent_id = ? AND status = ?
+		`, toStatus, brokerOrderID, brokerOrderID, filledQty, avgFillPrice, rejectReason, now, intentID, fromStatus)
+	} else {
+		res, err = r.st.WriteDB().ExecContext(ctx, `
+			UPDATE q_order_intents
+			SET status = ?,
+			    broker_order_id = CASE WHEN ? <> '' THEN ? ELSE broker_order_id END,
+			    filled_qty = ?,
+			    avg_fill_price = ?,
+			    reject_reason = ?,
+			    updated_at = ?
+			WHERE intent_id = ?
+		`, toStatus, brokerOrderID, brokerOrderID, filledQty, avgFillPrice, rejectReason, now, intentID)
+	}
+	if err != nil {
+		return false, err
+	}
+	aff, _ := res.RowsAffected()
+	return aff > 0, nil
+}
+
 func (r *Repo) ListOrderIntents(ctx context.Context, status string, limit int) ([]OrderIntent, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	query := `SELECT intent_id, account_id, symbol, market, side, qty, ref_price, limit_price, stop_loss,
-		max_slippage_pct, expected_trd_env, risk_amount_base, risk_pct, status, rationale, reject_reason,
-		expires_at, created_at, updated_at FROM q_order_intents`
+	query := `SELECT ` + orderIntentSelectCols + ` FROM q_order_intents`
 	var args []any
 	if strings.TrimSpace(status) != "" {
 		query += ` WHERE status = ?`
@@ -528,15 +607,81 @@ func (r *Repo) ListOrderIntents(ctx context.Context, status string, limit int) (
 	defer rows.Close()
 	var out []OrderIntent
 	for rows.Next() {
-		var it OrderIntent
-		var mktStr string
-		if err := rows.Scan(&it.IntentID, &it.AccountID, &it.Symbol, &mktStr, &it.Side, &it.Qty, &it.RefPrice,
-			&it.LimitPrice, &it.StopLoss, &it.MaxSlippagePct, &it.ExpectedTrdEnv, &it.RiskAmountBase, &it.RiskPct,
-			&it.Status, &it.Rationale, &it.RejectReason, &it.ExpiresAt, &it.CreatedAt, &it.UpdatedAt); err != nil {
+		it, err := scanOrderIntent(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		it.Market = market.Market(mktStr)
 		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// ListOrderIntentsByStatuses returns intents for accountID matching any status in statuses.
+func (r *Repo) ListOrderIntentsByStatuses(ctx context.Context, accountID string, statuses []string, limit int) ([]OrderIntent, error) {
+	if len(statuses) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	placeholders := make([]string, len(statuses))
+	args := make([]any, 0, len(statuses)+2)
+	where := make([]string, 0, 2)
+	if strings.TrimSpace(accountID) != "" {
+		where = append(where, "account_id = ?")
+		args = append(args, accountID)
+	}
+	for i, s := range statuses {
+		placeholders[i] = "?"
+		args = append(args, strings.ToUpper(strings.TrimSpace(s)))
+	}
+	where = append(where, "status IN ("+strings.Join(placeholders, ",")+")")
+	args = append(args, limit)
+	query := `SELECT ` + orderIntentSelectCols + ` FROM q_order_intents WHERE ` + strings.Join(where, " AND ") + ` ORDER BY created_at ASC LIMIT ?`
+	rows, err := r.st.ReadDB().QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []OrderIntent
+	for rows.Next() {
+		it, err := scanOrderIntent(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repo) SetRiskState(ctx context.Context, key, valueJSON string) error {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return fmt.Errorf("risk state key required")
+	}
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	_, err := r.st.WriteDB().ExecContext(ctx, `
+		INSERT INTO q_risk_state(state_key, value_json, updated_at)
+		VALUES(?, ?, ?)
+		ON CONFLICT(state_key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at
+	`, key, valueJSON, time.Now().Unix())
+	return err
+}
+
+func (r *Repo) LoadAllRiskState(ctx context.Context) (map[string]string, error) {
+	rows, err := r.st.ReadDB().QueryContext(ctx, `SELECT state_key, value_json FROM q_risk_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]string)
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		out[k] = v
 	}
 	return out, rows.Err()
 }

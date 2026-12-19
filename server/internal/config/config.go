@@ -91,6 +91,20 @@ func (c *Config) EffectiveNodeID() string {
 	return c.NormalizedRole()
 }
 
+// NormalizedRegion returns the explicit lowercase region code (e.g. cn, us, jp, sg, hk, eu) or "auto".
+func (c *Config) NormalizedRegion() string {
+	r := strings.ToLower(strings.TrimSpace(c.Server.Region))
+	if r == "" {
+		return "auto"
+	}
+	return r
+}
+
+// IsCNRegion reports whether this node is explicitly deployed in mainland China ("cn").
+func (c *Config) IsCNRegion() bool {
+	return c.NormalizedRegion() == "cn"
+}
+
 func applyHADefaults(cfg *Config) {
 	if cfg.HA.ProbeIntervalSec <= 0 {
 		cfg.HA.ProbeIntervalSec = 60
@@ -145,6 +159,7 @@ type ServerConfig struct {
 	DBPath         string   `yaml:"db_path"`
 	APIToken       string   `yaml:"api_token"`
 	PublicURL      string   `yaml:"public_url"`
+	Region         string   `yaml:"region"`
 	AllowedOrigins []string `yaml:"allowed_origins"`
 	BackupDir      string   `yaml:"backup_dir"`
 	BackupRemote   string   `yaml:"backup_remote"`
@@ -477,6 +492,9 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("TUSHARE_TOKEN"); v != "" {
 		cfg.Server.TushareToken = v
+	}
+	if v := envStr("INTEL_REGION"); v != "" {
+		cfg.Server.Region = v
 	}
 	if v := envStr("SEC_USER_AGENT"); v != "" {
 		cfg.Server.SECUserAgent = v

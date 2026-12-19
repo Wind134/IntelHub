@@ -2,9 +2,14 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:intel_hub_client/core/api_client.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/fluid_motion.dart';
 import 'package:intel_hub_client/core/quant_models.dart';
+import 'package:intel_hub_client/state/capital_store.dart';
+import 'package:intel_hub_client/state/workspace_store.dart';
+import 'package:intel_hub_client/views/capital_quant_tab.dart';
+import 'package:intel_hub_client/widgets/quant_connectors_dialog.dart';
 import 'package:intel_hub_client/widgets/quant_market_quote_card.dart';
 import 'package:intel_hub_client/widgets/quant_platform_cards.dart';
 import 'package:intel_hub_client/widgets/quant_strategy_panel.dart';
@@ -377,4 +382,133 @@ void main() {
     expect(ctrl.offset, greaterThan(200));
     expect(ctrl.offset, lessThan(680));
   });
+
+  testWidgets('QuantConnectorsDialog renders cleanly on Desktop and narrow 360dp Android', (tester) async {
+    const initial = [
+      QuantConnectorSummary(
+        broker: 'futu',
+        enabled: true,
+        configured: true,
+        baseUrl: 'http://127.0.0.1:18820',
+        hasToken: true,
+        tokenMask: 'fu****ok',
+        trdEnv: 'SIMULATE',
+        online: true,
+        quotaUsed: 25,
+        quotaMax: 300,
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: QuantConnectorsDialog(
+            isDesktop: false,
+            initialConnectors: initial,
+            onSave: (broker, body) async => initial.first,
+            onTest: (broker, body) async => QuantConnectorTestResult(
+              broker: broker,
+              ok: true,
+              latencyMs: 12,
+              trdEnv: 'SIMULATE',
+              message: 'FUTU 侧车连通正常',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('通道连接与平台配置'), findsOneWidget);
+    expect(find.text('富途订阅额度水位：25 / 300'), findsOneWidget);
+    await tester.tap(find.text('测试连接'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('连通成功 (12ms)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('CapitalQuantTab safety banner reflects online broker connector when Freqtrade offline',
+      (tester) async {
+    final cap = CapitalStore(IntelApiClient(baseUrl: '', apiToken: ''))
+      ..quantData = QuantOverviewPayload.fromJson({
+        'sidecar_connected': false,
+        'sidecar_state': 'offline',
+      })
+      ..quantConnectors = const [
+        QuantConnectorSummary(
+          broker: 'futu',
+          enabled: true,
+          configured: true,
+          online: true,
+          trdEnv: 'SIMULATE',
+        ),
+      ];
+    addTearDown(cap.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: CapitalQuantTab(
+            capital: cap,
+            isDesktop: false,
+            onShowToast: (_, {actionLabel, onAction}) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('ONLINE · 富途'), findsOneWidget);
+    expect(find.text('OFFLINE 未连接'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('handleRawStreamMessage triggers silent quant refresh on quant_intent', () async {
+    final fakeApi = _SpyQuantApiClient();
+    final wsStore = IntelWorkspaceStore(apiClient: fakeApi);
+    addTearDown(wsStore.dispose);
+
+    wsStore.handleRawStreamMessage({
+      'type': 'quant_intent',
+      'payload': {'intent_id': 'INT-WS-1'},
+    });
+    await Future<void>.delayed(Duration.zero);
+
+    expect(fakeApi.quantOverviewCalls, 1);
+  });
+}
+
+class _SpyQuantApiClient extends IntelApiClient {
+  _SpyQuantApiClient() : super(baseUrl: 'https://example.invalid', apiToken: 'tok');
+
+  int quantOverviewCalls = 0;
+
+  @override
+  Future<QuantOverviewPayload> fetchQuantOverview() async {
+    quantOverviewCalls++;
+    return QuantOverviewPayload.fromJson(const {});
+  }
+
+  @override
+  Future<QuantPlatformSnapshot> fetchQuantPlatform() async => const QuantPlatformSnapshot();
+
+  @override
+  Future<QuantSignalsPayload> fetchQuantSignals({int horizon = 5}) async => const QuantSignalsPayload();
+
+  @override
+  Future<List<QuantEodReport>> fetchQuantEod() async => const [];
+
+  @override
+  Future<QuantStrategiesPayload> fetchQuantStrategies({String? market}) async => const QuantStrategiesPayload();
+
+  @override
+  Future<List<QuantConnectorSummary>> fetchQuantConnectors() async => const [];
 }

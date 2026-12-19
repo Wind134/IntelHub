@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import json
 import time
 from typing import Any, Callable, Dict, List, Optional
+from urllib import request
 
 CN_TZ = timezone(timedelta(hours=8))
 
@@ -58,7 +60,7 @@ class CNDataRouter:
                 sleep_fn=self.sleep_fn,
             )
             if bars:
-                return _ensure_unadjusted(bars, source="akshare")
+                return _ensure_unadjusted(bars, source="primary")
         except Exception:
             if self.fallback_fn is None:
                 raise
@@ -69,7 +71,7 @@ class CNDataRouter:
                 base_delay_sec=1.0,
                 sleep_fn=self.sleep_fn,
             )
-            return _ensure_unadjusted(bars, source="baostock")
+            return _ensure_unadjusted(bars, source="fallback")
         return []
 
 
@@ -149,6 +151,157 @@ def make_akshare_provider() -> Callable[[List[str]], List[Dict[str, Any]]]:  # p
                     "source": "akshare",
                 }
             )
+        return bars
+
+    return _fetch
+
+
+def parse_tushare_rt_min_rows(canon_sym: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Parses Tushare Pro rt_min JSON payload into unadjusted 1m bars marked `edge-tushare`."""
+    if int(payload.get("code", -1) or 0) != 0:
+        raise RuntimeError(f"tushare code={payload.get('code')} msg={payload.get('msg')}")
+    data = payload.get("data") or {}
+    fields = [str(f).lower() for f in (data.get("fields") or [])]
+    items = data.get("items") or []
+    col = {name: i for i, name in enumerate(fields)}
+    t_idx = col.get("time", col.get("trade_time"))
+    if t_idx is None:
+        return []
+    out: List[Dict[str, Any]] = []
+    for row in items:
+        if t_idx >= len(row) or not row[t_idx]:
+            continue
+        ts_text = str(row[t_idx]).strip()
+        ts_ms = parse_cn_timestamp_ms(ts_text[:19])
+        o = float(row[col["open"]])
+        h = float(row[col["high"]])
+        l = float(row[col["low"]])
+        c = float(row[col["close"]])
+        v = float(row[col["vol"]] or 0.0) if "vol" in col else 0.0
+        amt = float(row[col["amount"]] or 0.0) if "amount" in col else 0.0
+        if o <= 0 or h <= 0 or l <= 0 or c <= 0:
+            continue
+        out.append(
+            {
+                "symbol": canon_sym,
+                "timeframe": "1m",
+                "close_time_ms": ts_ms,
+                "open": o,
+                "high": max(h, o, c),
+                "low": min(l, o, c),
+                "close": c,
+                "volume": max(0.0, v),
+                "turnover": max(0.0, amt),
+                "adjusted": False,
+                "source": "edge-tushare",
+            }
+        )
+    return out
+
+
+def make_tushare_provider(
+    token: str,
+    endpoint: str = "https://api.tushare.pro",
+    timeout: float = 10.0,
+) -> Callable[[List[str]], List[Dict[str, Any]]]:  # pragma: no cover
+    """Returns a Tushare Pro rt_min provider callable for domestic CN-Edge nodes."""
+    tok = token.strip()
+
+    def _fetch(symbols: List[str]) -> List[Dict[str, Any]]:
+        if not tok:
+            raise RuntimeError("TUSHARE_TOKEN not configured")
+        bars: List[Dict[str, Any]] = []
+        for sym in symbols:
+            body = _strip_cn_prefix(sym)
+            canon = f"CN:{body}"
+            payload = json.dumps(
+                {"api_name": "rt_min", "token": tok, "params": {"ts_code": body, "freq": "1MIN"}}
+            ).encode("utf-8")
+            req = request.Request(
+                endpoint,
+                data=payload,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with request.urlopen(req, timeout=timeout) as resp:
+                parsed = json.loads(resp.read().decode("utf-8"))
+                bars.extend(parse_tushare_rt_min_rows(canon, parsed))
+        return bars
+
+    return _fetch
+
+
+def _to_tencent_code(sym: str) -> str:
+    body = _strip_cn_prefix(sym)
+    if "." in body:
+        code, exch = body.split(".", 1)
+        return f"{exch.lower()}{code}"
+    return f"sh{body}" if body.startswith(("5", "6", "9")) else f"sz{body}"
+
+
+def parse_tencent_mkline_rows(canon_sym: str, raw_text: str) -> List[Dict[str, Any]]:
+    """Parses Tencent mkline m1 payload ([time, open, close, high, low, volume_lots]) to unadjusted 1m bars."""
+    text = raw_text.strip()
+    if "=" in text and not text.startswith("{"):
+        text = text.split("=", 1)[1].strip()
+    payload = json.loads(text)
+    data = payload.get("data") or {}
+    tx_key = _to_tencent_code(canon_sym)
+    sym_obj = data.get(tx_key)
+    if not isinstance(sym_obj, dict):
+        # Fall back to the first matching dict entry in data if casing/prefix differs.
+        for val in data.values():
+            if isinstance(val, dict) and "m1" in val:
+                sym_obj = val
+                break
+    rows = (sym_obj or {}).get("m1") or []
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        if not isinstance(r, list) or len(r) < 6:
+            continue
+        ts_str = str(r[0]).strip()
+        if len(ts_str) < 12:
+            continue
+        ts_ms = parse_cn_timestamp_ms(ts_str[:12], "%Y%m%d%H%M")
+        o = float(r[1])
+        c = float(r[2])
+        h = float(r[3])
+        l = float(r[4])
+        v = float(r[5] or 0.0) * 100.0
+        if o <= 0 or h <= 0 or l <= 0 or c <= 0:
+            continue
+        out.append(
+            {
+                "symbol": canon_sym,
+                "timeframe": "1m",
+                "close_time_ms": ts_ms,
+                "open": o,
+                "high": max(h, o, c),
+                "low": min(l, o, c),
+                "close": c,
+                "volume": max(0.0, v),
+                "turnover": 0.0,
+                "adjusted": False,
+                "source": "edge-tencent",
+            }
+        )
+    return out
+
+
+def make_tencent_provider(timeout: float = 8.0) -> Callable[[List[str]], List[Dict[str, Any]]]:  # pragma: no cover
+    """Returns a stdlib-only Tencent Finance mkline 1m provider callable for CN-Edge nodes."""
+
+    def _fetch(symbols: List[str]) -> List[Dict[str, Any]]:
+        bars: List[Dict[str, Any]] = []
+        for sym in symbols:
+            body = _strip_cn_prefix(sym)
+            canon = f"CN:{body}"
+            tx_key = _to_tencent_code(canon)
+            url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tx_key},m1,,60"
+            req = request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+                bars.extend(parse_tencent_mkline_rows(canon, raw))
         return bars
 
     return _fetch

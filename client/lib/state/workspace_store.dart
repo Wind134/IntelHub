@@ -1282,11 +1282,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
             if (gen != _wsGen) return;
             try {
               final msg = jsonDecode(raw as String) as Map<String, dynamic>;
-              final type = msg['type'] as String? ?? '';
-              if (msg['event'] is Map<String, dynamic>) {
-                final ev = IntelEvent.fromJson(msg['event'] as Map<String, dynamic>);
-                handleIncomingStreamEvent(type, ev);
-              }
+              handleRawStreamMessage(msg);
             } catch (_) {}
           },
           onError: (_) {
@@ -1379,6 +1375,19 @@ class IntelWorkspaceStore extends ChangeNotifier {
       final slice = list.take(50).map((e) => e.toJson()).toList();
       await prefs.setString('cached_live_events_v1', jsonEncode(slice));
     } catch (_) {}
+  }
+
+  @visibleForTesting
+  void handleRawStreamMessage(Map<String, dynamic> msg) {
+    final type = msg['type'] as String? ?? '';
+    if (type == 'quant_intent') {
+      unawaited(capital.refreshQuantSilent());
+      return;
+    }
+    if (msg['event'] is Map<String, dynamic>) {
+      final ev = IntelEvent.fromJson(msg['event'] as Map<String, dynamic>);
+      handleIncomingStreamEvent(type, ev);
+    }
   }
 
   /// Inserts or buffers incoming realtime events to prevent reading jump while scrolled/paused.

@@ -49,6 +49,7 @@ class CapitalStore extends ChangeNotifier {
   QuantResonanceReport? lastResonance;
   bool loadingResonance = false;
   QuantStrategiesPayload? quantStrategies;
+  List<QuantConnectorSummary> quantConnectors = [];
   String selectedQuoteSymbol = 'CN:600519.SH';
   String selectedBarTimeframe = '5m';
   List<MarketBarItem> selectedSymbolBars = [];
@@ -299,12 +300,14 @@ class CapitalStore extends ChangeNotifier {
         api.fetchQuantSignals(horizon: signalHorizonDays).then<QuantSignalsPayload?>((v) => v).catchError((_) => quantSignals),
         api.fetchQuantEod().catchError((_) => quantEodReports),
         api.fetchQuantStrategies().then<QuantStrategiesPayload?>((v) => v).catchError((_) => quantStrategies),
+        api.fetchQuantConnectors().catchError((_) => quantConnectors),
       ]);
       if (_disposed) return;
       quantPlatform = results[0] as QuantPlatformSnapshot?;
       quantSignals = results[1] as QuantSignalsPayload?;
       quantEodReports = results[2] as List<QuantEodReport>;
       quantStrategies = results[3] as QuantStrategiesPayload?;
+      quantConnectors = results[4] as List<QuantConnectorSummary>;
     } catch (_) {}
   }
 
@@ -506,6 +509,36 @@ class CapitalStore extends ChangeNotifier {
         _safeNotify();
       }
     }
+  }
+
+  Future<List<QuantConnectorSummary>> loadQuantConnectors() async {
+    final list = await api.fetchQuantConnectors();
+    if (!_disposed) {
+      quantConnectors = list;
+      _safeNotify();
+    }
+    return list;
+  }
+
+  Future<QuantConnectorSummary> saveQuantConnector(
+    String broker,
+    Map<String, dynamic> body,
+  ) async {
+    final saved = await api.saveQuantConnector(broker, body);
+    if (!_disposed) {
+      await Future.wait([
+        loadQuantConnectors(),
+        refreshQuantSilent(),
+      ]);
+    }
+    return saved;
+  }
+
+  Future<QuantConnectorTestResult> testQuantConnector(
+    String broker, {
+    Map<String, dynamic>? body,
+  }) {
+    return api.testQuantConnector(broker, body: body);
   }
 
   Future<QuantResonanceReport> queryResonance(String symbol) async {

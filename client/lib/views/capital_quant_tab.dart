@@ -8,6 +8,7 @@ import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../state/capital_store.dart';
+import '../widgets/quant_connectors_dialog.dart';
 import '../widgets/quant_market_quote_card.dart';
 import '../widgets/quant_platform_cards.dart';
 import '../widgets/quant_strategy_panel.dart';
@@ -325,6 +326,44 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     }
   }
 
+  Future<void> _openConnectorsDialog() async {
+    List<QuantConnectorSummary> initial = widget.capital.quantConnectors;
+    try {
+      initial = await widget.capital.loadQuantConnectors();
+    } catch (_) {
+      // Fall back to cached summaries if initial probe times out.
+    }
+    if (!mounted) return;
+    if (widget.isDesktop) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.32),
+        builder: (_) => QuantConnectorsDialog(
+          isDesktop: true,
+          initialConnectors: initial,
+          onSave: widget.capital.saveQuantConnector,
+          onTest: (broker, body) => widget.capital.testQuantConnector(broker, body: body),
+        ),
+      );
+      return;
+    }
+    final t = context.intelTokens;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: t.layerBg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (_) => QuantConnectorsDialog(
+        isDesktop: false,
+        initialConnectors: initial,
+        onSave: widget.capital.saveQuantConnector,
+        onTest: (broker, body) => widget.capital.testQuantConnector(broker, body: body),
+      ),
+    );
+  }
+
   bool _accountMatchesMarket(QuantAccountInfo acc, String market) => switch (market) {
         'CN' => acc.accountId == 'cn_shadow',
         'HK' || 'US' => acc.accountId == 'futu_sim',
@@ -635,11 +674,29 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     return '$hh:$mm:$ss';
   }
 
+  String _brokerDisplayName(String broker) {
+    switch (broker.toLowerCase()) {
+      case 'futu':
+        return '富途';
+      case 'qmt':
+        return 'QMT';
+      case 'freqtrade':
+        return 'Freqtrade';
+      default:
+        return broker.toUpperCase();
+    }
+  }
+
   Widget _buildSafetyBanner(BuildContext context, QuantRiskPolicy pol, QuantOverviewPayload data) {
     final t = context.intelTokens;
     final busy = widget.capital.mutatingQuant;
     final isRunning = data.sidecarConnected && data.sidecarState == 'running';
     final isStopped = data.sidecarConnected && data.sidecarState == 'stopped';
+    final onlineBrokers = widget.capital.quantConnectors
+        .where((c) => c.enabled && c.online)
+        .map((c) => _brokerDisplayName(c.broker))
+        .toList();
+    final hasOnlineConnector = onlineBrokers.isNotEmpty;
     final dangerBg = pol.killSwitchActive
         ? t.danger.withValues(alpha: 0.12)
         : (pol.dryRunOnly ? t.accentSoft : t.amberSoft);
@@ -647,12 +704,16 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
 
     final Color engineColor = pol.killSwitchActive
         ? t.danger
-        : (isRunning ? t.green : (isStopped ? t.amber : t.textTertiary));
+        : (isRunning || hasOnlineConnector
+            ? t.green
+            : (isStopped ? t.amber : t.textTertiary));
     final String engineLabel = pol.killSwitchActive
         ? '已熔断 (Kill-Switch)'
         : (isRunning
             ? 'RUNNING 运行中'
-            : (isStopped ? 'STOPPED 已暂停' : 'OFFLINE 未连接'));
+            : (hasOnlineConnector
+                ? 'ONLINE · ${onlineBrokers.join("/")}'
+                : (isStopped ? 'STOPPED 已暂停' : 'OFFLINE 未连接')));
 
     final activeStratLabel = data.strategyRunning.isNotEmpty ? data.strategyRunning : pol.activeStrategy;
     final tfPart = data.timeframe.isNotEmpty ? ' · ${data.timeframe}' : '';
@@ -753,6 +814,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 icon: Icons.tune_rounded,
                 label: '风控护栏',
                 onPressed: busy ? null : () => _openRiskEditor(pol),
+              ),
+              WinButton(
+                variant: WinButtonVariant.standard,
+                height: 28,
+                icon: Icons.cable_rounded,
+                label: '通道配置',
+                onPressed: busy ? null : _openConnectorsDialog,
               ),
               if (data.sidecarConfigured) ...[
                 WinButton(

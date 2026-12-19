@@ -45,7 +45,12 @@ class BrokerQmtTests(unittest.TestCase):
                 {"intent_id": "QMT-1", "symbol": "CN:600519.SH", "side": "BUY", "qty": 100, "limit_price": 1520.0},
             )
             self.assertEqual(code, 200)
-            self.assertTrue(ord_res["broker_order_id"].startswith("QMT-SIM-"))
+            oid = ord_res["broker_order_id"]
+            self.assertTrue(oid.startswith("QMT-SIM-"))
+            code, st_res = call("GET", f"/orders/{oid}")
+            self.assertEqual(code, 200)
+            self.assertEqual(st_res["status"], "FILLED")
+            self.assertEqual(st_res["filled_qty"], 100.0)
         finally:
             srv.shutdown()
             srv.server_close()
