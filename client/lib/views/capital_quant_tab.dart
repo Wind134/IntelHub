@@ -674,11 +674,29 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     return '$hh:$mm:$ss';
   }
 
+  String _brokerDisplayName(String broker) {
+    switch (broker.toLowerCase()) {
+      case 'futu':
+        return '富途';
+      case 'qmt':
+        return 'QMT';
+      case 'freqtrade':
+        return 'Freqtrade';
+      default:
+        return broker.toUpperCase();
+    }
+  }
+
   Widget _buildSafetyBanner(BuildContext context, QuantRiskPolicy pol, QuantOverviewPayload data) {
     final t = context.intelTokens;
     final busy = widget.capital.mutatingQuant;
     final isRunning = data.sidecarConnected && data.sidecarState == 'running';
     final isStopped = data.sidecarConnected && data.sidecarState == 'stopped';
+    final onlineBrokers = widget.capital.quantConnectors
+        .where((c) => c.enabled && c.online)
+        .map((c) => _brokerDisplayName(c.broker))
+        .toList();
+    final hasOnlineConnector = onlineBrokers.isNotEmpty;
     final dangerBg = pol.killSwitchActive
         ? t.danger.withValues(alpha: 0.12)
         : (pol.dryRunOnly ? t.accentSoft : t.amberSoft);
@@ -686,12 +704,16 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
 
     final Color engineColor = pol.killSwitchActive
         ? t.danger
-        : (isRunning ? t.green : (isStopped ? t.amber : t.textTertiary));
+        : (isRunning || hasOnlineConnector
+            ? t.green
+            : (isStopped ? t.amber : t.textTertiary));
     final String engineLabel = pol.killSwitchActive
         ? '已熔断 (Kill-Switch)'
         : (isRunning
             ? 'RUNNING 运行中'
-            : (isStopped ? 'STOPPED 已暂停' : 'OFFLINE 未连接'));
+            : (hasOnlineConnector
+                ? 'ONLINE · ${onlineBrokers.join("/")}'
+                : (isStopped ? 'STOPPED 已暂停' : 'OFFLINE 未连接')));
 
     final activeStratLabel = data.strategyRunning.isNotEmpty ? data.strategyRunning : pol.activeStrategy;
     final tfPart = data.timeframe.isNotEmpty ? ' · ${data.timeframe}' : '';

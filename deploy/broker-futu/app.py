@@ -205,6 +205,11 @@ def create_server(
         opend_host = os.getenv("OPEND_HOST", "127.0.0.1")
         opend_port = int(os.getenv("OPEND_PORT", "11111"))
         sdk = LiveFutuSDK(opend_host, opend_port) if enabled else None
+        if sdk is not None:
+            hub_url = os.getenv("INTEL_HUB_URL", "").strip()
+            hub_token = os.getenv("INTEL_HUB_API_TOKEN", "").strip()
+            if hub_url:
+                sdk.attach_kline_pusher(hub_url, hub_token)
         state = SidecarState(
             bridge=FutuBridge(
                 host=opend_host,

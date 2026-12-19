@@ -28,7 +28,21 @@ jobs:
           go-version: '1.26'
           cache-dependency-path: server/go.sum
       - working-directory: server
-        run: go test -v ./...
+        run: go test -race -v ./...
+
+  python-sidecars-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run broker & quant-lab unit tests
+        run: |
+          python -m unittest discover -s deploy/broker-futu/tests -v
+          python -m unittest discover -s deploy/broker-qmt/tests -v
+          python -m unittest discover -s deploy/edge-collector/tests -v
+          python -m unittest discover -s deploy/quant-lab/tests -v
 
   client-analyze:
     runs-on: ubuntu-latest

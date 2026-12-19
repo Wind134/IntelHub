@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib import request
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore
+
+
+def _load_tz(name: str, fallback_hours: int):
+    if ZoneInfo is not None:
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            pass
+    return timezone(timedelta(hours=fallback_hours))
+
+
+_TZ_HK = _load_tz("Asia/Hong_Kong", 8)
+_TZ_US = _load_tz("America/New_York", -5)
+
+
+def parse_futu_time_ms(symbol: str, time_key: str) -> int:
+    """Parses Futu market-local time_key (`YYYY-MM-DD HH:MM:SS`) to UTC epoch milliseconds."""
+    dt = datetime.strptime(time_key[:19], "%Y-%m-%d %H:%M:%S")
+    tz = _TZ_US if symbol.strip().upper().startswith("US") else _TZ_HK
+    return int(dt.replace(tzinfo=tz).timestamp() * 1000)
 
 try:
     import fcntl  # type: ignore
@@ -239,7 +265,7 @@ class LiveFutuSDK:
                     if not code or not t_str:
                         continue
                     try:
-                        ts_ms = int(time.mktime(time.strptime(t_str[:19], "%Y-%m-%d %H:%M:%S")) * 1000)
+                        ts_ms = parse_futu_time_ms(code, t_str)
                         bars.append({
                             "symbol": code,
                             "timeframe": "1m",

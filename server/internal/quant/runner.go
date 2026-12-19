@@ -41,12 +41,13 @@ type StrategyRunner struct {
 	interval time.Duration
 	onIntent func(ledger.OrderIntent)
 
-	mu         sync.RWMutex
-	running    bool
-	lastScanAt int64
-	totalScans int64
-	byMarket   map[market.Market]MarketScanStat
-	highWater  map[string]float64
+	mu                sync.RWMutex
+	running           bool
+	lastScanAt        int64
+	totalScans        int64
+	byMarket          map[market.Market]MarketScanStat
+	highWater         map[string]float64
+	lastProposedBarMS map[string]int64
 }
 
 func NewStrategyRunner(gw *Gateway, interval time.Duration, onIntent func(ledger.OrderIntent)) *StrategyRunner {
@@ -54,11 +55,12 @@ func NewStrategyRunner(gw *Gateway, interval time.Duration, onIntent func(ledger
 		interval = DefaultRunnerInterval
 	}
 	return &StrategyRunner{
-		gw:        gw,
-		interval:  interval,
-		onIntent:  onIntent,
-		byMarket:  make(map[market.Market]MarketScanStat),
-		highWater: make(map[string]float64),
+		gw:                gw,
+		interval:          interval,
+		onIntent:          onIntent,
+		byMarket:          make(map[market.Market]MarketScanStat),
+		highWater:         make(map[string]float64),
+		lastProposedBarMS: make(map[string]int64),
 	}
 }
 
@@ -150,6 +152,7 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 	for _, mkt := range market.AllMarkets() {
 		activeIDs := activeByMkt[mkt]
 		acctID := accountForMarket(mkt)
+		inSession := r.gw.cal == nil || r.gw.cal.IsTradingSession(mkt, now.UTC())
 		stat := MarketScanStat{
 			Market:           string(mkt),
 			LastScanAt:       nowUnix,
@@ -196,11 +199,24 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 			}
 			r.mu.Unlock()
 
-			// Skip new entry proposal if no strategy active, already holding, or pending BUY exists.
-			if len(activeIDs) == 0 || pendingBuy[key] {
+			// Skip automated BUY proposals outside trading session, without active strategy,
+			// while holding, or when a pending BUY already exists.
+			if !inSession || len(activeIDs) == 0 || pendingBuy[key] {
 				continue
 			}
 			if _, held := openPos[key]; held {
+				continue
+			}
+
+			latestBar, hasBar := r.gw.bars.LatestBar(sym)
+			if !hasBar || latestBar.CloseTimeMS <= 0 {
+				continue
+			}
+			barKey := acctID + "|" + sym + "|BUY"
+			r.mu.RLock()
+			lastBarMS := r.lastProposedBarMS[barKey]
+			r.mu.RUnlock()
+			if lastBarMS >= latestBar.CloseTimeMS {
 				continue
 			}
 
@@ -222,12 +238,15 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 				StopLoss:        rep.SuggestedStopLoss,
 				ATR:             rep.ATR,
 				Rationale:       "[策略引擎] " + hitReason,
-				AllowOfflineSim: true,
+				AllowOfflineSim: false,
 			})
 			if perr != nil {
 				notes = append(notes, fmt.Sprintf("%s 跳过(%v)", sym, perr))
 				continue
 			}
+			r.mu.Lock()
+			r.lastProposedBarMS[barKey] = latestBar.CloseTimeMS
+			r.mu.Unlock()
 			pendingBuy[key] = true
 			stat.HitsGenerated++
 			notes = append(notes, fmt.Sprintf("拟买 %s", sym))
@@ -262,6 +281,20 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 					if !ok || pos.Market != mkt || pendingSell[key] {
 						continue
 					}
+					isEmergency := dec.Reason == "STOP_LOSS"
+					if !inSession && !isEmergency {
+						continue
+					}
+					latestBar, hasBar := r.gw.bars.LatestBar(dec.Symbol)
+					sellBarKey := acctID + "|" + dec.Symbol + "|SELL"
+					if hasBar && latestBar.CloseTimeMS > 0 {
+						r.mu.RLock()
+						lastSellMS := r.lastProposedBarMS[sellBarKey]
+						r.mu.RUnlock()
+						if lastSellMS >= latestBar.CloseTimeMS {
+							continue
+						}
+					}
 					px := prices[dec.Symbol]
 					if px <= 0 {
 						continue
@@ -273,11 +306,16 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 						Qty:             pos.Qty,
 						RefPrice:        px,
 						Rationale:       fmt.Sprintf("[策略退场] %s: %s", dec.Reason, dec.Detail),
-						IsEmergencyExit: dec.Reason == "STOP_LOSS",
-						AllowOfflineSim: true,
+						IsEmergencyExit: isEmergency,
+						AllowOfflineSim: false,
 					})
 					if perr != nil {
 						continue
+					}
+					if hasBar && latestBar.CloseTimeMS > 0 {
+						r.mu.Lock()
+						r.lastProposedBarMS[sellBarKey] = latestBar.CloseTimeMS
+						r.mu.Unlock()
 					}
 					pendingSell[key] = true
 					stat.ExitsGenerated++
@@ -296,6 +334,8 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 			stat.LastNote = strings.Join(notes, " · ")
 		} else if len(activeIDs) == 0 {
 			stat.LastNote = "未启用策略"
+		} else if !inSession {
+			stat.LastNote = "休市中，暂停自动开仓扫描"
 		} else if stat.SymbolsScanned == 0 {
 			stat.LastNote = "等待 K 线样本预热"
 		} else {

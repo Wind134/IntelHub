@@ -4,6 +4,8 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
+from unittest import mock
 from urllib import error, request
 
 HERE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -11,7 +13,14 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from app import SidecarState, create_server
-from futu_client import FutuBridge, SingleActiveLock, SingleActiveLockError, from_futu_code, to_futu_code
+from futu_client import (
+    FutuBridge,
+    SingleActiveLock,
+    SingleActiveLockError,
+    from_futu_code,
+    parse_futu_time_ms,
+    to_futu_code,
+)
 from quota_pool import QuotaExhaustedError, QuotaPool
 from snapshot_throttler import SnapshotThrottler
 from stop_watcher import SimulatedStopWatcher
@@ -270,6 +279,38 @@ class BrokerFutuTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_parse_futu_time_ms_explicit_market_tz_and_pusher_attached(self) -> None:
+        # HK 10:30:00 UTC+8 == 02:30:00 UTC
+        expected_hk_ms = int(datetime(2026, 12, 18, 2, 30, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        self.assertEqual(parse_futu_time_ms("HK:00700.HK", "2026-12-18 10:30:00"), expected_hk_ms)
+        # US winter 10:30:00 EST (UTC-5) == 15:30:00 UTC
+        expected_us_ms = int(datetime(2026, 12, 18, 15, 30, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        self.assertEqual(parse_futu_time_ms("US:NVDA.US", "2026-12-18 10:30:00"), expected_us_ms)
+
+        attached = []
+
+        class FakeLiveSDK:
+            def __init__(self, host, port):
+                self.host = host
+                self.port = port
+
+            def attach_kline_pusher(self, hub_url, bearer_token):
+                attached.append((hub_url, bearer_token))
+
+            def check_health(self):
+                return {"connected": True, "lv1_hk": True, "lv1_us": True, "captcha_required": False}
+
+        env = {
+            "FUTU_ENABLED": "true",
+            "BROKER_FUTU_TOKEN": "tok-123",
+            "INTEL_HUB_URL": "http://127.0.0.1:45547",
+            "INTEL_HUB_API_TOKEN": "hub-tok-456",
+        }
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch("app.LiveFutuSDK", FakeLiveSDK):
+            srv = create_server("127.0.0.1", 0)
+            srv.server_close()
+        self.assertEqual(attached, [("http://127.0.0.1:45547", "hub-tok-456")])
 
 
 if __name__ == "__main__":

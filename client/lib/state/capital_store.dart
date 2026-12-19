@@ -300,12 +300,14 @@ class CapitalStore extends ChangeNotifier {
         api.fetchQuantSignals(horizon: signalHorizonDays).then<QuantSignalsPayload?>((v) => v).catchError((_) => quantSignals),
         api.fetchQuantEod().catchError((_) => quantEodReports),
         api.fetchQuantStrategies().then<QuantStrategiesPayload?>((v) => v).catchError((_) => quantStrategies),
+        api.fetchQuantConnectors().catchError((_) => quantConnectors),
       ]);
       if (_disposed) return;
       quantPlatform = results[0] as QuantPlatformSnapshot?;
       quantSignals = results[1] as QuantSignalsPayload?;
       quantEodReports = results[2] as List<QuantEodReport>;
       quantStrategies = results[3] as QuantStrategiesPayload?;
+      quantConnectors = results[4] as List<QuantConnectorSummary>;
     } catch (_) {}
   }
 
