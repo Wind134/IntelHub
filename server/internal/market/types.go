@@ -161,10 +161,22 @@ func normalizeUS(body string) (string, Market, string, error) {
 }
 
 func normalizeCrypto(body string) (string, Market, string, error) {
-	base := strings.SplitN(body, ":", 2)[0]
+	base := strings.SplitN(strings.ToUpper(strings.TrimSpace(body)), ":", 2)[0]
 	base = strings.ReplaceAll(base, "-", "/")
-	if !strings.Contains(base, "/") && len(base) >= 2 && len(base) <= 10 {
-		base += "/USDT"
+	base = strings.ReplaceAll(base, "_", "/")
+	if !strings.Contains(base, "/") {
+		matched := false
+		// Split known quote suffixes first so compact pairs like SOLUSDT don't become SOLUSDT/USDT.
+		for _, quote := range []string{"USDT", "USDC", "FDUSD", "USD", "BTC", "ETH"} {
+			if len(base) > len(quote)+1 && strings.HasSuffix(base, quote) {
+				base = strings.TrimSuffix(base, quote) + "/" + quote
+				matched = true
+				break
+			}
+		}
+		if !matched && len(base) >= 2 && len(base) <= 10 {
+			base += "/USDT"
+		}
 	}
 	if !pairSlash.MatchString(base) {
 		return "", "", "", fmt.Errorf("invalid CRYPTO symbol: %q", body)

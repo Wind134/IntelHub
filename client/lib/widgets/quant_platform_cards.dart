@@ -613,6 +613,323 @@ String formatQuantAccountTitle(QuantAccountInfo acc) => switch (acc.accountId) {
       _ => acc.accountId,
     };
 
+/// Displays open simulated/live positions with live PnL and one-click close proposal flow.
+class QuantPositionsCard extends StatelessWidget {
+  const QuantPositionsCard({
+    super.key,
+    required this.positions,
+    required this.busy,
+    required this.isDesktop,
+    required this.onSelectPosition,
+    required this.onProposeClose,
+  });
+
+  final List<QuantPositionInfo> positions;
+  final bool busy;
+  final bool isDesktop;
+  final ValueChanged<QuantPositionInfo> onSelectPosition;
+  final Future<void> Function(QuantPositionInfo pos, double sellPrice, double qty) onProposeClose;
+
+  String _fmtPx(double p) => p < 1 ? p.toStringAsFixed(4) : p.toStringAsFixed(2);
+
+  Future<void> _confirmClose(BuildContext context, QuantPositionInfo p) async {
+    final t = context.intelTokens;
+    final defaultPx = p.lastPrice > 0 ? p.lastPrice : p.avgCost;
+    final pxCtrl = TextEditingController(text: _fmtPx(defaultPx));
+    final qtyCtrl = TextEditingController(text: p.qty.toStringAsFixed(p.market == 'CRYPTO' ? 4 : 0));
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: t.layerBg,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: t.borderSubtle),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '发起平仓提案 · ${p.symbol}',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text('账户：${p.accountId} · 当前持仓 ${p.qty}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: pxCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(isDense: true, labelText: '参考卖出价', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: qtyCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(isDense: true, labelText: '卖出数量', border: OutlineInputBorder()),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+                    const SizedBox(width: 8),
+                    FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('提交平仓提案')),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final sellPx = double.tryParse(pxCtrl.text.trim()) ?? defaultPx;
+    final sellQty = double.tryParse(qtyCtrl.text.trim()) ?? p.qty;
+    pxCtrl.dispose();
+    qtyCtrl.dispose();
+    if (confirmed == true && sellPx > 0 && sellQty > 0) {
+      await onProposeClose(p, sellPx, sellQty);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return CapitalPanelCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.work_outline_rounded, size: 16, color: t.accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '当前持仓 (${positions.length})',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (positions.isEmpty)
+            Text('当前无在手模拟或实盘持仓。', style: TextStyle(fontSize: 12, color: t.textSecondary))
+          else
+            ...positions.map((p) {
+              final pnlColor = p.unrealizedPnl >= 0 ? t.green : t.danger;
+              final sign = p.unrealizedPnl >= 0 ? '+' : '';
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: t.surfaceLow,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        InkWell(
+                          onTap: () => onSelectPosition(p),
+                          child: Text(
+                            p.symbol,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: t.wSemiBold,
+                              fontVariations: t.varSemiBold,
+                              color: t.accent,
+                            ),
+                          ),
+                        ),
+                        CapitalBadge(text: p.market),
+                        CapitalBadge(text: p.accountId),
+                        CapitalBadge(
+                          text: '$sign${p.unrealizedPnl.toStringAsFixed(2)} ($sign${p.unrealizedPnlPct.toStringAsFixed(2)}%)',
+                          bg: pnlColor.withValues(alpha: 0.14),
+                          fg: pnlColor,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text('数量 ${p.qty.toStringAsFixed(p.market == 'CRYPTO' ? 4 : 0)}', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                        Text('均价 ${_fmtPx(p.avgCost)}', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                        Text('现价 ${_fmtPx(p.lastPrice)}', style: TextStyle(fontSize: 11.5, color: t.textPrimary)),
+                        Text('市值 ${p.marketValue.toStringAsFixed(2)}', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                        if (p.stopLoss > 0)
+                          Text('硬止损 ${_fmtPx(p.stopLoss)}', style: TextStyle(fontSize: 11.5, color: t.amber)),
+                        if (isDesktop)
+                          WinButton(
+                            variant: WinButtonVariant.standard,
+                            height: 24,
+                            label: '发起平仓',
+                            onPressed: busy ? null : () => _confirmClose(context, p),
+                          )
+                        else
+                          OutlinedButton(
+                            onPressed: busy ? null : () => _confirmClose(context, p),
+                            style: OutlinedButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                            ),
+                            child: const Text('发起平仓', style: TextStyle(fontSize: 11.5)),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
+/// Displays recent non-PENDING order intents (FILLED / SUBMITTED / REJECTED / EXPIRED).
+class QuantRecentOrdersCard extends StatelessWidget {
+  const QuantRecentOrdersCard({
+    super.key,
+    required this.intents,
+  });
+
+  final List<QuantOrderIntent> intents;
+
+  String _statusLabel(String st) => switch (st.toUpperCase()) {
+        'FILLED' => '已成交',
+        'PARTIALLY_FILLED' => '部分成交',
+        'SUBMITTED' => '已提交',
+        'APPROVED' => '已批准',
+        'REJECTED' => '已驳回',
+        'CANCELLED' || 'CANCELED' => '已撤单',
+        'EXPIRED' => '已过期',
+        _ => st,
+      };
+
+  String _fmtTime(int tsSec) {
+    if (tsSec <= 0) return '-';
+    final d = DateTime.fromMillisecondsSinceEpoch(tsSec * 1000).toLocal();
+    return '${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} '
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.intelTokens;
+    return CapitalPanelCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.receipt_long_outlined, size: 16, color: t.accent),
+              const SizedBox(width: 6),
+              Text(
+                '近期委托与成交记录 (${intents.length})',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: t.wSemiBold,
+                  fontVariations: t.varSemiBold,
+                  color: t.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (intents.isEmpty)
+            Text('暂无近期已处理委托记录。', style: TextStyle(fontSize: 12, color: t.textSecondary))
+          else
+            ...intents.take(15).map((it) {
+              final st = it.status.toUpperCase();
+              final Color stColor = switch (st) {
+                'FILLED' => t.green,
+                'SUBMITTED' || 'PARTIALLY_FILLED' || 'APPROVED' => t.accent,
+                'REJECTED' => t.danger,
+                _ => t.textSecondary,
+              };
+              final px = it.limitPrice > 0 ? it.limitPrice : it.refPrice;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: t.surfaceLow,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: t.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(_fmtTime(it.createdAt), style: TextStyle(fontSize: 11, color: t.textTertiary)),
+                          Text(
+                            it.symbol,
+                            style: TextStyle(fontSize: 12, fontWeight: t.wSemiBold, color: t.textPrimary),
+                          ),
+                          CapitalBadge(
+                            text: it.side == 'SELL' ? '卖出' : '买入',
+                            bg: (it.side == 'SELL' ? t.danger : t.green).withValues(alpha: 0.14),
+                            fg: it.side == 'SELL' ? t.danger : t.green,
+                          ),
+                          Text(
+                            '${it.qty.toStringAsFixed(it.market == 'CRYPTO' ? 4 : 0)} @ ${px < 1 ? px.toStringAsFixed(4) : px.toStringAsFixed(2)}',
+                            style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                          ),
+                          CapitalBadge(
+                            text: _statusLabel(st),
+                            bg: stColor.withValues(alpha: 0.14),
+                            fg: stColor,
+                          ),
+                        ],
+                      ),
+                      if (it.rejectReason.isNotEmpty) ...[
+                        const SizedBox(height: 3),
+                        Text(
+                          it.rejectReason,
+                          style: TextStyle(fontSize: 11, color: t.danger),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+}
+
 /// Displays 4 clickable market entry tiles in ALL view so CN / HK / US / CRYPTO are immediately visible.
 class QuantMarketOverviewStrip extends StatelessWidget {
   const QuantMarketOverviewStrip({
@@ -692,6 +1009,11 @@ class QuantMarketOverviewStrip extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 2),
+                    if (mkt == 'US' && acc != null && acc.baseCurrency == 'HKD')
+                      Text(
+                        '港美共享购买力 · 约 \$${(acc.equity / 7.80).toStringAsFixed(0)} USD',
+                        style: TextStyle(fontSize: 10.5, color: t.textSecondary),
+                      ),
                     Text(
                       '点击进入 ${meta.market} 共振与下单 →',
                       style: TextStyle(fontSize: 11, color: t.accent),

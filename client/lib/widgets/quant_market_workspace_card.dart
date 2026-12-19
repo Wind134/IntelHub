@@ -60,9 +60,9 @@ QuantMarketMeta quantMarketMetaFor(String market) => switch (market.toUpperCase(
           label: '加密货币 (OKX Paper + Freqtrade)',
           accountId: 'okx_paper',
           guardrailSummary: '硬护栏：24×7全天候 30s 新鲜度 · 10bps双边费用 · 单笔风险<=1% · 1%滑点熔断',
-          presets: ['CRYPTO:SOLUSDT', 'CRYPTO:BTCUSDT', 'CRYPTO:ETHUSDT'],
-          defaultRefPrice: 151.0,
-          defaultStopLoss: 146.0,
+          presets: ['CRYPTO:BTC/USDT', 'CRYPTO:ETH/USDT', 'CRYPTO:SOL/USDT'],
+          defaultRefPrice: 95000.0,
+          defaultStopLoss: 92000.0,
         ),
     };
 
@@ -78,6 +78,8 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
     required this.onScanResonance,
     required this.onProposeIntent,
     this.onSelectSymbol,
+    this.latestBarClose,
+    this.activeSymbol,
   });
 
   final String market;
@@ -95,6 +97,8 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
     String rationale,
   }) onProposeIntent;
   final ValueChanged<String>? onSelectSymbol;
+  final double? latestBarClose;
+  final String? activeSymbol;
 
   @override
   State<QuantMarketWorkspaceCard> createState() => _QuantMarketWorkspaceCardState();
@@ -104,6 +108,9 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
   late TextEditingController _symbolCtrl;
   late TextEditingController _priceCtrl;
   late TextEditingController _stopCtrl;
+  bool _priceEditedManually = false;
+
+  String _fmtPx(double p) => p < 1 ? p.toStringAsFixed(4) : p.toStringAsFixed(2);
 
   @override
   void initState() {
@@ -112,6 +119,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
     _priceCtrl = TextEditingController();
     _stopCtrl = TextEditingController();
     _applyMarketDefaults(widget.market);
+    _maybeAutoFillFromQuote();
   }
 
   @override
@@ -119,14 +127,40 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.market != widget.market) {
       _applyMarketDefaults(widget.market);
+    } else if (oldWidget.activeSymbol != widget.activeSymbol &&
+        widget.activeSymbol != null &&
+        widget.activeSymbol!.isNotEmpty) {
+      _symbolCtrl.text = widget.activeSymbol!;
+      _priceEditedManually = false;
+    }
+    if (oldWidget.latestBarClose != widget.latestBarClose || oldWidget.activeSymbol != widget.activeSymbol) {
+      _maybeAutoFillFromQuote();
     }
   }
 
   void _applyMarketDefaults(String mkt) {
     final meta = quantMarketMetaFor(mkt);
     _symbolCtrl.text = meta.presets.first;
-    _priceCtrl.text = meta.defaultRefPrice.toStringAsFixed(2);
-    _stopCtrl.text = meta.defaultStopLoss.toStringAsFixed(2);
+    _priceCtrl.text = _fmtPx(meta.defaultRefPrice);
+    _stopCtrl.text = _fmtPx(meta.defaultStopLoss);
+    _priceEditedManually = false;
+  }
+
+  void _maybeAutoFillFromQuote() {
+    final px = widget.latestBarClose;
+    if (_priceEditedManually || px == null || px <= 0) return;
+    if (widget.activeSymbol != null &&
+        widget.activeSymbol!.isNotEmpty &&
+        widget.activeSymbol!.toUpperCase() != _symbolCtrl.text.trim().toUpperCase()) {
+      return;
+    }
+    _priceCtrl.text = _fmtPx(px);
+    final stop = (widget.resonance != null &&
+            widget.resonance!.symbol.toUpperCase() == _symbolCtrl.text.trim().toUpperCase() &&
+            widget.resonance!.suggestedStopLoss > 0)
+        ? widget.resonance!.suggestedStopLoss
+        : px * 0.98;
+    _stopCtrl.text = _fmtPx(stop);
   }
 
   @override
@@ -261,6 +295,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                     width: numW,
                     child: TextField(
                       controller: _priceCtrl,
+                      onChanged: (_) => _priceEditedManually = true,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       decoration: const InputDecoration(
                         isDense: true,

@@ -280,3 +280,47 @@ func TestQuantOverviewDetectsPolicyMismatches(t *testing.T) {
 			len(ov.PolicyMismatches), ov.PolicyMismatches)
 	}
 }
+
+func TestFetchSidecarConfigHandlesFloatUnlimitedAndNullMaxOpenTrades(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		rawVal   string
+		wantMax  int
+		wantDiff bool
+	}{
+		{"float_3_0", "3.0", 3, false},
+		{"neg_one", "-1", -1, true},
+		{"unlimited_str", `"unlimited"`, -1, true},
+		{"null", "null", 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"state":"running","strategy":"TestStrat","timeframe":"1h","dry_run":true,"max_open_trades":` + tc.rawVal + `,"stake_amount":300,"exchange":"okx"}`))
+			}))
+			defer srv.Close()
+
+			svc := NewService(nil, nil)
+			svc.ConfigureSidecar(srv.URL, "", "")
+			live, err := svc.fetchSidecarConfig(ctx)
+			if err != nil {
+				t.Fatalf("fetchSidecarConfig(%s) unexpected error: %v", tc.rawVal, err)
+			}
+			if live.MaxOpenTrades != tc.wantMax {
+				t.Fatalf("got MaxOpenTrades=%d, want %d", live.MaxOpenTrades, tc.wantMax)
+			}
+			mismatches := computePolicyMismatches(RiskPolicy{
+				DryRunOnly:     true,
+				MaxOpenTrades:  3,
+				MaxStakeUSD:    500,
+				ActiveStrategy: "TestStrat",
+				Exchange:       "okx",
+			}, live)
+			hasMaxDiff := len(mismatches) > 0
+			if hasMaxDiff != tc.wantDiff {
+				t.Fatalf("mismatch=%v (want %v): %v", hasMaxDiff, tc.wantDiff, mismatches)
+			}
+		})
+	}
+}

@@ -236,9 +236,11 @@ jobs:
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
+          git fetch --force origin "refs/tags/${REL_TAG}:refs/tags/${REL_TAG}"
+          OBJ_TYPE="$(git cat-file -t "refs/tags/${REL_TAG}" 2>/dev/null || true)"
           TAG_BODY="$(git for-each-ref --format='%(contents)' "refs/tags/${REL_TAG}")"
           LINE_CNT="$(printf '%s\n' "$TAG_BODY" | sed '/^[[:space:]]*$/d' | wc -l)"
-          if [ "$LINE_CNT" -gt 1 ]; then
+          if [ "$OBJ_TYPE" = "tag" ] && [ "$LINE_CNT" -gt 1 ]; then
             printf '%s\n' "$TAG_BODY" > release-notes.md
           else
             PREV_TAG="$(git describe --tags --abbrev=0 "${REL_TAG}^" 2>/dev/null || true)"

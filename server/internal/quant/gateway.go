@@ -70,6 +70,24 @@ type ProposeRequest struct {
 	AllowOfflineSim bool    `json:"allow_offline_sim,omitempty"`
 }
 
+// PositionView enriches a persisted position with live mark-to-market metrics from BarStore.
+type PositionView struct {
+	ledger.Position
+	LastPrice        float64 `json:"last_price"`
+	MarketValue      float64 `json:"market_value"`
+	UnrealizedPnL    float64 `json:"unrealized_pnl"`
+	UnrealizedPnLPct float64 `json:"unrealized_pnl_pct"`
+}
+
+// ClosedTradeStats tracks cumulative realized outcomes for win-rate KPI reporting.
+type ClosedTradeStats struct {
+	ClosedTrades int     `json:"closed_trades"`
+	WinTrades    int     `json:"win_trades"`
+	LossTrades   int     `json:"loss_trades"`
+	RealizedPnL  float64 `json:"realized_pnl"`
+	WinRatePct   float64 `json:"win_rate_pct"`
+}
+
 type PlatformSnapshot struct {
 	HASafeMode       bool                     `json:"ha_safe_mode"`
 	HASafeModeReason string                   `json:"ha_safe_mode_reason,omitempty"`
@@ -78,7 +96,13 @@ type PlatformSnapshot struct {
 	MarketFreshness  []market.MarketFreshness `json:"market_freshness"`
 	Accounts         []ledger.Account         `json:"accounts"`
 	PendingIntents   []ledger.OrderIntent     `json:"pending_intents"`
-	OpenPositions    []ledger.Position        `json:"open_positions"`
+	RecentIntents    []ledger.OrderIntent     `json:"recent_intents"`
+	OpenPositions    []PositionView           `json:"open_positions"`
+	ClosedTrades     int                      `json:"closed_trades"`
+	WinTrades        int                      `json:"win_trades"`
+	LossTrades       int                      `json:"loss_trades"`
+	RealizedPnL      float64                  `json:"realized_pnl"`
+	WinRatePct       float64                  `json:"win_rate_pct"`
 	BufferedSymbols  int                      `json:"buffered_symbols"`
 	AuditEntries     int                      `json:"audit_entries"`
 	AuditValid       bool                     `json:"audit_valid"`
@@ -100,6 +124,7 @@ type Gateway struct {
 	sectorCrowding   map[string]float64
 	lossCooldowns    map[string]int64
 	activeStrategies map[market.Market][]string
+	closedStats      ClosedTradeStats
 	exitCfg          ExitConfig
 	haSafeMode       atomic.Bool
 	haSafeModeReason string
@@ -150,6 +175,7 @@ const (
 	riskKeyLossCooldowns  = "loss_cooldowns"
 	riskKeySectorCrowding = "sector_crowding"
 	riskKeyMarketRegimes  = "market_regimes"
+	riskKeyClosedStats    = "closed_trade_stats"
 )
 
 func (g *Gateway) loadRiskState(ctx context.Context) {
@@ -183,6 +209,12 @@ func (g *Gateway) loadRiskState(ctx context.Context) {
 		var m map[market.Market]RegimeExposure
 		if json.Unmarshal([]byte(raw), &m) == nil {
 			g.marketRegimes = m
+		}
+	}
+	if raw, ok := all[riskKeyClosedStats]; ok && raw != "" {
+		var cs ClosedTradeStats
+		if json.Unmarshal([]byte(raw), &cs) == nil {
+			g.closedStats = cs
 		}
 	}
 }
@@ -954,6 +986,20 @@ func (g *Gateway) applyFillDelta(ctx context.Context, accountID string, intent *
 		acc.Cash += math.Max(0, notionalBase-feeBase)
 		pnlBase := (fillPrice-pos.AvgCost)*deltaQty*fx - feeBase
 		acc.Equity += pnlBase
+		g.mu.Lock()
+		g.closedStats.ClosedTrades++
+		if pnlBase >= 0 {
+			g.closedStats.WinTrades++
+		} else {
+			g.closedStats.LossTrades++
+		}
+		g.closedStats.RealizedPnL = math.Round((g.closedStats.RealizedPnL+pnlBase)*100) / 100
+		if g.closedStats.ClosedTrades > 0 {
+			g.closedStats.WinRatePct = math.Round(float64(g.closedStats.WinTrades)/float64(g.closedStats.ClosedTrades)*1000) / 10
+		}
+		csSnap := g.closedStats
+		g.mu.Unlock()
+		g.persistRiskState(riskKeyClosedStats, csSnap)
 		if pnlBase < 0 {
 			g.mu.RLock()
 			cdDays := g.exitCfg.LossCooldownDays
@@ -1039,6 +1085,10 @@ func (g *Gateway) PlatformOverview(ctx context.Context) PlatformSnapshot {
 	}
 	safeMode, safeReason := g.haSafeModeStatus()
 
+	g.mu.RLock()
+	cs := g.closedStats
+	g.mu.RUnlock()
+
 	snap := PlatformSnapshot{
 		HASafeMode:       safeMode,
 		HASafeModeReason: safeReason,
@@ -1047,7 +1097,13 @@ func (g *Gateway) PlatformOverview(ctx context.Context) PlatformSnapshot {
 		MarketFreshness:  g.freshness.Snapshot(),
 		Accounts:         []ledger.Account{},
 		PendingIntents:   []ledger.OrderIntent{},
-		OpenPositions:    []ledger.Position{},
+		RecentIntents:    []ledger.OrderIntent{},
+		OpenPositions:    []PositionView{},
+		ClosedTrades:     cs.ClosedTrades,
+		WinTrades:        cs.WinTrades,
+		LossTrades:       cs.LossTrades,
+		RealizedPnL:      cs.RealizedPnL,
+		WinRatePct:       cs.WinRatePct,
 		BufferedSymbols:  g.bars.SymbolCount(),
 		UpdatedAt:        g.now().Unix(),
 	}
@@ -1058,8 +1114,33 @@ func (g *Gateway) PlatformOverview(ctx context.Context) PlatformSnapshot {
 		if pend, err := g.ledger.ListOrderIntents(ctx, "PENDING", 50); err == nil && pend != nil {
 			snap.PendingIntents = pend
 		}
+		if recent, err := g.ledger.ListRecentNonPendingIntents(ctx, 20); err == nil && recent != nil {
+			snap.RecentIntents = recent
+		}
 		if pos, err := g.ledger.ListPositions(ctx, ""); err == nil && pos != nil {
-			snap.OpenPositions = pos
+			views := make([]PositionView, 0, len(pos))
+			for _, p := range pos {
+				lastPx := p.AvgCost
+				if g.bars != nil {
+					if b, ok := g.bars.LatestBar(p.Symbol); ok && b.Close > 0 {
+						lastPx = b.Close
+					}
+				}
+				mv := lastPx * p.Qty
+				uPnL := (lastPx - p.AvgCost) * p.Qty
+				uPct := 0.0
+				if p.AvgCost > 0 {
+					uPct = (lastPx - p.AvgCost) / p.AvgCost * 100.0
+				}
+				views = append(views, PositionView{
+					Position:         p,
+					LastPrice:        lastPx,
+					MarketValue:      math.Round(mv*100) / 100,
+					UnrealizedPnL:    math.Round(uPnL*100) / 100,
+					UnrealizedPnLPct: math.Round(uPct*100) / 100,
+				})
+			}
+			snap.OpenPositions = views
 		}
 		if n, err := g.ledger.VerifyAuditChain(ctx); err == nil {
 			snap.AuditEntries = n

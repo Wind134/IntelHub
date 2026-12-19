@@ -331,10 +331,14 @@ void main() {
     expect(find.text('1522.00'), findsOneWidget);
     expect(find.text('A 股主力资金轮动 · T+1 波段'), findsOneWidget);
     expect(find.text('运行中'), findsOneWidget);
+    await tester.ensureVisible(find.text('暂停(CN)'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('暂停(CN)'));
     await tester.pump();
     expect(toggled, isFalse);
 
+    await tester.ensureVisible(find.text('查看说明'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('查看说明'));
     await tester.pumpAndSettle();
     expect(find.text('详细说明内容'), findsOneWidget);
@@ -483,6 +487,218 @@ void main() {
     await Future<void>.delayed(Duration.zero);
 
     expect(fakeApi.quantOverviewCalls, 1);
+  });
+
+  testWidgets('QuantPositionsCard, QuantRecentOrdersCard, and US shared buying power render on 360dp Android',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    QuantPositionInfo? closedPos;
+    double? closedQty;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Column(
+              children: [
+                QuantMarketOverviewStrip(
+                  snapshot: const QuantPlatformSnapshot(
+                    accounts: [
+                      QuantAccountInfo(
+                        accountId: 'futu_sim',
+                        broker: 'futu',
+                        trdEnv: 'SIMULATE',
+                        baseCurrency: 'HKD',
+                        equity: 7800,
+                        cash: 5000,
+                      ),
+                    ],
+                  ),
+                  onSelectMarket: (_) {},
+                ),
+                QuantPositionsCard(
+                  positions: const [
+                    QuantPositionInfo(
+                      accountId: 'futu_sim',
+                      symbol: 'HK:00700.HK',
+                      market: 'HK',
+                      qty: 100,
+                      avgCost: 390,
+                      lastPrice: 400,
+                      marketValue: 40000,
+                      unrealizedPnl: 1000,
+                      unrealizedPnlPct: 2.56,
+                      stopLoss: 380,
+                    ),
+                  ],
+                  busy: false,
+                  isDesktop: false,
+                  onSelectPosition: (_) {},
+                  onProposeClose: (pos, px, qty) async {
+                    closedPos = pos;
+                    closedQty = qty;
+                  },
+                ),
+                const QuantRecentOrdersCard(
+                  intents: [
+                    QuantOrderIntent(
+                      intentId: 'INT-1',
+                      accountId: 'futu_sim',
+                      symbol: 'HK:00700.HK',
+                      market: 'HK',
+                      side: 'BUY',
+                      qty: 100,
+                      refPrice: 390,
+                      limitPrice: 390.5,
+                      stopLoss: 0,
+                      status: 'FILLED',
+                      expiresAt: 0,
+                      createdAt: 1797600000,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('港美共享购买力'), findsOneWidget);
+    expect(find.text('当前持仓 (1)'), findsOneWidget);
+    expect(find.text('近期委托与成交记录 (1)'), findsOneWidget);
+    expect(find.text('已成交'), findsOneWidget);
+
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('提交平仓提案'));
+    await tester.pumpAndSettle();
+    expect(closedPos?.symbol, 'HK:00700.HK');
+    expect(closedQty, 100);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SymbolMarketQuoteCard supports drag pan, jump-to-latest, and 360dp OHLCV bar', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final baseMs = DateTime.utc(2026, 12, 1, 2, 0).millisecondsSinceEpoch;
+    final bars = List.generate(
+      90,
+      (i) => MarketBarItem(
+        symbol: 'CRYPTO:BTC/USDT',
+        timeframe: '30m',
+        closeTimeMs: baseMs + i * 1800000,
+        open: 90000 + i * 50,
+        high: 90100 + i * 50,
+        low: 89950 + i * 50,
+        close: 90060 + i * 50,
+        volume: 1200 + i * 10,
+        source: 'binance_30m',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SymbolMarketQuoteCard(
+              symbol: 'CRYPTO:BTC/USDT',
+              timeframe: '30m',
+              bars: bars,
+              loading: false,
+              onChangeTimeframe: (_) {},
+              onRefresh: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.textContaining('90 根 · 视口 60'), findsOneWidget);
+    expect(find.textContaining('EMA9'), findsOneWidget);
+
+    // Drag right to pan into historical bars -> jump-to-latest pill appears.
+    await tester.drag(find.byType(CustomPaint).first, const Offset(120, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('回到最新 ⏭'), findsOneWidget);
+
+    await tester.tap(find.text('回到最新 ⏭'));
+    await tester.pumpAndSettle();
+    expect(find.text('回到最新 ⏭'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('QuantConnectorsDialog shows 4 Futu diagnostics badges and sync button', (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    bool synced = false;
+    const initial = [
+      QuantConnectorSummary(
+        broker: 'futu',
+        enabled: true,
+        configured: true,
+        baseUrl: 'http://127.0.0.1:18820',
+        hasToken: true,
+        online: true,
+        opendConnected: true,
+        captchaRequired: false,
+        lv1Hk: true,
+        lv1Us: false,
+        quotaUsed: 12,
+        quotaMax: 300,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: QuantConnectorsDialog(
+            isDesktop: true,
+            initialConnectors: initial,
+            onSave: (broker, body) async => initial.first,
+            onTest: (broker, body) async => QuantConnectorTestResult(
+              broker: broker,
+              ok: true,
+              opendConnected: true,
+              lv1Hk: true,
+              lv1Us: false,
+            ),
+            onSyncFutuSubscriptions: () async {
+              synced = true;
+              return {'subscribed': ['HK:00700.HK', 'US:AAPL.US'], 'quota_used': 2, 'quota_max': 300};
+            },
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('OpenD 网关：已连通'), findsOneWidget);
+    expect(find.text('港股行情：已就绪'), findsOneWidget);
+    expect(find.text('美股行情：降级 Yahoo'), findsOneWidget);
+    await tester.ensureVisible(find.text('同步港美股订阅'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('同步港美股订阅'));
+    await tester.pumpAndSettle();
+    expect(synced, isTrue);
+    expect(find.textContaining('同步订阅成功：已下发 2 个港美股标的'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
 

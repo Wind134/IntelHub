@@ -140,3 +140,46 @@ func (a *HTTPBrokerAdapter) FetchAccountState(ctx context.Context) (float64, map
 	}
 	return res.Equity, res.Positions, nil
 }
+
+// FutuHealthStatus describes live sidecar OpenD connectivity, captcha, LV1 entitlements, and quota usage.
+type FutuHealthStatus struct {
+	OK     bool `json:"ok"`
+	TrdEnv struct {
+		Enabled         bool   `json:"enabled"`
+		TrdEnv          string `json:"trd_env"`
+		DryRun          bool   `json:"dry_run"`
+		OpenDConnected  bool   `json:"opend_connected"`
+		CaptchaRequired bool   `json:"captcha_required"`
+		LV1HK           bool   `json:"lv1_hk"`
+		LV1US           bool   `json:"lv1_us"`
+	} `json:"trd_env"`
+	Quota struct {
+		Used      int `json:"used"`
+		TotalUsed int `json:"total_used"`
+		Max       int `json:"max"`
+		MaxTotal  int `json:"max_total"`
+		Pinned    int `json:"pinned"`
+		Dynamic   int `json:"dynamic"`
+		Cooldown  int `json:"cooldown"`
+	} `json:"quota"`
+}
+
+func (a *HTTPBrokerAdapter) FetchHealth(ctx context.Context) (*FutuHealthStatus, error) {
+	var res FutuHealthStatus
+	if err := a.doJSON(ctx, http.MethodGet, "/health", nil, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+func (a *HTTPBrokerAdapter) Subscribe(ctx context.Context, symbols []string, pinned bool) (map[string]any, error) {
+	var res map[string]any
+	body := map[string]any{
+		"symbols": symbols,
+		"pinned":  pinned,
+	}
+	if err := a.doJSON(ctx, http.MethodPost, "/subscribe", body, &res); err != nil {
+		return nil, err
+	}
+	return res, nil
+}

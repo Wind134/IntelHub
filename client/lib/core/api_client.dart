@@ -967,7 +967,7 @@ class IntelApiClient {
   Future<List<MarketBarItem>> fetchMarketBars(
     String symbol, {
     String timeframe = '5m',
-    int limit = 80,
+    int limit = 500,
   }) async {
     final data = await _capitalGet(
       '/api/v1/market/bars',
@@ -1072,5 +1072,19 @@ class IntelApiClient {
       throw HttpException(_extractErrorMessage(resp));
     }
     return QuantConnectorTestResult.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<Map<String, dynamic>> syncFutuSubscriptions() async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/connectors/futu/sync-subscriptions'),
+          headers: _headers,
+          body: jsonEncode(const {}),
+        )
+        .timeout(const Duration(seconds: 12));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return _decodeJsonObject(resp);
   }
 }

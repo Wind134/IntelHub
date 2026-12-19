@@ -23,6 +23,11 @@ func TestNormalizeSymbolAcrossFourMarkets(t *testing.T) {
 		{"US:NVDA", "US:NVDA.US", MarketUS, "NVDA.US"},
 		{"btc/usdt", "CRYPTO:BTC/USDT", MarketCrypto, "BTC/USDT"},
 		{"BTC/USDT:USDT", "CRYPTO:BTC/USDT", MarketCrypto, "BTC/USDT"},
+		{"CRYPTO:SOLUSDT", "CRYPTO:SOL/USDT", MarketCrypto, "SOL/USDT"},
+		{"CRYPTO:BTCUSDT", "CRYPTO:BTC/USDT", MarketCrypto, "BTC/USDT"},
+		{"CRYPTO:ETH-USDT", "CRYPTO:ETH/USDT", MarketCrypto, "ETH/USDT"},
+		{"CRYPTO:SOL", "CRYPTO:SOL/USDT", MarketCrypto, "SOL/USDT"},
+		{"CRYPTO:ETHBTC", "CRYPTO:ETH/BTC", MarketCrypto, "ETH/BTC"},
 	}
 	for _, tc := range cases {
 		sym, mkt, code, err := NormalizeSymbol(tc.in)

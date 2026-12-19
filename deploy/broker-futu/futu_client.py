@@ -417,9 +417,9 @@ class FutuBridge:
             if hasattr(self.sdk, "check_health"):
                 try:
                     info = self.sdk.check_health()
-                    connected = bool(info.get("connected", True))
-                    lv1_hk = bool(info.get("lv1_hk", True))
-                    lv1_us = bool(info.get("lv1_us", True))
+                    connected = bool(info.get("connected", False))
+                    lv1_hk = bool(info.get("lv1_hk", False))
+                    lv1_us = bool(info.get("lv1_us", False))
                     captcha = bool(info.get("captcha_required", False))
                     if not connected or captcha:
                         err_msg = "OpenD disconnected or captcha triggered"

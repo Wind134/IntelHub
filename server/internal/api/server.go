@@ -602,6 +602,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/quant/connectors", s.auth(s.handleListQuantConnectors))
 		mux.HandleFunc("PUT /api/v1/quant/connectors/{broker}", s.auth(s.handleSaveQuantConnector))
 		mux.HandleFunc("POST /api/v1/quant/connectors/{broker}/test", s.auth(s.handleTestQuantConnector))
+		mux.HandleFunc("POST /api/v1/quant/connectors/futu/sync-subscriptions", s.auth(s.handleSyncFutuSubscriptions))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -1903,9 +1904,22 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 		tf = "1m"
 	}
 	limit := 200
+	if tf == "30m" || tf == "1d" {
+		limit = 500
+	}
 	if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
 		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 && n <= 2400 {
 			limit = n
+		}
+	}
+	canon, mkt, _, _ := market.NormalizeSymbol(symbol)
+	if canon == "" {
+		canon = symbol
+	}
+	if (mkt == market.MarketHK || mkt == market.MarketUS) && s.quantConnectors != nil {
+		latest, hasLatest := s.quantGw.Bars().LatestBar(canon)
+		if !hasLatest || !strings.EqualFold(latest.Source, "futu") || time.Since(time.UnixMilli(latest.CloseTimeMS)) > 2*time.Minute {
+			s.quantConnectors.SubscribeFutuSymbolAsync(canon)
 		}
 	}
 	if len(s.quantGw.Bars().ListBars(symbol, 1)) == 0 && s.barFeeder != nil {
@@ -1913,7 +1927,15 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.barFeeder.WarmSymbol(wctx, symbol)
 		cancel()
 	}
-	bars, err := s.quantGw.Bars().Synthesize(symbol, tf)
+	var (
+		bars []market.Bar
+		err  error
+	)
+	if tf != "1m" && s.barFeeder != nil {
+		bars, err = s.barFeeder.GetChartBars(r.Context(), symbol, tf, limit)
+	} else {
+		bars, err = s.quantGw.Bars().Synthesize(symbol, tf)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -1923,10 +1945,6 @@ func (s *Server) handleQueryMarketBars(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(bars) > limit {
 		bars = bars[len(bars)-limit:]
-	}
-	canon, _, _, _ := market.NormalizeSymbol(symbol)
-	if canon == "" {
-		canon = symbol
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"symbol":    canon,
@@ -2205,6 +2223,25 @@ func (s *Server) handleTestQuantConnector(w http.ResponseWriter, r *http.Request
 	res, err := s.quantConnectors.TestConnector(r.Context(), broker, override)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSyncFutuSubscriptions(w http.ResponseWriter, r *http.Request) {
+	if s.quantConnectors == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "connector manager unavailable"})
+		return
+	}
+	var req struct {
+		Symbols []string `json:"symbols"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	res, err := s.quantConnectors.SyncFutuSubscriptions(r.Context(), req.Symbols)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

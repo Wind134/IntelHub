@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -263,5 +264,56 @@ func TestBarFeederEdgeTencentAndWatchlistUniverse(t *testing.T) {
 	feeder.refreshOpenStocks(context.Background())
 	if tushareHits != 0 {
 		t.Fatalf("expected region=us to skip direct Tushare call in refreshOpenStocks, got %d hits", tushareHits)
+	}
+}
+
+func TestBarFeederGetChartBarsCacheAndLiveTailMerge(t *testing.T) {
+	var txHits int
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		txHits++
+		if strings.Contains(r.URL.Path, "fqkline") {
+			_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"day":[["2026-12-17","1500.0","1510.0","1512.0","1498.0","12000"],["2026-12-18","1510.0","1515.0","1520.0","1508.0","15000"]]}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"sh600519":{"m30":[["202612181000","1500.0","1508.0","1510.0","1499.0","300"],["202612181030","1508.0","1512.0","1515.0","1507.0","400"]]}}}`))
+	}))
+	defer txSrv.Close()
+
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	bs := market.NewBarStore(market.DefaultRingCapacity, cal)
+	gw := NewGateway(nil, nil, fg, bs, cal)
+	feeder := NewBarFeeder(gw)
+	feeder.SetRegion("cn")
+	feeder.tencentBaseURL = txSrv.URL
+	feeder.yahooBaseURL = txSrv.URL
+
+	// Inject a fresher live 1m bar that synthesizes into 10:30 UTC+8 (02:30 UTC) and overrides close to 1516.44.
+	liveDT := time.Date(2026, 12, 18, 2, 30, 0, 0, time.UTC)
+	_ = bs.IngestBar(market.Bar{
+		Symbol: "CN:600519.SH", Timeframe: "1m", CloseTimeMS: liveDT.UnixMilli(),
+		Open: 1512.0, High: 1517.0, Low: 1511.0, Close: 1516.44, Volume: 20000,
+	})
+
+	bars30, err := feeder.GetChartBars(context.Background(), "CN:600519.SH", "30m", 500)
+	if err != nil || len(bars30) != 2 {
+		t.Fatalf("expected 2 merged 30m bars, got %+v err=%v", bars30, err)
+	}
+	if bars30[len(bars30)-1].Close != 1516.44 {
+		t.Fatalf("expected live tail override close=1516.44, got %.2f", bars30[len(bars30)-1].Close)
+	}
+
+	// Second call must hit cache (txHits stays 1).
+	hitsBefore := txHits
+	if _, err := feeder.GetChartBars(context.Background(), "CN:600519.SH", "30m", 500); err != nil {
+		t.Fatalf("cached GetChartBars failed: %v", err)
+	}
+	if txHits != hitsBefore {
+		t.Fatalf("expected cache hit with no extra HTTP call, before=%d after=%d", hitsBefore, txHits)
+	}
+
+	bars1d, err := feeder.GetChartBars(context.Background(), "CN:600519.SH", "1d", 500)
+	if err != nil || len(bars1d) < 2 {
+		t.Fatalf("expected >=2 daily bars from fqkline, got %+v err=%v", bars1d, err)
 	}
 }

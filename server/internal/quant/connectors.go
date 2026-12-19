@@ -51,9 +51,13 @@ type ConnectorSummary struct {
 	OpenDHost   string `json:"opend_host,omitempty"`
 	OpenDPort   int    `json:"opend_port,omitempty"`
 	TrdEnv      string `json:"trd_env"`
-	Online      bool   `json:"online"`
-	StatusText  string `json:"status_text"`
-	QuotaUsed   int    `json:"quota_used,omitempty"`
+	Online          bool   `json:"online"`
+	StatusText      string `json:"status_text"`
+	OpenDConnected  bool   `json:"opend_connected"`
+	CaptchaRequired bool   `json:"captcha_required"`
+	LV1HK           bool   `json:"lv1_hk"`
+	LV1US           bool   `json:"lv1_us"`
+	QuotaUsed       int    `json:"quota_used,omitempty"`
 	QuotaMax    int    `json:"quota_max,omitempty"`
 	LastTickAt  int64  `json:"last_tick_at,omitempty"`
 	UpdatedAt   int64  `json:"updated_at"`
@@ -78,9 +82,13 @@ type ConnectorTestResult struct {
 	OK        bool   `json:"ok"`
 	LatencyMS int64  `json:"latency_ms"`
 	TrdEnv    string `json:"trd_env,omitempty"`
-	DryRun    bool   `json:"dry_run"`
-	Connected bool   `json:"connected"`
-	QuotaUsed int    `json:"quota_used,omitempty"`
+	DryRun          bool   `json:"dry_run"`
+	Connected       bool   `json:"connected"`
+	OpenDConnected  bool   `json:"opend_connected"`
+	CaptchaRequired bool   `json:"captcha_required"`
+	LV1HK           bool   `json:"lv1_hk"`
+	LV1US           bool   `json:"lv1_us"`
+	QuotaUsed       int    `json:"quota_used,omitempty"`
 	QuotaMax  int    `json:"quota_max,omitempty"`
 	Message   string `json:"message,omitempty"`
 	Error     string `json:"error,omitempty"`
@@ -95,8 +103,99 @@ type ConnectorManager struct {
 	secretHint string
 	client     *http.Client
 
-	mu      sync.RWMutex
-	configs map[string]ConnectorConfig
+	mu              sync.RWMutex
+	configs         map[string]ConnectorConfig
+	symbolsProvider ExtraSymbolsProvider
+}
+
+// SetSymbolsProvider attaches a callback returning active watched symbols for Futu auto-subscription.
+func (m *ConnectorManager) SetSymbolsProvider(fn ExtraSymbolsProvider) {
+	m.mu.Lock()
+	m.symbolsProvider = fn
+	m.mu.Unlock()
+}
+
+func (m *ConnectorManager) futuAdapter() *HTTPBrokerAdapter {
+	if m.gw == nil {
+		return nil
+	}
+	m.gw.mu.RLock()
+	ad := m.gw.adapters["futu"]
+	m.gw.mu.RUnlock()
+	if h, ok := ad.(*HTTPBrokerAdapter); ok {
+		return h
+	}
+	return nil
+}
+
+// SyncFutuSubscriptions pushes all active HK/US symbols to the broker-futu sidecar /subscribe endpoint.
+func (m *ConnectorManager) SyncFutuSubscriptions(ctx context.Context, extra []string) (map[string]any, error) {
+	ad := m.futuAdapter()
+	if ad == nil {
+		return nil, fmt.Errorf("富途侧车通道未启用或未注册")
+	}
+	var pool []string
+	if len(extra) > 0 {
+		pool = MergeSymbolUniverse(extra)
+	} else {
+		m.mu.RLock()
+		fn := m.symbolsProvider
+		m.mu.RUnlock()
+		var dynamic []string
+		if fn != nil {
+			dynamic = fn(ctx)
+		}
+		pool = MergeSymbolUniverse(dynamic)
+	}
+	hkUs := make([]string, 0, len(pool))
+	for _, s := range pool {
+		if strings.HasPrefix(s, "HK:") || strings.HasPrefix(s, "US:") {
+			hkUs = append(hkUs, s)
+		}
+	}
+	if len(hkUs) == 0 {
+		return map[string]any{"subscribed": []string{}, "quota_used": 0, "quota_max": 300}, nil
+	}
+	res, err := ad.Subscribe(ctx, hkUs, false)
+	if err != nil {
+		return nil, err
+	}
+	quotaUsed := 0
+	quotaMax := 300
+	if qm, ok := res["quota"].(map[string]any); ok {
+		if u, ok := qm["total_used"].(float64); ok {
+			quotaUsed = int(u)
+		} else if p, ok := qm["pinned"].(float64); ok {
+			d, _ := qm["dynamic"].(float64)
+			c, _ := qm["cooldown"].(float64)
+			quotaUsed = int(p + d + c)
+		}
+		if mx, ok := qm["max_total"].(float64); ok && mx > 0 {
+			quotaMax = int(mx)
+		}
+	}
+	return map[string]any{
+		"subscribed": hkUs,
+		"quota_used": quotaUsed,
+		"quota_max":  quotaMax,
+		"raw":        res,
+	}, nil
+}
+
+// SubscribeFutuSymbolAsync asks the online Futu sidecar to subscribe a single HK/US symbol without blocking queries.
+func (m *ConnectorManager) SubscribeFutuSymbolAsync(canonSym string) {
+	if m == nil || (!strings.HasPrefix(canonSym, "HK:") && !strings.HasPrefix(canonSym, "US:")) {
+		return
+	}
+	ad := m.futuAdapter()
+	if ad == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = ad.Subscribe(ctx, []string{canonSym}, false)
+	}()
 }
 
 func NewConnectorManager(st *store.Store, gw *Gateway, svc *Service, secretHint string) *ConnectorManager {
@@ -345,6 +444,16 @@ func (m *ConnectorManager) SaveAndApply(ctx context.Context, rawBroker string, r
 	m.applyLocked(cur)
 	m.mu.Unlock()
 
+	if broker == "futu" && cur.Enabled && strings.TrimSpace(cur.BaseURL) != "" {
+		go func() {
+			sctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			if _, serr := m.SyncFutuSubscriptions(sctx, nil); serr != nil {
+				log.Printf("[quant-connectors] auto-sync futu subscriptions failed: %v", serr)
+			}
+		}()
+	}
+
 	return m.buildSummary(ctx, cur), nil
 }
 
@@ -433,11 +542,14 @@ func (m *ConnectorManager) probeSidecar(ctx context.Context, baseURL, token stri
 	var h struct {
 		OK     bool `json:"ok"`
 		TrdEnv struct {
-			DryRun    bool   `json:"dry_run"`
-			TrdEnv    string `json:"trd_env"`
-			Connected bool   `json:"connected"`
-			OpenDConn bool   `json:"opend_connected"`
-			Enabled   bool   `json:"enabled"`
+			DryRun          bool   `json:"dry_run"`
+			TrdEnv          string `json:"trd_env"`
+			Connected       bool   `json:"connected"`
+			OpenDConn       bool   `json:"opend_connected"`
+			CaptchaRequired bool   `json:"captcha_required"`
+			LV1HK           bool   `json:"lv1_hk"`
+			LV1US           bool   `json:"lv1_us"`
+			Enabled         bool   `json:"enabled"`
 		} `json:"trd_env"`
 		Quota struct {
 			TotalUsed int `json:"total_used"`
@@ -452,6 +564,10 @@ func (m *ConnectorManager) probeSidecar(ctx context.Context, baseURL, token stri
 		out.TrdEnv = strings.ToUpper(h.TrdEnv.TrdEnv)
 	}
 	out.DryRun = h.TrdEnv.DryRun || out.TrdEnv != "REAL"
+	out.OpenDConnected = h.TrdEnv.OpenDConn || h.TrdEnv.Connected
+	out.CaptchaRequired = h.TrdEnv.CaptchaRequired
+	out.LV1HK = h.TrdEnv.LV1HK
+	out.LV1US = h.TrdEnv.LV1US
 	out.QuotaUsed = h.Quota.TotalUsed
 	if out.QuotaUsed == 0 {
 		out.QuotaUsed = h.Quota.Pinned + h.Quota.Dynamic + h.Quota.Cooldown
@@ -540,6 +656,10 @@ func (m *ConnectorManager) buildSummary(ctx context.Context, cfg ConnectorConfig
 	}
 	testRes, _ := m.TestConnector(ctx, cfg.Broker, nil)
 	sum.Online = testRes.OK
+	sum.OpenDConnected = testRes.OpenDConnected
+	sum.CaptchaRequired = testRes.CaptchaRequired
+	sum.LV1HK = testRes.LV1HK
+	sum.LV1US = testRes.LV1US
 	sum.QuotaUsed = testRes.QuotaUsed
 	sum.QuotaMax = testRes.QuotaMax
 	if testRes.TrdEnv != "" {

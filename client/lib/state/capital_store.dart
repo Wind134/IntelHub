@@ -444,7 +444,7 @@ class CapitalStore extends ChangeNotifier {
       'CN' => 'CN:600519.SH',
       'HK' => 'HK:00700.HK',
       'US' => 'US:AAPL.US',
-      'CRYPTO' => 'CRYPTO:SOLUSDT',
+      'CRYPTO' => 'CRYPTO:BTC/USDT',
       _ => selectedQuoteSymbol,
     };
     _safeNotify();
@@ -462,7 +462,7 @@ class CapitalStore extends ChangeNotifier {
     loadingSymbolBars = true;
     _safeNotify();
     try {
-      final bars = await api.fetchMarketBars(sym, timeframe: tf, limit: 80);
+      final bars = await api.fetchMarketBars(sym, timeframe: tf, limit: 500);
       if (!_disposed && selectedQuoteSymbol == sym && selectedBarTimeframe == tf) {
         selectedSymbolBars = bars;
       }
@@ -539,6 +539,14 @@ class CapitalStore extends ChangeNotifier {
     Map<String, dynamic>? body,
   }) {
     return api.testQuantConnector(broker, body: body);
+  }
+
+  Future<Map<String, dynamic>> syncFutuSubscriptions() async {
+    final res = await api.syncFutuSubscriptions();
+    if (!_disposed) {
+      await loadQuantConnectors();
+    }
+    return res;
   }
 
   Future<QuantResonanceReport> queryResonance(String symbol) async {

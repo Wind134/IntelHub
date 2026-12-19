@@ -258,7 +258,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
   Future<void> _handleApproveIntent(QuantOrderIntent it) async {
     try {
       await widget.capital.approveOrderIntent(it.intentId);
-      widget.onShowToast('已批准 ${it.symbol} (${it.side} ${it.qty})');
+      widget.onShowToast('已提交并成交/入账：${it.symbol} ${it.side} ${it.qty}');
     } catch (e) {
       widget.onShowToast('审批拦截：$e');
     }
@@ -326,6 +326,23 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     }
   }
 
+  Future<void> _handleProposeClose(QuantPositionInfo pos, double sellPrice, double qty) async {
+    try {
+      final created = await widget.capital.proposeOrderIntent(
+        accountId: pos.accountId,
+        symbol: pos.symbol,
+        side: 'SELL',
+        qty: qty,
+        refPrice: sellPrice,
+        stopLoss: 0,
+        rationale: '手动平仓提案 (${pos.symbol})',
+      );
+      widget.onShowToast('已生成平仓审批单：${created.symbol} 数量 ${created.qty}');
+    } catch (e) {
+      widget.onShowToast('平仓风控拦截：$e');
+    }
+  }
+
   Future<void> _openConnectorsDialog() async {
     List<QuantConnectorSummary> initial = widget.capital.quantConnectors;
     try {
@@ -343,6 +360,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           initialConnectors: initial,
           onSave: widget.capital.saveQuantConnector,
           onTest: (broker, body) => widget.capital.testQuantConnector(broker, body: body),
+          onSyncFutuSubscriptions: widget.capital.syncFutuSubscriptions,
         ),
       );
       return;
@@ -360,6 +378,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         initialConnectors: initial,
         onSave: widget.capital.saveQuantConnector,
         onTest: (broker, body) => widget.capital.testQuantConnector(broker, body: body),
+        onSyncFutuSubscriptions: widget.capital.syncFutuSubscriptions,
       ),
     );
   }
@@ -411,11 +430,19 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             ),
             SizedBox(
               width: w,
-              child: CapitalKpiTile(
-                label: '胜率 / 已平仓笔数',
-                value: pf.tradeCount > 0 ? '${pf.winRatePct.toStringAsFixed(1)}%' : '待接入',
-                sub: '${pf.winCount} 胜 / ${pf.lossCount} 负 (${pf.tradeCount} 笔)',
-              ),
+              child: Builder(builder: (_) {
+                final snap = cap.quantPlatform;
+                final useSidecar = pf.tradeCount > 0;
+                final totalClosed = useSidecar ? pf.tradeCount : (snap?.closedTrades ?? 0);
+                final wins = useSidecar ? pf.winCount : (snap?.winTrades ?? 0);
+                final losses = useSidecar ? pf.lossCount : (snap?.lossTrades ?? 0);
+                final wr = useSidecar ? pf.winRatePct : (snap?.winRatePct ?? 0);
+                return CapitalKpiTile(
+                  label: '胜率 / 已平仓笔数',
+                  value: totalClosed > 0 ? '${wr.toStringAsFixed(1)}%' : '暂无已平仓',
+                  sub: '$wins 胜 / $losses 负 ($totalClosed 笔)',
+                );
+              }),
             ),
             SizedBox(
               width: w,
@@ -454,6 +481,16 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final filteredIntents = platformSnap == null
         ? const <QuantOrderIntent>[]
         : platformSnap.pendingIntents
+            .where((it) => selectedMkt == 'ALL' || it.market == selectedMkt)
+            .toList();
+    final filteredPositions = platformSnap == null
+        ? const <QuantPositionInfo>[]
+        : platformSnap.openPositions
+            .where((p) => selectedMkt == 'ALL' || p.market == selectedMkt)
+            .toList();
+    final filteredRecentOrders = platformSnap == null
+        ? const <QuantOrderIntent>[]
+        : platformSnap.recentIntents
             .where((it) => selectedMkt == 'ALL' || it.market == selectedMkt)
             .toList();
     final filteredEod = cap.quantEodReports
@@ -508,6 +545,8 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             busy: cap.mutatingQuant,
             loadingResonance: cap.loadingResonance,
             resonance: cap.lastResonance,
+            activeSymbol: cap.selectedQuoteSymbol,
+            latestBarClose: cap.selectedSymbolBars.isNotEmpty ? cap.selectedSymbolBars.last.close : null,
             onSelectSymbol: (s) => unawaited(cap.loadSymbolQuote(s)),
             onScanResonance: _handleScanResonance,
             onProposeIntent: _handleProposeIntent,
@@ -548,6 +587,23 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             onApprove: _handleApproveIntent,
             onReject: _handleRejectIntent,
           );
+    final positionsCard = platformSnap == null
+        ? null
+        : QuantPositionsCard(
+            positions: filteredPositions,
+            busy: cap.mutatingQuant,
+            isDesktop: widget.isDesktop,
+            onSelectPosition: (pos) {
+              if (cap.selectedQuantMarket != pos.market) {
+                cap.setQuantMarket(pos.market);
+              }
+              unawaited(cap.loadSymbolQuote(pos.symbol));
+            },
+            onProposeClose: _handleProposeClose,
+          );
+    final recentOrdersCard = platformSnap == null
+        ? null
+        : QuantRecentOrdersCard(intents: filteredRecentOrders);
     final accountsCard = platformSnap == null
         ? null
         : MultiAccountLedgerCard(
@@ -585,8 +641,11 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                         children: [
                           if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
                           if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+                          if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
                           if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+                          if (selectedMkt == 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
                           if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+                          if (recentOrdersCard != null) ...[recentOrdersCard, const SizedBox(height: 10)],
                           if (showCryptoSidecar) ...[
                             tradesCard,
                             const SizedBox(height: 10),
@@ -642,10 +701,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
           if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
           if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+          if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
           if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
           if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
           if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+          if (selectedMkt == 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
           if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+          if (recentOrdersCard != null) ...[recentOrdersCard, const SizedBox(height: 10)],
           marketStrategyPanel,
           const SizedBox(height: 10),
           forwardCard,
