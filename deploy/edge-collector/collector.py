@@ -42,6 +42,7 @@ def default_http_pusher(hub_url: str, bearer_token: str, timeout: float = 8.0) -
         payload = json.dumps({"bars": bars}, ensure_ascii=False).encode("utf-8")
         req = request.Request(endpoint, data=payload, method="POST")
         req.add_header("Content-Type", "application/json")
+        req.add_header("User-Agent", "IntelHub-CNEdge/1.0")
         if bearer_token:
             req.add_header("Authorization", f"Bearer {bearer_token}")
         try:
