@@ -127,9 +127,9 @@ func normalizeCN(body string) (string, Market, string, error) {
 	if !cnCodeRe.MatchString(body) {
 		if len(body) == 6 && isDigits(body) {
 			switch body[0] {
-			case '6':
+			case '5', '6':
 				body += ".SH"
-			case '0', '3':
+			case '0', '1', '3':
 				body += ".SZ"
 			case '4', '8', '9':
 				body += ".BJ"

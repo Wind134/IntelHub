@@ -48,6 +48,25 @@ type StrategyRunner struct {
 	byMarket          map[market.Market]MarketScanStat
 	highWater         map[string]float64
 	lastProposedBarMS map[string]int64
+	extraSymbolsFn    ExtraSymbolsProvider
+}
+
+// SetExtraSymbolsProvider attaches a callback supplying user watchlist symbols to scan alongside presets.
+func (r *StrategyRunner) SetExtraSymbolsProvider(fn ExtraSymbolsProvider) {
+	r.mu.Lock()
+	r.extraSymbolsFn = fn
+	r.mu.Unlock()
+}
+
+func (r *StrategyRunner) activeSymbols(ctx context.Context) []string {
+	r.mu.RLock()
+	fn := r.extraSymbolsFn
+	r.mu.RUnlock()
+	var extra []string
+	if fn != nil {
+		extra = fn(ctx)
+	}
+	return MergeSymbolUniverse(extra)
 }
 
 func NewStrategyRunner(gw *Gateway, interval time.Duration, onIntent func(ledger.OrderIntent)) *StrategyRunner {
@@ -139,9 +158,9 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 		}
 	}
 
-	// Group preset symbols by market.
+	// Group preset and user watchlist symbols by market.
 	presetsByMkt := make(map[market.Market][]string)
-	for _, sym := range CorePresetSymbols() {
+	for _, sym := range r.activeSymbols(ctx) {
 		canon, mkt, _, err := market.NormalizeSymbol(sym)
 		if err == nil {
 			presetsByMkt[mkt] = append(presetsByMkt[mkt], canon)

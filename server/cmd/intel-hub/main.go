@@ -235,11 +235,12 @@ func runServe(args []string) {
 
 	capRepo := capital.NewRepo(st)
 	var (
-		capEngine   *capital.Engine
-		feedPoller  *collector.FeedPoller
-		twCollector *collector.TwitterAPICollector
-		fhCollector *collector.FinnhubCollector
-		bgWG        sync.WaitGroup
+		capEngine      *capital.Engine
+		feedPoller     *collector.FeedPoller
+		twCollector    *collector.TwitterAPICollector
+		fhCollector    *collector.FinnhubCollector
+		syncStockWatch func(context.Context)
+		bgWG           sync.WaitGroup
 	)
 	if cfg.IsStandby() {
 		log.Printf("[intel-hub] standby read-only mode enabled (collectors, migrations, and writes disabled; node=%s)", cfg.EffectiveNodeID())
@@ -270,7 +271,7 @@ func runServe(args []string) {
 		twCollector.Start(ctx)
 
 		fhCollector = collector.NewFinnhubCollector(cfg.Finnhub, st, engine.ProcessBatch)
-		syncStockWatch := func(sctx context.Context) {
+		syncStockWatch = func(sctx context.Context) {
 			feedPoller.InvalidateStockWatchCache()
 			items, err := st.ListStockWatchlist(sctx)
 			if err != nil {
@@ -358,15 +359,31 @@ func runServe(args []string) {
 		}
 	})
 	srv.SetQuantReconciler(reconciler)
+	extraQuantSyms := func(sctx context.Context) []string {
+		return collectQuantWatchlistSymbols(sctx, st, capRepo)
+	}
 	barFeeder := quant.NewBarFeeder(quantGw)
 	barFeeder.SetRegion(cfg.NormalizedRegion())
 	barFeeder.SetTushareToken(cfg.Server.TushareToken)
+	barFeeder.SetExtraSymbolsProvider(extraQuantSyms)
 	srv.SetBarFeeder(barFeeder)
 	strategyRunner := quant.NewStrategyRunner(quantGw, quant.DefaultRunnerInterval, func(it ledger.OrderIntent) {
 		srv.BroadcastQuantIntent(it)
 	})
+	strategyRunner.SetExtraSymbolsProvider(extraQuantSyms)
 	srv.SetStrategyRunner(strategyRunner)
 	if !cfg.IsStandby() && !st.IsReadOnly() {
+		if syncStockWatch != nil {
+			baseSync := syncStockWatch
+			srv.SetOnStockWatchlistChanged(func(sctx context.Context) {
+				baseSync(sctx)
+				go func() {
+					wctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+					defer cancel()
+					barFeeder.WarmAll(wctx)
+				}()
+			})
+		}
 		reconciler.Start(ctx)
 		barFeeder.Start(ctx)
 		strategyRunner.Start(ctx)
@@ -1242,6 +1259,48 @@ func runDedupEval(args []string) {
 		"direct_samples":       directPairs,
 		"gray_samples":         grayPairs,
 	}, nil)
+}
+
+func collectQuantWatchlistSymbols(ctx context.Context, st *store.Store, capRepo *capital.Repo) []string {
+	var raw []string
+	if st != nil {
+		if items, err := st.ListStockWatchlist(ctx); err == nil {
+			for _, it := range items {
+				m, sym := model.NormalizeStockSymbol(it.Market, it.Symbol)
+				if sym == "" {
+					continue
+				}
+				prefix := strings.ToUpper(m)
+				if prefix != "CN" && prefix != "HK" && prefix != "US" {
+					continue
+				}
+				if canon, _, _, nerr := market.NormalizeSymbol(prefix + ":" + sym); nerr == nil {
+					raw = append(raw, canon)
+				}
+			}
+		}
+	}
+	if capRepo != nil {
+		if items, err := capRepo.ListWatchlist(ctx, ""); err == nil {
+			for _, w := range items {
+				var candidate string
+				switch strings.ToLower(strings.TrimSpace(w.Market)) {
+				case "cn_etf":
+					candidate = "CN:" + w.Code
+				case "hk_stock":
+					candidate = "HK:" + w.Code
+				case "crypto":
+					candidate = "CRYPTO:" + w.Code
+				default:
+					continue
+				}
+				if canon, _, _, nerr := market.NormalizeSymbol(candidate); nerr == nil {
+					raw = append(raw, canon)
+				}
+			}
+		}
+	}
+	return raw
 }
 
 func mustJSON(v any, err error) {

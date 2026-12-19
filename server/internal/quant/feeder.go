@@ -31,7 +31,36 @@ const (
 	feederExternalSidecarGuard   = 2 * time.Minute
 	feederCryptoRefreshInterval  = 20 * time.Second
 	feederStockRefreshInterval   = 60 * time.Second
+	maxUniverseSymbols           = 60
 )
+
+// ExtraSymbolsProvider supplies additional user-watched symbols merged with core presets.
+type ExtraSymbolsProvider func(ctx context.Context) []string
+
+// MergeSymbolUniverse combines core preset symbols with canonicalized extra symbols,
+// deduplicating in order and bounding total size to protect upstream rate limits.
+func MergeSymbolUniverse(extra []string) []string {
+	seen := make(map[string]bool, maxUniverseSymbols)
+	out := make([]string, 0, maxUniverseSymbols)
+	add := func(raw string) {
+		if len(out) >= maxUniverseSymbols {
+			return
+		}
+		canon, _, _, err := market.NormalizeSymbol(raw)
+		if err != nil || seen[canon] {
+			return
+		}
+		seen[canon] = true
+		out = append(out, canon)
+	}
+	for _, s := range CorePresetSymbols() {
+		add(s)
+	}
+	for _, s := range extra {
+		add(s)
+	}
+	return out
+}
 
 // CorePresetSymbols lists the default four-market symbols warmed automatically on startup.
 func CorePresetSymbols() []string {
@@ -59,6 +88,7 @@ type BarFeeder struct {
 	mu                 sync.Mutex
 	warmedAt           map[string]time.Time
 	tushareStkMinsLast time.Time
+	extraSymbolsFn     ExtraSymbolsProvider
 }
 
 func NewBarFeeder(gw *Gateway) *BarFeeder {
@@ -133,9 +163,27 @@ func (f *BarFeeder) getRegion() string {
 	return f.region
 }
 
+// SetExtraSymbolsProvider attaches a callback supplying user watchlist symbols for background warming/polling.
+func (f *BarFeeder) SetExtraSymbolsProvider(fn ExtraSymbolsProvider) {
+	f.mu.Lock()
+	f.extraSymbolsFn = fn
+	f.mu.Unlock()
+}
+
+func (f *BarFeeder) activeSymbols(ctx context.Context) []string {
+	f.mu.Lock()
+	fn := f.extraSymbolsFn
+	f.mu.Unlock()
+	var extra []string
+	if fn != nil {
+		extra = fn(ctx)
+	}
+	return MergeSymbolUniverse(extra)
+}
+
 func isExternalSidecarSource(src string) bool {
 	switch strings.ToLower(strings.TrimSpace(src)) {
-	case "futu", "akshare", "baostock", "baostock_5m", "edge-collector", "edge-tushare":
+	case "futu", "akshare", "baostock", "baostock_5m", "edge-collector", "edge-tushare", "edge-tencent":
 		return true
 	default:
 		return false
@@ -834,9 +882,9 @@ func (f *BarFeeder) WarmSymbol(ctx context.Context, rawSym string) (int, error) 
 	return f.ingestBars(canon, mkt, bars, markLive), nil
 }
 
-// WarmAll concurrently warms every preset symbol across all four markets (bounded at 4 workers).
+// WarmAll concurrently warms core preset and user watchlist symbols across all four markets (bounded at 4 workers).
 func (f *BarFeeder) WarmAll(ctx context.Context) map[string]int {
-	symbols := CorePresetSymbols()
+	symbols := f.activeSymbols(ctx)
 	results := make(map[string]int, len(symbols))
 	var resMu sync.Mutex
 	sem := make(chan struct{}, 4)
@@ -868,7 +916,7 @@ func (f *BarFeeder) WarmAll(ctx context.Context) map[string]int {
 }
 
 func (f *BarFeeder) refreshCrypto(ctx context.Context) {
-	for _, sym := range CorePresetSymbols() {
+	for _, sym := range f.activeSymbols(ctx) {
 		canon, mkt, _, err := market.NormalizeSymbol(sym)
 		if err != nil || mkt != market.MarketCrypto {
 			continue
@@ -887,7 +935,7 @@ func (f *BarFeeder) refreshCrypto(ctx context.Context) {
 
 func (f *BarFeeder) refreshOpenStocks(ctx context.Context) {
 	now := time.Now()
-	for _, sym := range CorePresetSymbols() {
+	for _, sym := range f.activeSymbols(ctx) {
 		canon, mkt, _, err := market.NormalizeSymbol(sym)
 		if err != nil || mkt == market.MarketCrypto {
 			continue
@@ -898,7 +946,7 @@ func (f *BarFeeder) refreshOpenStocks(ctx context.Context) {
 		if f.hasFreshExternalBar(canon, now) {
 			continue
 		}
-		if mkt == market.MarketCN && f.getTushareToken() != "" {
+		if mkt == market.MarketCN && f.getRegion() == "cn" && f.getTushareToken() != "" {
 			rctx, rcancel := context.WithTimeout(ctx, 6*time.Second)
 			rtBars, rerr := f.FetchTushareRTMin(rctx, canon)
 			rcancel()
@@ -922,8 +970,9 @@ func (f *BarFeeder) Start(ctx context.Context) {
 		return
 	}
 	go func() {
+		total := len(f.activeSymbols(ctx))
 		res := f.WarmAll(ctx)
-		log.Printf("[bar-feeder] initial warmup finished (%d/%d symbols loaded)", len(res), len(CorePresetSymbols()))
+		log.Printf("[bar-feeder] initial warmup finished (%d/%d symbols loaded)", len(res), total)
 	}()
 	go func() {
 		cryptoTicker := time.NewTicker(feederCryptoRefreshInterval)

@@ -184,3 +184,61 @@ func TestStrategyRunnerSkipsClosedMarketAndDedupsSameBarAfterRejection(t *testin
 			st3.ByMarket["CRYPTO"].HitsGenerated, len(pushed), st3.ByMarket["CRYPTO"].LastNote)
 	}
 }
+
+func TestStrategyRunnerScansCustomWatchlistSymbols(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "runner_wl.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	led := ledger.NewRepo(st)
+	if err := led.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	now := time.Date(2026, 12, 19, 14, 0, 0, 0, time.UTC)
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	fg.SetClock(func() time.Time { return now })
+	bars := market.NewBarStore(market.DefaultRingCapacity, cal)
+	svc := NewService(st, nil)
+	gw := NewGateway(svc, led, fg, bars, cal)
+	gw.SetClock(func() time.Time { return now })
+
+	const customSym = "CRYPTO:DOGE/USDT"
+	base := now.Add(-1200 * time.Minute)
+	for i := 0; i < 1200; i++ {
+		px := 0.20 + float64(i)*0.0002
+		vol := 1000.0
+		if i >= 1190 {
+			vol = 3500.0
+			px += 0.004
+		}
+		_ = bars.IngestBar(market.Bar{
+			Symbol:      customSym,
+			Timeframe:   "1m",
+			CloseTimeMS: base.Add(time.Duration(i+1) * time.Minute).UnixMilli(),
+			Open:        px - 0.0005,
+			High:        px + 0.001,
+			Low:         px - 0.001,
+			Close:       px,
+			Volume:      vol,
+		})
+	}
+	fg.RecordTick(market.MarketCrypto, customSym, now)
+
+	var pushed []ledger.OrderIntent
+	runner := NewStrategyRunner(gw, 60*time.Second, func(it ledger.OrderIntent) {
+		pushed = append(pushed, it)
+	})
+	runner.SetExtraSymbolsProvider(func(context.Context) []string {
+		return []string{customSym}
+	})
+
+	res := runner.ScanOnce(ctx)
+	if res.ByMarket["CRYPTO"].HitsGenerated != 1 || len(pushed) != 1 || pushed[0].Symbol != customSym {
+		t.Fatalf("expected custom watchlist symbol %s to emit BUY intent, got hits=%d pushed=%+v note=%s",
+			customSym, res.ByMarket["CRYPTO"].HitsGenerated, pushed, res.ByMarket["CRYPTO"].LastNote)
+	}
+}

@@ -15,6 +15,8 @@ func TestNormalizeSymbolAcrossFourMarkets(t *testing.T) {
 	}{
 		{"600519.sh", "CN:600519.SH", MarketCN, "600519.SH"},
 		{"CN:000001", "CN:000001.SZ", MarketCN, "000001.SZ"},
+		{"CN:510300", "CN:510300.SH", MarketCN, "510300.SH"},
+		{"CN:159915", "CN:159915.SZ", MarketCN, "159915.SZ"},
 		{"700.hk", "HK:00700.HK", MarketHK, "00700.HK"},
 		{"HK:09988.HK", "HK:09988.HK", MarketHK, "09988.HK"},
 		{"aapl.us", "US:AAPL.US", MarketUS, "AAPL.US"},

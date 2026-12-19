@@ -203,3 +203,65 @@ func TestLiveBarFeederDataVerification(t *testing.T) {
 		t.Fatalf("expected live CRYPTO FRESH, got %+v", st)
 	}
 }
+
+func TestBarFeederEdgeTencentAndWatchlistUniverse(t *testing.T) {
+	if !isExternalSidecarSource("edge-tencent") {
+		t.Fatalf("expected edge-tencent to be treated as external sidecar source")
+	}
+
+	merged := MergeSymbolUniverse([]string{"CN:510300.SH", "cn:000001", "us:tsla", "invalid-no-prefix", "CRYPTO:doge/usdt"})
+	found := make(map[string]bool, len(merged))
+	for _, s := range merged {
+		found[s] = true
+	}
+	if !found["CN:000001.SZ"] || !found["US:TSLA.US"] || !found["CRYPTO:DOGE/USDT"] {
+		t.Fatalf("expected normalized extra symbols in merged universe, got %v", merged)
+	}
+	if len(merged) != len(CorePresetSymbols())+3 {
+		t.Fatalf("expected presets+3 deduplicated symbols, got %d (%v)", len(merged), merged)
+	}
+
+	// Verify BarFeeder warms a custom symbol supplied via SetExtraSymbolsProvider.
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":0,"data":{"sz000001":{"m1":[["202612181459","11.10","11.20","11.25","11.08","500"]]}}}`))
+	}))
+	defer txSrv.Close()
+	okxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"code":"0","data":[]}`))
+	}))
+	defer okxSrv.Close()
+
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	bs := market.NewBarStore(market.DefaultRingCapacity, cal)
+	gw := NewGateway(nil, nil, fg, bs, cal)
+	feeder := NewBarFeeder(gw)
+	feeder.SetRegion("cn")
+	feeder.tencentBaseURL = txSrv.URL
+	feeder.yahooBaseURL = txSrv.URL
+	feeder.okxBaseURL = okxSrv.URL
+	feeder.binanceBaseURL = okxSrv.URL
+	feeder.SetExtraSymbolsProvider(func(context.Context) []string {
+		return []string{"CN:000001.SZ"}
+	})
+
+	res := feeder.WarmAll(context.Background())
+	if res["CN:000001.SZ"] == 0 {
+		t.Fatalf("expected custom watchlist symbol CN:000001.SZ warmed, got %+v", res)
+	}
+
+	// Verify overseas node (region=us) skips direct Tushare call inside refreshOpenStocks.
+	var tushareHits int
+	tsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tushareHits++
+		_, _ = w.Write([]byte(`{"code":0,"data":{"fields":[],"items":[]}}`))
+	}))
+	defer tsSrv.Close()
+	feeder.SetRegion("us")
+	feeder.SetTushareToken("fake-token")
+	feeder.tushareBaseURL = tsSrv.URL
+	feeder.refreshOpenStocks(context.Background())
+	if tushareHits != 0 {
+		t.Fatalf("expected region=us to skip direct Tushare call in refreshOpenStocks, got %d hits", tushareHits)
+	}
+}
