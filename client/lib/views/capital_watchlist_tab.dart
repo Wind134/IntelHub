@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../core/capital_models.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../mobile/m3_sheets.dart';
 import '../state/capital_store.dart';
 import 'capital_view.dart';
@@ -36,8 +37,9 @@ class _CapitalWatchlistTabState extends State<CapitalWatchlistTab> {
   Future<void> _openAddDialog() async {
     final initialMarket = _marketFilter == 'all' ? 'cn_etf' : _marketFilter;
     if (widget.isDesktop) {
-      await showDialog<void>(
+      await showIntelDialog<void>(
         context: context,
+        isDesktop: true,
         barrierColor: Colors.black.withValues(alpha: 0.32),
         builder: (_) => _WinWatchlistAddDialog(
           initialMarket: initialMarket,
@@ -56,7 +58,7 @@ class _CapitalWatchlistTabState extends State<CapitalWatchlistTab> {
       return;
     }
 
-    await showModalBottomSheet<void>(
+    await showIntelBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -108,8 +110,9 @@ class _CapitalWatchlistTabState extends State<CapitalWatchlistTab> {
         ],
       );
     } else {
-      ok = await showDialog<bool>(
+      ok = await showIntelDialog<bool>(
         context: context,
+        isDesktop: false,
         barrierColor: Colors.black.withValues(alpha: 0.36),
         builder: (ctx) => Dialog(
           backgroundColor: t.layerBg,

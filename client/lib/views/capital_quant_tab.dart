@@ -7,6 +7,7 @@ import '../core/quant_models.dart';
 import '../core/url_safety.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../state/capital_store.dart';
 import '../widgets/quant_approval_popup.dart';
 import '../widgets/quant_connectors_dialog.dart';
@@ -91,8 +92,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         ],
       );
     } else {
-      confirmed = await showDialog<bool>(
+      confirmed = await showIntelDialog<bool>(
         context: context,
+        isDesktop: false,
         barrierColor: Colors.black.withValues(alpha: 0.36),
         builder: (ctx) => Dialog(
           backgroundColor: t.layerBg,
@@ -157,8 +159,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
 
   Future<void> _openRiskEditor(QuantRiskPolicy policy) async {
     if (widget.isDesktop) {
-      await showDialog<void>(
+      await showIntelDialog<void>(
         context: context,
+        isDesktop: true,
         barrierColor: Colors.black.withValues(alpha: 0.32),
         builder: (_) => _RiskEditorDialog(
           initial: policy,
@@ -171,7 +174,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
       );
       return;
     }
-    await showModalBottomSheet<void>(
+    await showIntelBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -234,15 +237,65 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           ],
         );
       } else {
-        confirmed = await showDialog<bool>(
+        confirmed = await showIntelBottomSheet<bool>(
           context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text(title),
-            content: const Text(body),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
-              FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认解除')),
-            ],
+          isScrollControlled: true,
+          useSafeArea: true,
+          backgroundColor: Colors.transparent,
+          builder: (ctx) => Container(
+            decoration: BoxDecoration(
+              color: t.layerBg,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(t.sheetRadius)),
+              border: Border(top: BorderSide(color: t.borderSubtle)),
+            ),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    decoration: BoxDecoration(
+                      color: t.borderSubtle,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(body, style: TextStyle(fontSize: 13.5, color: t.textSecondary, height: 1.45)),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('取消'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('确认已核验并解除'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         );
       }
@@ -371,8 +424,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     }
     if (!mounted) return;
     if (widget.isDesktop) {
-      await showDialog<void>(
+      await showIntelDialog<void>(
         context: context,
+        isDesktop: true,
         barrierColor: Colors.black.withValues(alpha: 0.32),
         builder: (_) => QuantConnectorsDialog(
           isDesktop: true,
@@ -385,7 +439,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
       return;
     }
     final t = context.intelTokens;
-    await showModalBottomSheet<void>(
+    await showIntelBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: t.layerBg,
@@ -529,6 +583,12 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 .toList(),
           );
 
+    final switchDur = MotionPhysics.resolveIn(
+      context,
+      widget.isDesktop ? MotionPhysics.winuiDrillIn : MotionPhysics.m3CategorySlide,
+    );
+    final switchCurve = widget.isDesktop ? MotionPhysics.fluentStandard : MotionPhysics.m3Emphasized;
+
     final marketSwitcher = Row(
       children: [
         Expanded(
@@ -536,7 +596,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             scrollDirection: Axis.horizontal,
             child: CapitalSegmentedToggle<String>(
               value: selectedMkt,
-              onChanged: cap.setQuantMarket,
+              onChanged: (m) {
+                IntelHaptics.selection();
+                cap.setQuantMarket(m);
+              },
               options: const [
                 ('ALL', '全部总览'),
                 ('CN', 'A股'),
@@ -553,7 +616,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final overviewStrip = (selectedMkt == 'ALL' && platformSnap != null)
         ? QuantMarketOverviewStrip(
             snapshot: platformSnap,
-            onSelectMarket: cap.setQuantMarket,
+            onSelectMarket: (m) {
+              IntelHaptics.selection();
+              cap.setQuantMarket(m);
+            },
           )
         : null;
     final marketWorkspace = selectedMkt == 'ALL'
@@ -636,6 +702,23 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     );
     final showCryptoSidecar = selectedMkt == 'ALL' || selectedMkt == 'CRYPTO';
 
+    Widget wrapMarketSwitch(Widget child) => AnimatedSwitcher(
+          duration: switchDur,
+          switchInCurve: switchCurve,
+          switchOutCurve: Curves.easeOut,
+          transitionBuilder: (w, anim) {
+            if (switchDur == Duration.zero) return w;
+            return FadeTransition(
+              opacity: anim,
+              child: SlideTransition(
+                position: Tween<Offset>(begin: const Offset(0, 0.015), end: Offset.zero).animate(anim),
+                child: w,
+              ),
+            );
+          },
+          child: child,
+        );
+
     if (widget.isDesktop) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
@@ -658,20 +741,28 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _leftCtrl,
                         children: [
-                          if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
-                          if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
-                          if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
-                          if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
-                          if (selectedMkt == 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
-                          if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
-                          if (recentOrdersCard != null) ...[recentOrdersCard, const SizedBox(height: 10)],
-                          if (showCryptoSidecar) ...[
-                            tradesCard,
-                            const SizedBox(height: 10),
-                            logsCard,
-                            const SizedBox(height: 10),
-                            closedTradesCard,
-                          ],
+                          wrapMarketSwitch(
+                            Column(
+                              key: ValueKey('quant_d_left_$selectedMkt'),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
+                                if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+                                if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
+                                if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+                                if (selectedMkt == 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
+                                if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+                                if (recentOrdersCard != null) ...[recentOrdersCard, const SizedBox(height: 10)],
+                                if (showCryptoSidecar) ...[
+                                  tradesCard,
+                                  const SizedBox(height: 10),
+                                  logsCard,
+                                  const SizedBox(height: 10),
+                                  closedTradesCard,
+                                ],
+                              ],
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -684,16 +775,24 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                       child: ListView(
                         controller: _rightCtrl,
                         children: [
-                          if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
-                          forwardCard,
-                          const SizedBox(height: 10),
-                          marketStrategyPanel,
-                          if (showCryptoSidecar) ...[
-                            const SizedBox(height: 10),
-                            signalsCard,
-                            const SizedBox(height: 10),
-                            strategiesCard,
-                          ],
+                          wrapMarketSwitch(
+                            Column(
+                              key: ValueKey('quant_d_right_$selectedMkt'),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+                                forwardCard,
+                                const SizedBox(height: 10),
+                                marketStrategyPanel,
+                                if (showCryptoSidecar) ...[
+                                  const SizedBox(height: 10),
+                                  signalsCard,
+                                  const SizedBox(height: 10),
+                                  strategiesCard,
+                                ],
+                              ],
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -717,31 +816,39 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           const SizedBox(height: 8),
           marketSwitcher,
           const SizedBox(height: 8),
-          if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
-          if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
-          if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
-          if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
-          if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
-          if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
-          if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
-          if (selectedMkt == 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
-          if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
-          if (recentOrdersCard != null) ...[recentOrdersCard, const SizedBox(height: 10)],
-          marketStrategyPanel,
-          const SizedBox(height: 10),
-          forwardCard,
-          if (showCryptoSidecar) ...[
-            const SizedBox(height: 10),
-            tradesCard,
-            const SizedBox(height: 10),
-            logsCard,
-            const SizedBox(height: 10),
-            closedTradesCard,
-            const SizedBox(height: 10),
-            signalsCard,
-            const SizedBox(height: 10),
-            strategiesCard,
-          ],
+          wrapMarketSwitch(
+            Column(
+              key: ValueKey('quant_m_$selectedMkt'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
+                if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
+                if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+                if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
+                if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
+                if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+                if (intentCard != null) ...[intentCard, const SizedBox(height: 10)],
+                if (selectedMkt == 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
+                if (accountsCard != null) ...[accountsCard, const SizedBox(height: 10)],
+                if (recentOrdersCard != null) ...[recentOrdersCard, const SizedBox(height: 10)],
+                marketStrategyPanel,
+                const SizedBox(height: 10),
+                forwardCard,
+                if (showCryptoSidecar) ...[
+                  const SizedBox(height: 10),
+                  tradesCard,
+                  const SizedBox(height: 10),
+                  logsCard,
+                  const SizedBox(height: 10),
+                  closedTradesCard,
+                  const SizedBox(height: 10),
+                  signalsCard,
+                  const SizedBox(height: 10),
+                  strategiesCard,
+                ],
+              ],
+            ),
+          ),
         ],
       ),
     );

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/quant_models.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../desktop/winui_controls.dart';
 import '../views/capital_view.dart';
 import 'quant_market_workspace_card.dart';
@@ -637,61 +638,124 @@ class QuantPositionsCard extends StatelessWidget {
     final defaultPx = p.lastPrice > 0 ? p.lastPrice : p.avgCost;
     final pxCtrl = TextEditingController(text: _fmtPx(defaultPx));
     final qtyCtrl = TextEditingController(text: p.qty.toStringAsFixed(p.market == 'CRYPTO' ? 4 : 0));
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: t.layerBg,
-        surfaceTintColor: Colors.transparent,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(color: t.borderSubtle),
+    final formContent = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!isDesktop)
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 12),
+              decoration: BoxDecoration(
+                color: t.borderSubtle,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+        Text(
+          '发起平仓提案 · ${p.symbol}',
+          style: TextStyle(
+            fontSize: 15.5,
+            fontWeight: t.wSemiBold,
+            fontVariations: t.varSemiBold,
+            color: t.textPrimary,
+          ),
         ),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '发起平仓提案 · ${p.symbol}',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: t.wSemiBold,
-                    fontVariations: t.varSemiBold,
-                    color: t.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Text('账户：${p.accountId} · 当前持仓 ${p.qty}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: pxCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(isDense: true, labelText: '参考卖出价', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: qtyCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(isDense: true, labelText: '卖出数量', border: OutlineInputBorder()),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+        const SizedBox(height: 8),
+        Text('账户：${p.accountId} · 当前持仓 ${p.qty}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+        const SizedBox(height: 10),
+        TextField(
+          controller: pxCtrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(isDense: true, labelText: '参考卖出价', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: qtyCtrl,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(isDense: true, labelText: '卖出数量', border: OutlineInputBorder()),
+        ),
+        const SizedBox(height: 14),
+        Builder(
+          builder: (ctx) => Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: isDesktop
+                ? [
+                    WinButton(
+                      variant: WinButtonVariant.subtle,
+                      label: '取消',
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                    ),
                     const SizedBox(width: 8),
-                    FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('提交平仓提案')),
+                    WinButton(
+                      variant: WinButtonVariant.accent,
+                      label: '提交平仓提案',
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                    ),
+                  ]
+                : [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('取消'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('提交平仓提案'),
+                      ),
+                    ),
                   ],
-                ),
-              ],
+          ),
+        ),
+      ],
+    );
+
+    final bool? confirmed;
+    if (isDesktop) {
+      confirmed = await showIntelDialog<bool>(
+        context: context,
+        isDesktop: true,
+        builder: (ctx) => Dialog(
+          backgroundColor: t.layerBg,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+            side: BorderSide(color: t.borderSubtle),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+              child: formContent,
             ),
           ),
         ),
-      ),
-    );
+      );
+    } else {
+      confirmed = await showIntelBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => Container(
+          decoration: BoxDecoration(
+            color: t.layerBg,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(t.sheetRadius)),
+            border: Border(top: BorderSide(color: t.borderSubtle)),
+          ),
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, MediaQuery.viewInsetsOf(ctx).bottom + 16),
+            child: formContent,
+          ),
+        ),
+      );
+    }
     final sellPx = double.tryParse(pxCtrl.text.trim()) ?? defaultPx;
     final sellQty = double.tryParse(qtyCtrl.text.trim()) ?? p.qty;
     pxCtrl.dispose();

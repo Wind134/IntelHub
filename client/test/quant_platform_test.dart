@@ -6,6 +6,7 @@ import 'package:intel_hub_client/core/api_client.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/fluid_motion.dart';
 import 'package:intel_hub_client/core/quant_models.dart';
+import 'package:intel_hub_client/design/motion_physics.dart';
 import 'package:intel_hub_client/state/capital_store.dart';
 import 'package:intel_hub_client/state/workspace_store.dart';
 import 'package:intel_hub_client/views/capital_quant_tab.dart';
@@ -882,6 +883,193 @@ void main() {
     expect(find.text('TTL 已过期'), findsOneWidget);
     expect(find.text('已过期'), findsOneWidget);
     await tester.tap(find.text('稍后处理'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SymbolMarketQuoteCard supports two-finger pinch zoom on Android', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final nowMs = DateTime(2026, 12, 19, 10, 0).millisecondsSinceEpoch;
+    final bars = List.generate(
+      120,
+      (i) => MarketBarItem(
+        symbol: 'US:AAPL.US',
+        timeframe: '5m',
+        open: 100 + i * 0.2,
+        high: 101 + i * 0.2,
+        low: 99 + i * 0.2,
+        close: 100.5 + i * 0.2,
+        volume: 1000.0 + i * 10,
+        closeTimeMs: nowMs + i * 300000,
+        source: 'yahoo',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SymbolMarketQuoteCard(
+              symbol: 'US:AAPL.US',
+              timeframe: '5m',
+              bars: bars,
+              loading: false,
+              onChangeTimeframe: (_) {},
+              onRefresh: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('视口 60'), findsOneWidget);
+    final chartRect = tester.getRect(find.byType(CustomPaint).last);
+    final center = chartRect.center;
+
+    // Two-finger spread (zoom in -> fewer visible bars)
+    final g1 = await tester.startGesture(center + const Offset(-20, 0), pointer: 1);
+    final g2 = await tester.startGesture(center + const Offset(20, 0), pointer: 2);
+    await g1.moveBy(const Offset(-40, 0));
+    await g2.moveBy(const Offset(40, 0));
+    await tester.pump();
+    await g1.up();
+    await g2.up();
+    await tester.pumpAndSettle();
+
+    final visTextFinder = find.textContaining('视口 ');
+    expect(visTextFinder, findsOneWidget);
+    final label = tester.widget<Text>(visTextFinder).data!;
+    final visMatch = RegExp(r'视口 (\d+)').firstMatch(label);
+    expect(visMatch, isNotNull);
+    final zoomedVis = int.parse(visMatch!.group(1)!);
+    expect(zoomedVis, lessThan(60));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('QuantPositionsCard close action uses BottomSheet on Android and Dialog on Desktop', (tester) async {
+    final pos = QuantPositionInfo(
+      accountId: 'cn_shadow',
+      symbol: 'CN:600519.SH',
+      market: 'CN',
+      qty: 100,
+      avgCost: 1500,
+      lastPrice: 1520,
+      marketValue: 152000,
+      unrealizedPnl: 2000,
+      unrealizedPnlPct: 1.33,
+    );
+
+    // Android narrow viewport -> BottomSheet
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: QuantPositionsCard(
+              positions: [pos],
+              busy: false,
+              isDesktop: false,
+              onSelectPosition: (_) {},
+              onProposeClose: (_, __, ___) async {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('提交平仓提案'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // Desktop viewport -> Dialog
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(desktopOverride: true),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: QuantPositionsCard(
+              positions: [pos],
+              busy: false,
+              isDesktop: true,
+              onSelectPosition: (_) {},
+              onProposeClose: (_, __, ___) async {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('发起平仓'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.text('提交平仓提案'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('showIntelDialog and showIntelBottomSheet honor disableAnimations cleanly', (tester) async {
+    late BuildContext hostCtx;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(size: Size(360, 780), disableAnimations: true),
+          child: Scaffold(
+            body: Builder(builder: (ctx) {
+              hostCtx = ctx;
+              return const SizedBox.expand();
+            }),
+          ),
+        ),
+      ),
+    );
+
+    showIntelDialog<void>(
+      context: hostCtx,
+      isDesktop: false,
+      builder: (ctx) => Dialog(
+        child: TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('关闭统一弹窗'),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('关闭统一弹窗'), findsOneWidget);
+    await tester.tap(find.text('关闭统一弹窗'));
+    await tester.pumpAndSettle();
+
+    showIntelBottomSheet<void>(
+      context: hostCtx,
+      builder: (ctx) => Material(
+        child: TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('关闭统一抽屉'),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('关闭统一抽屉'), findsOneWidget);
+    await tester.tap(find.text('关闭统一抽屉'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });

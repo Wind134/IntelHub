@@ -29,14 +29,98 @@ class MotionPhysics {
     return reducedMotion ? Duration.zero : normal;
   }
 
+  static bool isReduced(BuildContext context) {
+    return MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+  }
+
+  static Duration resolveIn(BuildContext context, Duration normal) {
+    return isReduced(context) ? Duration.zero : normal;
+  }
+
   static Duration resolveWithContext(
     BuildContext context,
     Duration normal, {
     required bool userReducedMotion,
   }) {
-    final disabled = userReducedMotion || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    final disabled = userReducedMotion || isReduced(context);
     return disabled ? Duration.zero : normal;
   }
+}
+
+/// Unified dialog transition matching Fluent 2 (crisp fade+scale, zero overshoot) on desktop
+/// and Material 3 Expressive (emphasized fade+scale+lift) on mobile, honoring reducedMotion.
+Future<T?> showIntelDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool isDesktop = true,
+  bool barrierDismissible = true,
+  Color? barrierColor,
+}) {
+  final dur = MotionPhysics.resolveIn(
+    context,
+    isDesktop ? MotionPhysics.winuiDrillIn : MotionPhysics.m3SheetMorph,
+  );
+  final curve = isDesktop ? MotionPhysics.fluentStandard : MotionPhysics.m3Emphasized;
+  final effectiveBarrier = barrierColor ?? Colors.black.withValues(alpha: isDesktop ? 0.32 : 0.38);
+
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: effectiveBarrier,
+    transitionDuration: dur,
+    pageBuilder: (ctx, _, __) => builder(ctx),
+    transitionBuilder: (ctx, animation, _, child) {
+      if (dur == Duration.zero) return child;
+      final curved = CurvedAnimation(parent: animation, curve: curve);
+      final fade = FadeTransition(opacity: curved, child: child);
+      if (isDesktop) {
+        return ScaleTransition(
+          scale: Tween<double>(begin: 0.965, end: 1.0).animate(curved),
+          child: fade,
+        );
+      }
+      return SlideTransition(
+        position: Tween<Offset>(begin: const Offset(0, 0.03), end: Offset.zero).animate(curved),
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+          child: fade,
+        ),
+      );
+    },
+  );
+}
+
+/// Unified bottom sheet transition with Material 3 Expressive timing, light haptics,
+/// and global reducedMotion support.
+Future<T?> showIntelBottomSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool isScrollControlled = true,
+  bool useSafeArea = true,
+  bool isDismissible = true,
+  bool enableDrag = true,
+  Color? backgroundColor,
+  Color? barrierColor,
+  ShapeBorder? shape,
+}) {
+  IntelHaptics.light();
+  final reduced = MotionPhysics.isReduced(context);
+  return showModalBottomSheet<T>(
+    context: context,
+    isScrollControlled: isScrollControlled,
+    useSafeArea: useSafeArea,
+    isDismissible: isDismissible,
+    enableDrag: enableDrag,
+    backgroundColor: backgroundColor ?? Colors.transparent,
+    barrierColor: barrierColor ?? Colors.black.withValues(alpha: 0.36),
+    shape: shape,
+    sheetAnimationStyle: AnimationStyle(
+      duration: reduced ? Duration.zero : MotionPhysics.m3SheetMorph,
+      reverseDuration: reduced ? Duration.zero : const Duration(milliseconds: 190),
+    ),
+    builder: builder,
+  );
 }
 
 class IntelHaptics {

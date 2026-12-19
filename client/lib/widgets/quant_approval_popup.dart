@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/quant_models.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../desktop/winui_controls.dart';
 import '../state/capital_store.dart';
 import '../views/capital_view.dart';
@@ -31,8 +32,9 @@ Future<void> showQuantIntentApprovalPopup({
   _activeApprovalIntentId = intent.intentId;
   try {
     if (isDesktop) {
-      await showDialog<void>(
+      await showIntelDialog<void>(
         context: context,
+        isDesktop: true,
         barrierColor: Colors.black.withValues(alpha: 0.36),
         builder: (ctx) => Dialog(
           backgroundColor: ctx.intelTokens.layerBg,
@@ -56,7 +58,8 @@ Future<void> showQuantIntentApprovalPopup({
         ),
       );
     } else {
-      await showModalBottomSheet<void>(
+      IntelHaptics.medium();
+      await showIntelBottomSheet<void>(
         context: context,
         isScrollControlled: true,
         useSafeArea: true,

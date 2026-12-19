@@ -619,8 +619,9 @@ Future<T?> showWinOptionPickerDialog<T>({
   required T currentValue,
   required List<({T value, String label, String? badge})> options,
 }) {
-  return showDialog<T>(
+  return showIntelDialog<T>(
     context: context,
+    isDesktop: true,
     barrierColor: Colors.black.withValues(alpha: 0.30),
     builder: (_) => _WinOptionPickerDialog<T>(
       title: title,
@@ -1009,8 +1010,9 @@ Future<T?> showWinContentDialog<T>({
   required List<Widget> actions,
   double maxWidth = 520,
 }) {
-  return showDialog<T>(
+  return showIntelDialog<T>(
     context: context,
+    isDesktop: true,
     barrierColor: Colors.black.withValues(alpha: 0.32),
     builder: (ctx) {
       final t = ctx.intelTokens;

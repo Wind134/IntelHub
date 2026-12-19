@@ -11,7 +11,7 @@ import '../widgets/score_tier_badge.dart';
 /// Material 3 Expressive connection & quick-settings modal sheet.
 Future<void> showM3StatusSheet(BuildContext context, IntelWorkspaceStore store) async {
   store.probeLatency();
-  await showModalBottomSheet<void>(
+  await showIntelBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
@@ -177,8 +177,9 @@ Future<void> showM3EventActionSheet({
   required ValueChanged<String> onFeedback,
 }) async {
   final isRead = store.isRead(event.id);
-  await showModalBottomSheet<void>(
+  await showIntelBottomSheet<void>(
     context: context,
+    isScrollControlled: false,
     backgroundColor: Colors.transparent,
     builder: (ctx) {
       final t = ctx.intelTokens;
@@ -277,7 +278,7 @@ Future<void> showM3EntityTimelineSheet({
 }) async {
   final future = store.api.fetchEntityTimeline(entity);
 
-  await showModalBottomSheet<void>(
+  await showIntelBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
@@ -409,7 +410,7 @@ Future<void> showM3EventAiSheet({
   required IntelEvent event,
   required IntelWorkspaceStore store,
 }) async {
-  await showModalBottomSheet<void>(
+  await showIntelBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
@@ -620,7 +621,7 @@ Future<T?> showM3OptionPickerSheet<T>({
   final t = context.intelTokens;
   final maxHeight = MediaQuery.sizeOf(context).height * 0.56;
 
-  return showModalBottomSheet<T>(
+  return showIntelBottomSheet<T>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,

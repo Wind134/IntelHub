@@ -147,11 +147,12 @@ class _IntelHubAppState extends State<IntelHubApp> with WidgetsBindingObserver {
           if (child == null) return const SizedBox.shrink();
           Widget wrapped = child;
           final hasScale = (_store.uiFontScale - 1.0).abs() >= 0.001;
-          if (hasScale || kPreviewMobile) {
+          if (hasScale || kPreviewMobile || _store.reducedMotion) {
             final mq = MediaQuery.of(context);
             wrapped = MediaQuery(
               data: mq.copyWith(
                 textScaler: hasScale ? TextScaler.linear(_store.uiFontScale) : mq.textScaler,
+                disableAnimations: mq.disableAnimations || _store.reducedMotion,
                 padding: kPreviewMobile && mq.padding.top == 0
                     ? const EdgeInsets.only(top: 12)
                     : mq.padding,

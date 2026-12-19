@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/quant_models.dart';
 import '../design/design_tokens.dart';
+import '../design/motion_physics.dart';
 import '../views/capital_view.dart';
 
 /// Displays selected symbol's interactive OHLCV candlestick + EMA9 chart with
@@ -46,6 +47,12 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
   int? _hoveredVisibleIdx;
   double _lastPlotW = 240.0;
   List<double> _ema9 = const [];
+
+  final Map<int, Offset> _activePointers = {};
+  double? _pinchStartDist;
+  int _pinchStartVisible = 60;
+  int _pinchAnchorIdx = 0;
+  double _pinchAnchorRatio = 0.5;
 
   @override
   void initState() {
@@ -111,6 +118,7 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
 
   void _jumpToLatest() {
     if (widget.bars.isEmpty) return;
+    IntelHaptics.selection();
     setState(() {
       _followLatest = true;
       _endIndex = widget.bars.length - 1;
@@ -140,11 +148,70 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
     return '$mm-$dd $hh:$min';
   }
 
-  void _updateHover(double localX, int visibleLen) {
+  void _updateHover(double localX, int visibleLen, {bool haptic = false}) {
     if (visibleLen <= 0 || _lastPlotW <= 0) return;
     final idx = ((localX / _lastPlotW) * visibleLen).floor().clamp(0, visibleLen - 1);
     if (idx != _hoveredVisibleIdx) {
+      if (haptic) IntelHaptics.selection();
       setState(() => _hoveredVisibleIdx = idx);
+    }
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _activePointers[event.pointer] = event.localPosition;
+    if (_activePointers.length == 2) {
+      final pts = _activePointers.values.toList(growable: false);
+      final dist = (pts[0] - pts[1]).distance;
+      final midX = (pts[0].dx + pts[1].dx) / 2.0;
+      final total = widget.bars.length;
+      if (total > _minVisible && dist > 4) {
+        final maxAllowed = math.min(_maxVisible, total);
+        final curEnd = _endIndex.clamp(0, total - 1);
+        final curVis = _visibleCount.clamp(_minVisible, maxAllowed);
+        final curStart = math.max(0, curEnd - curVis + 1);
+        final ratio = _lastPlotW > 0 ? (midX / _lastPlotW).clamp(0.0, 1.0) : 0.5;
+        _pinchStartDist = dist;
+        _pinchStartVisible = curVis;
+        _pinchAnchorRatio = ratio;
+        _pinchAnchorIdx = (curStart + (curVis - 1) * ratio).round();
+        if (_hoveredVisibleIdx != null) {
+          setState(() => _hoveredVisibleIdx = null);
+        }
+      }
+    }
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (!_activePointers.containsKey(event.pointer)) return;
+    _activePointers[event.pointer] = event.localPosition;
+    if (_activePointers.length < 2 || _pinchStartDist == null || _pinchStartDist! <= 4) return;
+    final total = widget.bars.length;
+    if (total <= _minVisible) return;
+
+    final pts = _activePointers.values.toList(growable: false);
+    final curDist = (pts[0] - pts[1]).distance;
+    if (curDist <= 4) return;
+
+    final maxAllowed = math.min(_maxVisible, total);
+    final scale = curDist / _pinchStartDist!;
+    final nextVis = (_pinchStartVisible / scale).round().clamp(_minVisible, maxAllowed);
+    final nextEnd = (_pinchAnchorIdx + ((nextVis - 1) * (1.0 - _pinchAnchorRatio)).round())
+        .clamp(math.min(total - 1, nextVis - 1), total - 1)
+        .toInt();
+
+    if (nextVis == _visibleCount && nextEnd == _endIndex) return;
+    setState(() {
+      _visibleCount = nextVis;
+      _endIndex = nextEnd;
+      _followLatest = nextEnd >= total - 1;
+      _hoveredVisibleIdx = null;
+    });
+  }
+
+  void _onPointerUpOrCancel(int pointer) {
+    _activePointers.remove(pointer);
+    if (_activePointers.length < 2) {
+      _pinchStartDist = null;
     }
   }
 
@@ -176,6 +243,7 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
   }
 
   void _handleDragUpdate(DragUpdateDetails details) {
+    if (_activePointers.length >= 2) return;
     final total = widget.bars.length;
     if (total == 0 || _lastPlotW <= 0) return;
     final vis = math.min(total, _visibleCount);
@@ -278,7 +346,10 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                 builder: (context, constraints) {
                   final tfToggle = CapitalSegmentedToggle<String>(
                     value: widget.timeframe,
-                    onChanged: widget.onChangeTimeframe,
+                    onChanged: (tf) {
+                      IntelHaptics.selection();
+                      widget.onChangeTimeframe(tf);
+                    },
                     options: const [
                       ('1m', '1m'),
                       ('5m', '5m'),
@@ -387,6 +458,10 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                       builder: (ctx, c) {
                         _lastPlotW = math.max(1.0, c.maxWidth - _rightAxisW);
                         return Listener(
+                          onPointerDown: _onPointerDown,
+                          onPointerMove: _onPointerMove,
+                          onPointerUp: (e) => _onPointerUpOrCancel(e.pointer),
+                          onPointerCancel: (e) => _onPointerUpOrCancel(e.pointer),
                           onPointerSignal: (event) {
                             if (event is PointerScrollEvent) _handleScrollZoom(event);
                           },
@@ -401,13 +476,14 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                             child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onHorizontalDragStart: (_) {
+                                if (_activePointers.length >= 2) return;
                                 _dragAccumPx = 0.0;
                                 setState(() => _dragging = true);
                               },
                               onHorizontalDragUpdate: _handleDragUpdate,
                               onHorizontalDragEnd: (_) => setState(() => _dragging = false),
-                              onLongPressStart: (d) => _updateHover(d.localPosition.dx, visibleBars.length),
-                              onLongPressMoveUpdate: (d) => _updateHover(d.localPosition.dx, visibleBars.length),
+                              onLongPressStart: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
+                              onLongPressMoveUpdate: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
                               onLongPressEnd: (_) => setState(() => _hoveredVisibleIdx = null),
                               child: CustomPaint(
                                 size: Size(c.maxWidth, c.maxHeight),
@@ -435,27 +511,54 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                       },
                     ),
                   ),
-                  if (!_followLatest && endIdx < bars.length - 1)
-                    Positioned(
-                      right: _rightAxisW + 10,
-                      bottom: _bottomAxisH + 10,
-                      child: Material(
-                        color: t.accent,
-                        borderRadius: BorderRadius.circular(14),
-                        elevation: 2,
-                        child: InkWell(
-                          onTap: _jumpToLatest,
-                          borderRadius: BorderRadius.circular(14),
-                          child: const Padding(
-                            padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                            child: Text(
-                              '回到最新 ⏭',
-                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white),
-                            ),
-                          ),
-                        ),
-                      ),
+                  Positioned(
+                    right: _rightAxisW + 10,
+                    bottom: _bottomAxisH + 10,
+                    child: Builder(
+                      builder: (ctx) {
+                        final pillDur = MotionPhysics.resolveIn(
+                          ctx,
+                          t.isDesktop ? MotionPhysics.winuiSelectorSlide : MotionPhysics.m3CategorySlide,
+                        );
+                        final pillCurve = t.isDesktop ? MotionPhysics.fluentStandard : MotionPhysics.m3Emphasized;
+                        final showJump = !_followLatest && endIdx < bars.length - 1;
+                        return AnimatedSwitcher(
+                          duration: pillDur,
+                          switchInCurve: pillCurve,
+                          switchOutCurve: Curves.easeOut,
+                          transitionBuilder: (w, anim) {
+                            if (pillDur == Duration.zero) return w;
+                            return FadeTransition(
+                              opacity: anim,
+                              child: ScaleTransition(
+                                scale: Tween<double>(begin: 0.9, end: 1.0).animate(anim),
+                                child: w,
+                              ),
+                            );
+                          },
+                          child: showJump
+                              ? Material(
+                                  key: const ValueKey('jump_latest_pill'),
+                                  color: t.accent,
+                                  borderRadius: BorderRadius.circular(14),
+                                  elevation: 2,
+                                  child: InkWell(
+                                    onTap: _jumpToLatest,
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                      child: Text(
+                                        '回到最新 ⏭',
+                                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.white),
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              : const SizedBox.shrink(key: ValueKey('jump_latest_hidden')),
+                        );
+                      },
                     ),
+                  ),
                 ],
               ),
             ),
