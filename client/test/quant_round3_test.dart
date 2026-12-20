@@ -303,6 +303,53 @@ void main() {
     expect(find.text('模拟盘自动执行'), findsOneWidget);
     expect(find.text('硬止损自动执行'), findsOneWidget);
     expect(find.text('实盘人工审批确认'), findsOneWidget);
+    // While quantData is null, switches must be disabled to prevent clobbering server Kill-Switch.
+    final sw = tester.widget<SwitchListTile>(find.widgetWithText(SwitchListTile, '模拟盘自动执行'));
+    expect(sw.onChanged, isNull);
     expect(tester.takeException(), isNull);
+  });
+
+  test('setMobileTabVisible increments dataRevision so Android SettingsView refreshes immediately', () {
+    final store = IntelWorkspaceStore()..suppressNativeNotifications = true;
+    addTearDown(store.dispose);
+    final before = store.dataRevision;
+    store.setMobileTabVisible(AppNavTab.archive, true);
+    expect(store.dataRevision, greaterThan(before));
+  });
+
+  testWidgets('SymbolLookupInputCard clears stale confirmation immediately on input edit', (tester) async {
+    final api = _FakeLookupApi((q, m) => const SymbolLookupResult(
+          found: true,
+          canonicalSymbol: 'HK:00700.HK',
+          market: 'HK',
+          code: '00700',
+          name: '腾讯控股',
+          exchange: 'HKEX',
+          currency: 'HKD',
+          lastPrice: 418.2,
+          changePct: 1.0,
+        ));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(desktopOverride: true),
+        home: Scaffold(
+          body: SymbolLookupInputCard(
+            api: api,
+            isDesktop: true,
+            onConfirmAdd: (_) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byType(TextField), '00700');
+    await tester.tap(find.text('查询核验'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('腾讯控股'), findsOneWidget);
+
+    // Editing text must immediately drop the previous confirmation card within the 400ms debounce window.
+    await tester.enterText(find.byType(TextField), '00701');
+    await tester.pump();
+    expect(find.textContaining('腾讯控股'), findsNothing);
+    expect(find.text('确认加入自选'), findsNothing);
   });
 }

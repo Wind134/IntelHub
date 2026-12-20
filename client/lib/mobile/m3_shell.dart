@@ -307,17 +307,20 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
         ],
       ),
       bottomNavigationBar: RepaintBoundary(
-        child: _M3CapsuleBottomBar(
-          tabs: visibleTabs,
-          selectedVisibleIndex: visibleIdx,
-          capsuleFrom: _capsuleFrom,
-          capsuleTo: _capsuleTo,
-          animation: _tabAnimCtrl,
-          showIntelDot: _showIntelDot,
-          pendingQuantDot: (store.capital.quantPlatform?.pendingIntents.isNotEmpty ?? false) &&
-              _navIndex != AppNavTab.quant.index,
-          reducedMotion: _reducedMotion,
-          onSelected: (visIdx) => _onTabTapped(visibleTabs[visIdx].index),
+        child: ListenableBuilder(
+          listenable: store.capital,
+          builder: (_, __) => _M3CapsuleBottomBar(
+            tabs: visibleTabs,
+            selectedVisibleIndex: visibleIdx,
+            capsuleFrom: _capsuleFrom,
+            capsuleTo: _capsuleTo,
+            animation: _tabAnimCtrl,
+            showIntelDot: _showIntelDot,
+            pendingQuantDot: (store.capital.quantPlatform?.pendingIntents.isNotEmpty ?? false) &&
+                _navIndex != AppNavTab.quant.index,
+            reducedMotion: _reducedMotion,
+            onSelected: (visIdx) => _onTabTapped(visibleTabs[visIdx].index),
+          ),
         ),
       ),
     );

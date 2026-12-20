@@ -453,11 +453,11 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                 ),
                 if (_hoveredVisibleIdx != null)
                   InkWell(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(18),
                     onTap: () => setState(() => _hoveredVisibleIdx = null),
                     child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(Icons.close_rounded, size: 15, color: t.textTertiary),
+                      padding: const EdgeInsets.all(10),
+                      child: Icon(Icons.close_rounded, size: 16, color: t.textTertiary),
                     ),
                   ),
               ],
@@ -562,16 +562,12 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                               behavior: HitTestBehavior.opaque,
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
-                                onTapDown: !t.isDesktop && _inspectMode
+                                onTapUp: !t.isDesktop
                                     ? (d) {
                                         if (_activePointers.length >= 2) return;
-                                        _updateHover(d.localPosition.dx, visibleBars.length, haptic: true);
-                                      }
-                                    : null,
-                                onTapUp: !t.isDesktop && !_inspectMode
-                                    ? (d) {
-                                        if (_activePointers.length >= 2) return;
-                                        if (_hoveredVisibleIdx != null) {
+                                        if (_inspectMode) {
+                                          _updateHover(d.localPosition.dx, visibleBars.length, haptic: true);
+                                        } else if (_hoveredVisibleIdx != null) {
                                           setState(() => _hoveredVisibleIdx = null);
                                         } else {
                                           _updateHover(d.localPosition.dx, visibleBars.length, haptic: true);
@@ -601,12 +597,20 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                                 onHorizontalDragCancel: () {
                                   if (_dragging) setState(() => _dragging = false);
                                 },
-                                onLongPressStart: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
-                                onLongPressMoveUpdate: (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
-                                onLongPressEnd: (_) => setState(() => _hoveredVisibleIdx = null),
-                                onLongPressCancel: () {
-                                  if (_hoveredVisibleIdx != null) setState(() => _hoveredVisibleIdx = null);
-                                },
+                                onLongPressStart: !t.isDesktop && _inspectMode
+                                    ? null
+                                    : (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
+                                onLongPressMoveUpdate: !t.isDesktop && _inspectMode
+                                    ? null
+                                    : (d) => _updateHover(d.localPosition.dx, visibleBars.length, haptic: true),
+                                onLongPressEnd: !t.isDesktop && _inspectMode
+                                    ? null
+                                    : (_) => setState(() => _hoveredVisibleIdx = null),
+                                onLongPressCancel: !t.isDesktop && _inspectMode
+                                    ? null
+                                    : () {
+                                        if (_hoveredVisibleIdx != null) setState(() => _hoveredVisibleIdx = null);
+                                      },
                                 child: CustomPaint(
                                   size: Size(c.maxWidth, c.maxHeight),
                                   painter: _InteractiveCandleChartPainter(

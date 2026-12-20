@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -383,6 +384,11 @@ func runServe(args []string) {
 		return bars
 	}
 	strategyRunner.SetDailyBarsProvider(loadDailyBars)
+	var (
+		catalystMu      sync.Mutex
+		catalystCacheAt time.Time
+		catalystBlobs   []string
+	)
 	strategyRunner.SetFactorProvider(func(fctx context.Context, symbol string, mkt market.Market, sctx *quant.StrategyContext) {
 		if mkt == market.MarketCrypto && capRepo != nil {
 			if snaps, err := capRepo.ListCryptoSnapshots(fctx); err == nil {
@@ -408,19 +414,55 @@ func runServe(args []string) {
 				sctx.CapitalFlowNet = net
 			}
 		}
-		if st != nil {
-			if evs, err := st.ListEvents(fctx, model.EventFilter{MinScore: 8, Limit: 20}); err == nil {
-				upperSym := strings.ToUpper(symbol)
-				parts := strings.Split(upperSym, ":")
-				codePart := parts[len(parts)-1]
-				if dot := strings.IndexAny(codePart, "./"); dot > 0 {
-					codePart = codePart[:dot]
+		if mkt == market.MarketHK && capRepo != nil {
+			if rows, _, err := capRepo.ListLatestHKSouthbound(fctx, 50); err == nil && len(rows) > 0 {
+				code := strings.TrimSuffix(strings.TrimPrefix(symbol, "HK:"), ".HK")
+				var matched, total float64
+				var found bool
+				for _, rw := range rows {
+					val := rw.ShareDelta * rw.VWAPHKD
+					total += val
+					if strings.TrimLeft(rw.Code, "0") == strings.TrimLeft(code, "0") && code != "" {
+						matched = val
+						found = true
+					}
 				}
-				for _, ev := range evs {
-					blob := strings.ToUpper(ev.RawTitle + " " + ev.ZhTitle + " " + ev.Summary)
-					if codePart != "" && strings.Contains(blob, codePart) {
-						sctx.HasFirsthandCatalyst = true
-						break
+				sctx.HasCapitalFlow = true
+				if found {
+					sctx.CapitalFlowNet = matched
+				} else {
+					sctx.CapitalFlowNet = total
+				}
+			}
+		}
+		if st != nil {
+			catalystMu.Lock()
+			if time.Since(catalystCacheAt) > 30*time.Second {
+				cutoff := time.Now().Add(-48 * time.Hour).Unix()
+				blobs := make([]string, 0, 16)
+				if evs, err := st.ListEvents(fctx, model.EventFilter{Categories: []string{"finance"}, FromTS: cutoff, MinScore: 8, Limit: 30}); err == nil {
+					for _, ev := range evs {
+						blobs = append(blobs, strings.ToUpper(ev.RawTitle+" "+ev.ZhTitle+" "+ev.Summary))
+					}
+				}
+				catalystBlobs = blobs
+				catalystCacheAt = time.Now()
+			}
+			blobs := catalystBlobs
+			catalystMu.Unlock()
+			upperSym := strings.ToUpper(symbol)
+			parts := strings.Split(upperSym, ":")
+			codePart := parts[len(parts)-1]
+			if dot := strings.IndexAny(codePart, "./"); dot > 0 {
+				codePart = codePart[:dot]
+			}
+			if len(codePart) >= 2 && len(blobs) > 0 {
+				if re, rerr := regexp.Compile(`\b` + regexp.QuoteMeta(codePart) + `\b`); rerr == nil {
+					for _, blob := range blobs {
+						if re.MatchString(blob) {
+							sctx.HasFirsthandCatalyst = true
+							break
+						}
 					}
 				}
 			}
@@ -466,6 +508,10 @@ func runServe(args []string) {
 		})
 		if strings.TrimSpace(cfg.HA.StateFile) != "" {
 			stateRepo := ha.NewJSONStateRepo(cfg.HA.StateFile)
+			var lastPhase string
+			if initSt, ierr := stateRepo.Load(); ierr == nil {
+				lastPhase = string(initSt.Phase)
+			}
 			go func() {
 				t := time.NewTicker(10 * time.Second)
 				defer t.Stop()
@@ -474,8 +520,12 @@ func runServe(args []string) {
 					case <-ctx.Done():
 						return
 					case <-t.C:
-						if haSt, herr := stateRepo.Load(); herr == nil && haSt.Phase == model.PhaseStandbyActive {
-							quantGw.SetHASafeMode(true, "HA arbiter state switched to standby_active")
+						if haSt, herr := stateRepo.Load(); herr == nil {
+							curPhase := string(haSt.Phase)
+							if haSt.Phase == model.PhaseStandbyActive && lastPhase != curPhase {
+								quantGw.SetHASafeMode(true, "HA arbiter state switched to standby_active")
+							}
+							lastPhase = curPhase
 						}
 					}
 				}

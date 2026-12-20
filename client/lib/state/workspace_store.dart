@@ -959,7 +959,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
       next.remove(tab);
     }
     visibleMobileTabs = AppNavTab.values.where(next.contains).toList(growable: false);
-    _safeNotify(navOnly: true);
+    _safeNotify();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(
       'mobile_visible_nav_tabs',
@@ -969,7 +969,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
 
   Future<void> resetMobileVisibleTabs() async {
     visibleMobileTabs = List<AppNavTab>.of(kDefaultMobileVisibleTabs);
-    _safeNotify(navOnly: true);
+    _safeNotify();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setStringList(
       'mobile_visible_nav_tabs',
@@ -1580,11 +1580,13 @@ class IntelWorkspaceStore extends ChangeNotifier {
           }
         } else if (status == 'FILLED' &&
             intent.intentId.isNotEmpty &&
-            quantNotifyPaperAutoFill &&
             !_notifiedQuantIntentIds.contains('filled:${intent.intentId}')) {
-          markQuantIntentNotified('filled:${intent.intentId}');
-          final sideLabel = intent.side.toUpperCase() == 'BUY' ? '买入' : '卖出';
-          onQuantToastNotice?.call('模拟盘已自动$sideLabel ${intent.symbol}');
+          final isReal = intent.expectedTrdEnv.toUpperCase() == 'REAL';
+          if (isReal || quantNotifyPaperAutoFill) {
+            markQuantIntentNotified('filled:${intent.intentId}');
+            final sideLabel = intent.side.toUpperCase() == 'BUY' ? '买入' : '卖出';
+            onQuantToastNotice?.call('${isReal ? "实盘" : "模拟盘"}已自动$sideLabel ${intent.symbol}');
+          }
         }
       }
       return;

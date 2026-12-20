@@ -269,3 +269,100 @@ func TestClosedLoopSchedulers_ExtractFreezeAndEOD(t *testing.T) {
 		t.Fatalf("unexpected frozen signals: %+v", sigs)
 	}
 }
+
+func TestShouldAutoExecute_FailsClosedOnMissingAccount(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "fail_closed.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	led := ledger.NewRepo(st)
+	if err := led.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	gw := NewGateway(NewService(st, nil), led, market.NewFreshnessGuard(market.NewCalendar()), market.NewBarStore(100, market.NewCalendar()), market.NewCalendar())
+	runner := NewStrategyRunner(gw, 60*time.Second, nil)
+
+	if runner.shouldAutoExecute(ctx, "nonexistent_account", ledger.OrderIntent{Side: "BUY"}) {
+		t.Fatalf("shouldAutoExecute must fail closed when account is missing")
+	}
+	if runner.shouldAutoExecute(ctx, "okx_paper", ledger.OrderIntent{Side: "BUY", ExpectedTrdEnv: "REAL"}) {
+		t.Fatalf("shouldAutoExecute must never auto-execute REAL intent even with paper account ID")
+	}
+}
+
+func TestEvalStrategySignal_CanonicalCatalogIDs(t *testing.T) {
+	baseRep := market.ResonanceReport{LatestClose: 100, SuggestedStopLoss: 96, SampleSufficient: true, Aligned: true, Score: 80, ADX: 15}
+	_, _, wnGrid := evalStrategySignal("CryptoGridRangeNeutral", StrategyContext{Report: baseRep})
+	if wnGrid == "" {
+		t.Fatalf("expected CryptoGridRangeNeutral to demand bollinger band bars instead of falling into default")
+	}
+	_, _, wnFund := evalStrategySignal("CryptoFundingSqueezeWatch", StrategyContext{Report: baseRep})
+	if wnFund == "" {
+		t.Fatalf("expected CryptoFundingSqueezeWatch to demand funding factor instead of falling into default")
+	}
+	_, _, wnFlow := evalStrategySignal("HKSouthboundCCASSFollow", StrategyContext{Report: baseRep})
+	if wnFlow == "" {
+		t.Fatalf("expected HKSouthboundCCASSFollow to demand capital flow factor")
+	}
+	if len(MarketStrategyCatalog()) != 14 {
+		t.Fatalf("expected 14 canonical strategies")
+	}
+}
+
+func TestRoundToPriceStep_HKEXTierCrossingAndSubCentCrypto(t *testing.T) {
+	if got := roundToPriceStep(500.22, 0.2, market.MarketHK); got != 500.0 {
+		t.Fatalf("expected HKEX >500 tier tick 0.5 (500.22 -> 500.0), got %.4f", got)
+	}
+	if got := roundToPriceStep(500.32, 0.2, market.MarketHK); got != 500.5 {
+		t.Fatalf("expected HKEX >500 tier tick 0.5 (500.32 -> 500.5), got %.4f", got)
+	}
+	if got := roundToPriceStep(0.0001234, 0.01, market.MarketCrypto); got <= 0 {
+		t.Fatalf("expected non-zero rounded sub-cent crypto price, got %.8f", got)
+	}
+}
+
+func TestRunForwardSettlementPass_SkipsAlreadySettled(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "fwd_skip.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	led := ledger.NewRepo(st)
+	if err := led.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	_, _, _ = led.SaveFrozenSignal(ctx, ledger.FrozenSignal{
+		SignalID: "sig-1", Symbol: "US:AAPL.US", Market: market.MarketUS,
+		SourceName: "sec-edgar", RefPrice: 100, CreatedAt: base.Unix(),
+	})
+	gw := NewGateway(NewService(st, nil), led, market.NewFreshnessGuard(market.NewCalendar()), market.NewBarStore(100, market.NewCalendar()), market.NewCalendar())
+	bars := []market.Bar{
+		{CloseTimeMS: base.UnixMilli(), Close: 100},
+		{CloseTimeMS: base.Add(24 * time.Hour).UnixMilli(), Close: 105},
+	}
+	loader := func(context.Context, string) []market.Bar { return bars }
+	if n := RunForwardSettlementPass(ctx, gw, loader, base.Add(48*time.Hour)); n != 1 {
+		t.Fatalf("expected 1 settled outcome, got %d", n)
+	}
+	// Second run must skip already-settled (sig-1, 1) outcome
+	if n := RunForwardSettlementPass(ctx, gw, loader, base.Add(48*time.Hour)); n != 0 {
+		t.Fatalf("expected 0 outcomes on re-run (skip settled), got %d", n)
+	}
+}
+
+func TestRunEODPass_FutuSimMarketAndHolidaySkip(t *testing.T) {
+	if m := accountMarketFor(ledger.Account{AccountID: "futu_sim", Broker: "futu"}); m != market.MarketUS {
+		t.Fatalf("expected futu_sim classified as US (not CRYPTO), got %s", m)
+	}
+	cal := market.NewCalendar()
+	market.LoadDefaultHolidays(cal)
+	// 2026-12-25 is Christmas (US holiday)
+	xmasClose := time.Date(2026, 12, 25, 21, 20, 0, 0, time.UTC)
+	if isEODWindow(cal, market.MarketUS, xmasClose) {
+		t.Fatalf("expected US holiday skipped by isEODWindow")
+	}
+}

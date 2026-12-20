@@ -51,12 +51,13 @@ class _SymbolLookupInputCardState extends State<SymbolLookupInputCard> {
 
   void _onInputChanged(String _) {
     _debounce?.cancel();
+    ++_lookupSeq; // Invalidate any in-flight lookup immediately
     final q = _ctrl.text.trim();
+    setState(() {
+      _result = null;
+      _lookingUp = false;
+    });
     if (q.isEmpty) {
-      setState(() {
-        _result = null;
-        _lookingUp = false;
-      });
       return;
     }
     _debounce = Timer(const Duration(milliseconds: 400), _runLookup);
@@ -96,6 +97,9 @@ class _SymbolLookupInputCardState extends State<SymbolLookupInputCard> {
       if (!mounted) return;
       _ctrl.clear();
       setState(() => _result = null);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _result = SymbolLookupResult(found: false, error: '添加失败：$e'));
     } finally {
       if (mounted) setState(() => _adding = false);
     }

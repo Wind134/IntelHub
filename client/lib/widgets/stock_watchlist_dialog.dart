@@ -51,9 +51,12 @@ class _StockWatchlistBodyState extends State<_StockWatchlistBody> {
   @override
   void initState() {
     super.initState();
-    if (widget.store.stockWatchlist.isEmpty && !widget.store.loadingStockWatchlist) {
-      widget.store.loadStockWatchlist();
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.store.stockWatchlist.isEmpty && !widget.store.loadingStockWatchlist) {
+        widget.store.loadStockWatchlist();
+      }
+    });
   }
 
   Future<void> _remove(StockWatchItem item) async {
@@ -92,12 +95,17 @@ class _StockWatchlistBodyState extends State<_StockWatchlistBody> {
               api: widget.store.api,
               isDesktop: widget.isDesktop,
               onConfirmAdd: (verified) async {
-                final item = await widget.store.addStockWatchItem(
-                  symbol: verified.code,
-                  market: verified.market.toLowerCase(),
-                  name: verified.name,
-                );
-                widget.onShowToast('已添加关注：${item.marketLabel} ${item.symbol}');
+                try {
+                  final item = await widget.store.addStockWatchItem(
+                    symbol: verified.code,
+                    market: verified.market.toLowerCase(),
+                    name: verified.name,
+                  );
+                  if (mounted) widget.onShowToast('已添加关注：${item.marketLabel} ${item.symbol}');
+                } catch (e) {
+                  if (mounted) widget.onShowToast('添加失败：$e');
+                  rethrow;
+                }
               },
             ),
             const SizedBox(height: 14),

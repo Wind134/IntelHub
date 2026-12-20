@@ -476,7 +476,7 @@ func TestPR1EmergencyExitOfflineSimRiskPersistOverdraftAndCNLimits(t *testing.T)
 	}
 
 	// #7a: Persisted risk state survives Gateway restart.
-	gw.RecordLossCooldown("CRYPTO:SOL/USDT", 2*24*time.Hour)
+	gw.RecordLossCooldown("CRYPTO:SOL/USDT", time.Now().UTC().Sub(now)+48*time.Hour)
 	gw.SetSectorCrowding("MEME", 96.0)
 	gw.SetMarketRegime(market.MarketUS, RegimeExposure{Regime: "WEAK", MaxExposurePct: 0.25})
 	gwRestart := NewGateway(svc, led, fg, market.NewBarStore(100, market.NewCalendar()), market.NewCalendar())

@@ -27,6 +27,7 @@ class CapitalQuantTab extends StatefulWidget {
     this.onMarkIntentNotified,
     this.onOpenQuantSettings,
     this.watchlistSymbols = const [],
+    this.pollingEnabled = true,
   });
 
   final CapitalStore capital;
@@ -36,6 +37,7 @@ class CapitalQuantTab extends StatefulWidget {
   final ValueChanged<String>? onMarkIntentNotified;
   final VoidCallback? onOpenQuantSettings;
   final List<String> watchlistSymbols;
+  final bool pollingEnabled;
 
   @override
   State<CapitalQuantTab> createState() => _CapitalQuantTabState();
@@ -49,9 +51,23 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
   @override
   void initState() {
     super.initState();
-    if (widget.capital.api.baseUrl.trim().isNotEmpty) {
+    _syncPollTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant CapitalQuantTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.pollingEnabled != widget.pollingEnabled) {
+      _syncPollTimer();
+    }
+  }
+
+  void _syncPollTimer() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    if (widget.pollingEnabled && widget.capital.api.baseUrl.trim().isNotEmpty) {
       _pollTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-        if (mounted) widget.capital.refreshQuantSilent();
+        if (mounted && widget.pollingEnabled) widget.capital.refreshQuantSilent();
       });
     }
   }
@@ -475,7 +491,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
   }
 
   bool _accountMatchesMarket(QuantAccountInfo acc, String market) => switch (market) {
-        'CN' => acc.accountId == 'cn_shadow',
+        'CN' => acc.accountId == 'cn_shadow' || acc.accountId == 'cn_qmt',
         'HK' || 'US' => acc.accountId == 'futu_sim',
         'CRYPTO' => acc.accountId == 'okx_paper',
         _ => true,
@@ -494,7 +510,24 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Text('正在初始化量化风控引擎…', style: TextStyle(color: t.textSecondary)),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                cap.error ?? '正在初始化量化风控引擎…',
+                style: TextStyle(color: cap.error != null ? t.danger : t.textSecondary),
+                textAlign: TextAlign.center,
+              ),
+              if (cap.error != null) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: () => unawaited(cap.ensureQuantLoaded(force: true)),
+                  icon: const Icon(Icons.refresh_rounded, size: 16),
+                  label: const Text('重试'),
+                ),
+              ],
+            ],
+          ),
         ),
       );
     }
@@ -587,7 +620,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final filteredEod = cap.quantEodReports
         .where((r) =>
             selectedMkt == 'ALL' ||
-            (selectedMkt == 'CN' && r.accountId == 'cn_shadow') ||
+            (selectedMkt == 'CN' && (r.accountId == 'cn_shadow' || r.accountId == 'cn_qmt')) ||
             ((selectedMkt == 'HK' || selectedMkt == 'US') && r.accountId == 'futu_sim') ||
             (selectedMkt == 'CRYPTO' && r.accountId == 'okx_paper'))
         .toList();
@@ -640,10 +673,15 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             },
           )
         : null;
+    final qmtEnabled = cap.quantConnectors.any((c) => c.broker.toLowerCase() == 'qmt' && c.enabled);
+    final activeCnAccount = qmtEnabled && (platformSnap?.accounts.any((a) => a.accountId == 'cn_qmt') ?? false)
+        ? 'cn_qmt'
+        : null;
     final marketWorkspace = selectedMkt == 'ALL'
         ? null
         : QuantMarketWorkspaceCard(
             market: selectedMkt,
+            accountIdOverride: selectedMkt == 'CN' ? activeCnAccount : null,
             isDesktop: widget.isDesktop,
             busy: cap.mutatingQuant,
             loadingResonance: cap.loadingResonance,
@@ -836,7 +874,12 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
 
     return RefreshIndicator(
       color: t.accent,
-      onRefresh: () => cap.refreshActive(includeOverview: false),
+      onRefresh: () async {
+        await cap.ensureQuantLoaded(force: true);
+        if (cap.selectedQuantMarket != 'ALL') {
+          await cap.loadSymbolQuote(cap.selectedQuoteSymbol);
+        }
+      },
       child: ListView(
         controller: _leftCtrl,
         padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),

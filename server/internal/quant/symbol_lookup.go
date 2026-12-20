@@ -84,7 +84,7 @@ func (s *SymbolLookupService) Lookup(ctx context.Context, raw, marketHint string
 	}
 	s.mu.Unlock()
 
-	lctx, cancel := context.WithTimeout(ctx, symbolLookupTimeout)
+	lctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
 	var res SymbolLookupResult
@@ -133,18 +133,55 @@ func (s *SymbolLookupService) setCache(key string, res SymbolLookupResult, now t
 func normalizeLookupInput(raw, hint string) (string, market.Market, string, error) {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	h := strings.ToLower(strings.TrimSpace(hint))
-	if h != "" && h != "auto" && !strings.Contains(s, ":") {
-		switch h {
+	if h == "auto" {
+		h = ""
+	}
+	if !strings.Contains(s, ":") {
+		inferredMkt := h
+		if inferredMkt == "" {
+			switch {
+			case strings.Contains(s, "/") || strings.HasSuffix(s, "-USDT") || strings.HasSuffix(s, "-USD") || (strings.HasSuffix(s, "USDT") && len(s) > 4):
+				inferredMkt = "crypto"
+			case strings.HasSuffix(s, ".SH") || strings.HasSuffix(s, ".SZ") || strings.HasSuffix(s, ".BJ"):
+				inferredMkt = "cn"
+			case (strings.HasPrefix(s, "SH") || strings.HasPrefix(s, "SZ") || strings.HasPrefix(s, "BJ")) && len(s) == 8 && isAllASCII(s[2:]):
+				inferredMkt = "cn"
+				s = s[2:] + "." + s[:2]
+			case strings.HasSuffix(s, ".HK"):
+				inferredMkt = "hk"
+			case strings.HasPrefix(s, "HK") && len(s) >= 3 && len(s) <= 7 && isAllASCII(s[2:]):
+				inferredMkt = "hk"
+				s = s[2:]
+			case strings.HasSuffix(s, ".US"):
+				inferredMkt = "us"
+			case isAllASCII(s) && len(s) == 6:
+				inferredMkt = "cn"
+			case isAllASCII(s) && len(s) >= 1 && len(s) <= 5:
+				inferredMkt = "hk"
+			default:
+				inferredMkt = "us"
+			}
+		}
+		switch inferredMkt {
 		case "cn", "cn_stock":
+			if (strings.HasPrefix(s, "SH") || strings.HasPrefix(s, "SZ") || strings.HasPrefix(s, "BJ")) && len(s) == 8 && isAllASCII(s[2:]) {
+				s = s[2:] + "." + s[:2]
+			}
 			s = "CN:" + s
 		case "hk", "hk_stock":
+			if strings.HasPrefix(s, "HK") && len(s) >= 3 && len(s) <= 7 && isAllASCII(s[2:]) {
+				s = s[2:]
+			}
 			s = "HK:" + s
 		case "us", "us_stock":
 			s = "US:" + s
 		case "crypto":
-			if !strings.Contains(s, "/") && !strings.Contains(s, "-") {
+			s = strings.ReplaceAll(s, "-", "/")
+			if !strings.Contains(s, "/") {
 				if strings.HasSuffix(s, "USDT") && len(s) > 4 {
 					s = s[:len(s)-4] + "/USDT"
+				} else if strings.HasSuffix(s, "USD") && len(s) > 3 {
+					s = s[:len(s)-3] + "/USD"
 				} else {
 					s = s + "/USDT"
 				}
@@ -152,14 +189,50 @@ func normalizeLookupInput(raw, hint string) (string, market.Market, string, erro
 			s = "CRYPTO:" + s
 		}
 	}
-	return market.NormalizeSymbol(s)
+	canon, mkt, code, err := market.NormalizeSymbol(s)
+	if err != nil {
+		return "", "", "", err
+	}
+	return canon, mkt, stripMarketSuffix(mkt, code), nil
+}
+
+func isAllASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func stripMarketSuffix(mkt market.Market, code string) string {
+	switch mkt {
+	case market.MarketCN:
+		if dot := strings.IndexByte(code, '.'); dot > 0 {
+			return code[:dot]
+		}
+	case market.MarketHK:
+		return strings.TrimSuffix(code, ".HK")
+	case market.MarketUS:
+		return strings.TrimSuffix(code, ".US")
+	}
+	return code
 }
 
 func (s *SymbolLookupService) lookupTencentOrYahoo(ctx context.Context, canon string, mkt market.Market, code string) SymbolLookupResult {
-	if res, ok := s.lookupTencent(ctx, canon, mkt, code); ok {
+	pctx, pcancel := context.WithTimeout(ctx, 3*time.Second)
+	res, ok := s.lookupTencent(pctx, canon, mkt, code)
+	pcancel()
+	if ok {
 		return res
 	}
-	if res, ok := s.lookupYahooChartMeta(ctx, canon, mkt, code); ok {
+	fctx, fcancel := context.WithTimeout(ctx, 3*time.Second)
+	res, ok = s.lookupYahooChartMeta(fctx, canon, mkt, code)
+	fcancel()
+	if ok {
 		return res
 	}
 	label := "A股"
@@ -176,16 +249,17 @@ func (s *SymbolLookupService) lookupTencentOrYahoo(ctx context.Context, canon st
 }
 
 func tencentCode(mkt market.Market, canon, code string) string {
+	bare := stripMarketSuffix(mkt, code)
 	if mkt == market.MarketHK {
-		return "hk" + code
+		return "hk" + bare
 	}
 	if strings.HasSuffix(canon, ".SH") {
-		return "sh" + code
+		return "sh" + bare
 	}
 	if strings.HasSuffix(canon, ".BJ") {
-		return "bj" + code
+		return "bj" + bare
 	}
-	return "sz" + code
+	return "sz" + bare
 }
 
 func (s *SymbolLookupService) lookupTencent(ctx context.Context, canon string, mkt market.Market, code string) (SymbolLookupResult, bool) {
@@ -244,11 +318,14 @@ func parseTencentQuote(body, canon string, mkt market.Market, code string) (Symb
 		lastPrice = prevClose
 	}
 	changePct := 0.0
+	parsedChg := false
 	if len(fields) > 32 {
 		if chg, err := strconv.ParseFloat(strings.TrimSpace(fields[32]), 64); err == nil {
 			changePct = chg
+			parsedChg = true
 		}
-	} else if prevClose > 0 {
+	}
+	if !parsedChg && prevClose > 0 {
 		changePct = (lastPrice - prevClose) / prevClose * 100.0
 	}
 	res := SymbolLookupResult{
@@ -265,6 +342,7 @@ func parseTencentQuote(body, canon string, mkt market.Market, code string) (Symb
 	if mkt == market.MarketHK {
 		res.Exchange = "HKEX"
 		res.Currency = "HKD"
+		res.LotSize = 0 // Avoid fabricating HK board lot (varies 100/200/400/500/1000 per ticker)
 		if len(fields) > 46 && strings.TrimSpace(fields[46]) != "" {
 			res.EnName = strings.TrimSpace(fields[46])
 		}
@@ -296,23 +374,24 @@ func (s *SymbolLookupService) lookupYahooUS(ctx context.Context, canon, code str
 }
 
 func yahooSymbolForLookup(canon string, mkt market.Market, code string) string {
+	bare := stripMarketSuffix(mkt, code)
 	switch mkt {
 	case market.MarketCN:
 		if strings.HasSuffix(canon, ".SH") {
-			return code + ".SS"
+			return bare + ".SS"
 		}
 		if strings.HasSuffix(canon, ".BJ") {
-			return code + ".BJ"
+			return bare + ".BJ"
 		}
-		return code + ".SZ"
+		return bare + ".SZ"
 	case market.MarketHK:
-		trimmed := strings.TrimLeft(code, "0")
+		trimmed := strings.TrimLeft(bare, "0")
 		if len(trimmed) < 4 {
 			trimmed = strings.Repeat("0", 4-len(trimmed)) + trimmed
 		}
 		return trimmed + ".HK"
 	default:
-		return strings.ReplaceAll(code, ".", "-")
+		return strings.ReplaceAll(bare, ".", "-")
 	}
 }
 
@@ -356,7 +435,11 @@ func (s *SymbolLookupService) lookupYahooChartMeta(ctx context.Context, canon st
 		return SymbolLookupResult{}, false
 	}
 	meta := payload.Chart.Result[0].Meta
-	if meta.RegularMarketPrice <= 0 && strings.TrimSpace(meta.ShortName) == "" && strings.TrimSpace(meta.LongName) == "" {
+	prev := meta.PreviousClose
+	if prev <= 0 {
+		prev = meta.ChartPreviousClose
+	}
+	if meta.RegularMarketPrice <= 0 && prev <= 0 {
 		return SymbolLookupResult{}, false
 	}
 	name := strings.TrimSpace(meta.ShortName)
@@ -370,17 +453,15 @@ func (s *SymbolLookupService) lookupYahooChartMeta(ctx context.Context, canon st
 	if enName == "" {
 		enName = name
 	}
-	prev := meta.PreviousClose
-	if prev <= 0 {
-		prev = meta.ChartPreviousClose
-	}
 	chg := 0.0
 	if prev > 0 && meta.RegularMarketPrice > 0 {
 		chg = (meta.RegularMarketPrice - prev) / prev * 100.0
 	}
 	lot := 1
-	if mkt == market.MarketCN || mkt == market.MarketHK {
+	if mkt == market.MarketCN {
 		lot = 100
+	} else if mkt == market.MarketHK {
+		lot = 0
 	}
 	ex := strings.TrimSpace(meta.ExchangeName)
 	if ex == "" {
@@ -410,10 +491,16 @@ func (s *SymbolLookupService) lookupCrypto(ctx context.Context, canon, code stri
 		base = parts[0]
 		quote = parts[1]
 	}
-	if res, ok := s.lookupOKX(ctx, canon, code, base, quote); ok {
+	pctx, pcancel := context.WithTimeout(ctx, 3*time.Second)
+	res, ok := s.lookupOKX(pctx, canon, code, base, quote)
+	pcancel()
+	if ok {
 		return res
 	}
-	if res, ok := s.lookupBinance(ctx, canon, code, base, quote); ok {
+	fctx, fcancel := context.WithTimeout(ctx, 3*time.Second)
+	res, ok = s.lookupBinance(fctx, canon, code, base, quote)
+	fcancel()
+	if ok {
 		return res
 	}
 	return SymbolLookupResult{

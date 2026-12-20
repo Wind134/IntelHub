@@ -77,8 +77,13 @@ class _QuantConnectorsDialogState extends State<QuantConnectorsDialog> {
     super.didUpdateWidget(oldWidget);
     if (widget.embedded && oldWidget.initialConnectors != widget.initialConnectors) {
       for (final sum in widget.initialConnectors) {
-        if (!_summaries.containsKey(sum.broker.toLowerCase())) {
+        final b = sum.broker.toLowerCase();
+        if (!_urlCtrl.containsKey(b)) continue;
+        if (!_summaries.containsKey(b)) {
           _applySummary(sum);
+        } else {
+          // Keep live server status/telemetry fresh without overwriting unsaved form inputs.
+          _summaries[b] = sum;
         }
       }
     }

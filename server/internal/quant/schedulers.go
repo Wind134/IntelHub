@@ -72,15 +72,26 @@ func FreezeEventSignal(ctx context.Context, gw *Gateway, ev *model.IntelEvent) b
 	if ev.Score < 8 || !strings.EqualFold(strings.TrimSpace(ev.Category), "finance") {
 		return false
 	}
+	src := strings.ToLower(strings.TrimSpace(ev.SourceName))
+	if src == "quant-reconciler" || src == "quant-eod" {
+		return false
+	}
 	canon, mkt, ok := ExtractPrimarySymbol(ev)
 	if !ok {
 		return false
 	}
 	refPrice := 0.0
+	createdAt := ev.PublishedAt
 	if gw.bars != nil {
 		if lb, exists := gw.bars.LatestBar(canon); exists && lb.Close > 0 {
 			refPrice = lb.Close
+			if lb.CloseTimeMS > 0 {
+				createdAt = lb.CloseTimeMS / 1000
+			}
 		}
+	}
+	if createdAt <= 0 {
+		createdAt = time.Now().Unix()
 	}
 	if refPrice <= 0 {
 		return false
@@ -110,7 +121,7 @@ func FreezeEventSignal(ctx context.Context, gw *Gateway, ev *model.IntelEvent) b
 		InvalidationRule: fmt.Sprintf("跌破基准价 %.2f (-4%%)", refPrice*0.96),
 		Confidence:       conf,
 		RefPrice:         refPrice,
-		CreatedAt:        ev.PublishedAt,
+		CreatedAt:        createdAt,
 	})
 	if err != nil {
 		log.Printf("[quant-sched] freeze signal failed for %s: %v", canon, err)
@@ -162,10 +173,13 @@ func RunForwardSettlementPass(ctx context.Context, gw *Gateway, loadDaily DailyC
 			if ageDays < h {
 				continue
 			}
+			if done, herr := gw.ledger.HasForwardOutcome(ctx, sig.SignalID, h); herr == nil && done {
+				continue
+			}
 			targetTS := sig.CreatedAt + int64(h)*86400
-			sEnd, ok1 := closeAtOrAfter(symBars, targetTS)
-			bStart, ok2 := closeAtOrAfter(benchBars, sig.CreatedAt)
-			bEnd, ok3 := closeAtOrAfter(benchBars, targetTS)
+			sEnd, ok1 := closeAtOrAfter(symBars, targetTS, 7*86400)
+			bStart, ok2 := closeAtOrAfter(benchBars, sig.CreatedAt, 7*86400)
+			bEnd, ok3 := closeAtOrAfter(benchBars, targetTS, 7*86400)
 			if !ok1 || !ok2 || !ok3 || bStart <= 0 {
 				continue
 			}
@@ -179,10 +193,11 @@ func RunForwardSettlementPass(ctx context.Context, gw *Gateway, loadDaily DailyC
 	return settled
 }
 
-func closeAtOrAfter(bars []market.Bar, targetUnix int64) (float64, bool) {
+func closeAtOrAfter(bars []market.Bar, targetUnix, maxLagSec int64) (float64, bool) {
+	maxUnix := targetUnix + maxLagSec
 	for _, b := range bars {
 		ts := b.CloseTimeMS / 1000
-		if ts >= targetUnix && b.Close > 0 {
+		if ts >= targetUnix && (maxLagSec <= 0 || ts <= maxUnix) && b.Close > 0 {
 			return b.Close, true
 		}
 	}
@@ -200,28 +215,50 @@ func RunEODPass(ctx context.Context, gw *Gateway, now time.Time, forceAll bool, 
 	}
 	done := 0
 	for _, acc := range accs {
-		mkt := accountMarket(acc.AccountID)
-		if !forceAll && !isEODWindow(mkt, now) {
+		mkt := accountMarketFor(acc)
+		if !forceAll && !isEODWindow(gw.cal, mkt, now) {
 			continue
 		}
 		loc := market.Location(mkt)
 		dayKey := now.In(loc).Format("2006-01-02")
 		prevReports, _ := gw.ledger.ListEODReports(ctx, acc.AccountID, 30)
 		prevEq := acc.Equity
+		foundPrev := false
 		peakEq := acc.Equity
 		for _, pr := range prevReports {
-			if pr.ReportDate < dayKey && prevEq == acc.Equity && pr.Equity > 0 {
+			if pr.ReportDate < dayKey && !foundPrev && pr.Equity > 0 {
 				prevEq = pr.Equity
+				foundPrev = true
 			}
 			if pr.Equity > peakEq {
 				peakEq = pr.Equity
 			}
 		}
+		var totalFees float64
+		var consecSL int
+		if filled, ferr := gw.ledger.ListOrderIntentsByStatuses(ctx, acc.AccountID, []string{"FILLED"}, 100); ferr == nil {
+			for _, fi := range filled {
+				fiDay := time.Unix(fi.UpdatedAt, 0).In(loc).Format("2006-01-02")
+				if fiDay == dayKey {
+					notional := fi.FilledQty * fi.AvgFillPrice
+					totalFees += ledger.EstimateTradeFee(fi.Market, fi.Side, notional)
+				}
+			}
+			for _, fi := range filled {
+				if fi.Side == "SELL" && fi.IsEmergencyExit {
+					consecSL++
+				} else if fi.Side == "SELL" {
+					break
+				}
+			}
+		}
 		rep, err := gw.ledger.ComputeEODSettlement(ctx, ledger.EODInput{
-			ReportDate: dayKey,
-			AccountID:  acc.AccountID,
-			PrevEquity: prevEq,
-			PeakEquity: peakEq,
+			ReportDate:            dayKey,
+			AccountID:             acc.AccountID,
+			PrevEquity:            prevEq,
+			PeakEquity:            peakEq,
+			TotalFees:             totalFees,
+			ConsecutiveStopLosses: consecSL,
 		})
 		if err != nil {
 			continue
@@ -234,23 +271,27 @@ func RunEODPass(ctx context.Context, gw *Gateway, now time.Time, forceAll bool, 
 	return done
 }
 
-func accountMarket(accountID string) market.Market {
-	id := strings.ToLower(accountID)
+func accountMarketFor(acc ledger.Account) market.Market {
+	id := strings.ToLower(acc.AccountID)
+	broker := strings.ToLower(acc.Broker)
 	switch {
 	case strings.HasPrefix(id, "cn_"):
 		return market.MarketCN
 	case strings.HasPrefix(id, "hk_"):
 		return market.MarketHK
-	case strings.HasPrefix(id, "us_"):
+	case strings.HasPrefix(id, "us_"), id == "futu_sim", broker == "futu":
 		return market.MarketUS
 	default:
 		return market.MarketCrypto
 	}
 }
 
-func isEODWindow(mkt market.Market, now time.Time) bool {
+func isEODWindow(cal *market.Calendar, mkt market.Market, now time.Time) bool {
+	if cal != nil && !cal.IsTradingDay(mkt, now.UTC()) {
+		return false
+	}
 	local := now.In(market.Location(mkt))
-	if mkt != market.MarketCrypto && (local.Weekday() == time.Saturday || local.Weekday() == time.Sunday) {
+	if cal == nil && mkt != market.MarketCrypto && (local.Weekday() == time.Saturday || local.Weekday() == time.Sunday) {
 		return false
 	}
 	hhmm := local.Hour()*100 + local.Minute()
@@ -268,7 +309,7 @@ func isEODWindow(mkt market.Market, now time.Time) bool {
 	}
 }
 
-// RunDynamicRiskPass updates MarketRegime caps for all four markets from benchmark bars.
+// RunDynamicRiskPass updates MarketRegime caps and sector crowding percentiles from daily benchmark bars.
 func RunDynamicRiskPass(ctx context.Context, gw *Gateway, loadDaily DailyCloseLoader) {
 	if gw == nil {
 		return
@@ -277,13 +318,17 @@ func RunDynamicRiskPass(ctx context.Context, gw *Gateway, loadDaily DailyCloseLo
 	for _, mkt := range mkts {
 		bench := BenchmarkSymbol(mkt)
 		var bars []market.Bar
-		if gw.bars != nil {
+		isDaily := false
+		if loadDaily != nil {
+			if d1 := loadDaily(ctx, bench); len(d1) >= 14 {
+				bars = d1
+				isDaily = true
+			}
+		}
+		if len(bars) < 14 && gw.bars != nil {
 			if syn, err := gw.bars.Synthesize(bench, "30m"); err == nil && len(syn) >= 14 {
 				bars = syn
 			}
-		}
-		if len(bars) < 14 && loadDaily != nil {
-			bars = loadDaily(ctx, bench)
 		}
 		if len(bars) < 5 {
 			continue
@@ -294,8 +339,24 @@ func RunDynamicRiskPass(ctx context.Context, gw *Gateway, loadDaily DailyCloseLo
 		volPct := 0.0
 		if lastClose > 0 {
 			volPct = (atr / lastClose) * 100.0
+			if !isDaily {
+				// Scale 30m ATR% to approximate daily range (~13 half-hour bars/day) for daily thresholds.
+				volPct *= 3.6
+			}
 		}
 		gw.SetMarketRegime(mkt, EvaluateMarketRegime(mkt, adx, volPct))
+		// Estimate market crowding percentile from recent volume vs historical median window.
+		if len(bars) >= 15 {
+			latestVol := bars[len(bars)-1].Volume
+			var lower int
+			for _, b := range bars[:len(bars)-1] {
+				if b.Volume <= latestVol {
+					lower++
+				}
+			}
+			pctile := float64(lower) / float64(len(bars)-1) * 100.0
+			gw.SetSectorCrowding(string(mkt), pctile)
+		}
 	}
 }
 
@@ -342,7 +403,7 @@ func StartClosedLoopSchedulers(
 			case now := <-eodTick.C:
 				mu.Lock()
 				for _, mkt := range []market.Market{market.MarketCN, market.MarketHK, market.MarketUS, market.MarketCrypto} {
-					if !isEODWindow(mkt, now) {
+					if !isEODWindow(gw.cal, mkt, now) {
 						continue
 					}
 					dayKey := string(mkt) + ":" + now.In(market.Location(mkt)).Format("2006-01-02")

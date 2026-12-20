@@ -212,11 +212,29 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
   void initState() {
     super.initState();
     _syncClock();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) {
-        setState(_syncClock);
-      }
-    });
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(covariant OrderIntentApprovalSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.intents.isEmpty != widget.intents.isEmpty) {
+      _syncClock();
+      _syncTicker();
+    }
+  }
+
+  void _syncTicker() {
+    if (widget.intents.isNotEmpty && _ticker == null) {
+      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) {
+          setState(_syncClock);
+        }
+      });
+    } else if (widget.intents.isEmpty && _ticker != null) {
+      _ticker?.cancel();
+      _ticker = null;
+    }
   }
 
   void _syncClock() {
@@ -646,6 +664,7 @@ class ForwardWinRateCard extends StatelessWidget {
 
 String formatQuantAccountTitle(QuantAccountInfo acc) => switch (acc.accountId) {
       'cn_shadow' => 'A股影子账本',
+      'cn_qmt' => 'A股 QMT 通道',
       'futu_sim' => '富途港美股共享盘',
       'okx_paper' => 'OKX 加密模拟盘',
       _ => acc.accountId,

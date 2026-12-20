@@ -116,19 +116,6 @@ func NewStrategyRunner(gw *Gateway, interval time.Duration, onIntent func(ledger
 	}
 }
 
-func accountForMarket(mkt market.Market) string {
-	switch mkt {
-	case market.MarketCN:
-		return "cn_shadow"
-	case market.MarketHK, market.MarketUS:
-		return "futu_sim"
-	case market.MarketCrypto:
-		return "okx_paper"
-	default:
-		return "futu_sim"
-	}
-}
-
 func computeRSI(closes []float64, period int) float64 {
 	if len(closes) < period+1 || period <= 0 {
 		return 50
@@ -185,32 +172,32 @@ func evalStrategySignal(strategyID string, sc StrategyContext) (hit bool, reason
 	nearEMA21 := rep.EMA21_5m > 0 && rep.LatestClose >= rep.EMA21_5m*0.985 && rep.LatestClose <= rep.EMA21_5m*1.008
 
 	switch strategyID {
-	case "MultiTFResonanceBreakout", "CryptoElasticTrendV2":
+	case "MultiTFResonanceBreakout", "CryptoElasticTrendV2", "USVolSqueezeBreakout":
 		if !rep.SampleSufficient {
 			return false, "", "等待样本预热"
 		}
 		if rep.Aligned && rep.MicroSetupReady && rep.ADX >= 20 {
 			return true, fmt.Sprintf("%s 多周期放量突破 %d/100 (ADX %.1f)", strategyID, rep.Score, rep.ADX), ""
 		}
-	case "HKUSAdxMomentumSwing":
+	case "HKUSAdxMomentumSwing", "CNETFMomentumRotation":
 		if !rep.SampleSufficient {
 			return false, "", "等待样本预热"
 		}
 		if rep.Aligned && rep.Score >= 70 && rep.ADX >= 22 {
 			return true, fmt.Sprintf("%s 趋势动量 %d/100 (ADX %.1f)", strategyID, rep.Score, rep.ADX), ""
 		}
-	case "CatalystPullbackEMA21", "USSpyMeanReversionDip", "CNLimitUpFirstPullback", "HKLiquiditySweepReclaim":
+	case "AICatalystPullbackAlpha", "USMeanReversionOversold", "CNLimitPullbackRebound":
 		if rep.MacroTrendUp && nearEMA21 && (rsi5 <= 42 || rep.MicroSetupReady) {
 			return true, fmt.Sprintf("%s 回踩EMA21企稳 (RSI %.1f)", strategyID, rsi5), ""
 		}
-	case "CryptoFundingSqueezeReversal":
+	case "CryptoFundingSqueezeWatch":
 		if !sc.HasCryptoFunding {
 			return false, "", "等待资金费率因子"
 		}
 		if sc.CryptoFundingAnnual <= -5.0 && sc.CryptoTakerNetUSD > 0 && rsi5 <= 45 {
 			return true, fmt.Sprintf("%s 负费率轧空 (费率%.1f%% RSI%.1f)", strategyID, sc.CryptoFundingAnnual, rsi5), ""
 		}
-	case "CryptoRangeGridADXLow":
+	case "CryptoGridRangeNeutral":
 		bbLow, hasBB := bollingerLowerBand(sc.Bars5m, 30)
 		if !hasBB {
 			return false, "", "等待布林带样本(30根)"
@@ -225,7 +212,7 @@ func evalStrategySignal(strategyID string, sc StrategyContext) (hit bool, reason
 		if sc.CapitalFlowNet > 0 && rep.Score >= 60 && rep.MicroSetupReady {
 			return true, fmt.Sprintf("%s 资金流共振 (+%.0f)", strategyID, sc.CapitalFlowNet), ""
 		}
-	case "CryptoFirsthandLeadLag", "USPostEarningsDriftPEAD", "USOpeningRangeGapGo":
+	case "USPostEarningsDriftPEAD", "HKEarningsGapFollow":
 		if !sc.HasFirsthandCatalyst {
 			return false, "", "等待一手事件催化"
 		}
@@ -245,12 +232,18 @@ func (r *StrategyRunner) shouldAutoExecute(ctx context.Context, acctID string, i
 	if it.IsEmergencyExit && pol.AutoExecuteEmergencyStop {
 		return true
 	}
-	acc, err := r.gw.ledger.GetAccount(ctx, acctID)
-	isSim := err != nil || acc == nil || !strings.EqualFold(acc.TrdEnv, "REAL")
-	if isSim {
-		return pol.PaperAutoExecute
+	if strings.EqualFold(it.ExpectedTrdEnv, "REAL") {
+		return !pol.RealRequireApproval
 	}
-	return !pol.RealRequireApproval
+	acc, err := r.gw.ledger.GetAccount(ctx, acctID)
+	// Fail CLOSED on DB errors or missing account so a REAL order can never auto-execute by mistake.
+	if err != nil || acc == nil {
+		return false
+	}
+	if strings.EqualFold(acc.TrdEnv, "REAL") {
+		return !pol.RealRequireApproval
+	}
+	return pol.PaperAutoExecute
 }
 
 // strategyMatchesResonance keeps backward-compatible evaluation for tests without external factors.
@@ -317,7 +310,7 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 			ActiveStrategies: len(activeIDs),
 		}
 
-		// Build unique symbol scan list (core presets + open positions in this market).
+		// Build unique symbol scan list (core presets + open positions across ALL accounts in this market).
 		seen := make(map[string]bool)
 		var syms []string
 		for _, s := range presetsByMkt[mkt] {
@@ -326,10 +319,20 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 				syms = append(syms, s)
 			}
 		}
-		for _, p := range posByAcct[acctID] {
-			if p.Market == mkt && !seen[p.Symbol] {
-				seen[p.Symbol] = true
-				syms = append(syms, p.Symbol)
+		var mktAccounts []string
+		mktAcctSeen := make(map[string]bool)
+		for aid, ps := range posByAcct {
+			for _, p := range ps {
+				if p.Market == mkt {
+					if !seen[p.Symbol] {
+						seen[p.Symbol] = true
+						syms = append(syms, p.Symbol)
+					}
+					if !mktAcctSeen[aid] {
+						mktAcctSeen[aid] = true
+						mktAccounts = append(mktAccounts, aid)
+					}
+				}
 			}
 		}
 
@@ -341,7 +344,7 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 		var waitNote string
 		for _, sym := range syms {
 			var ext1d []market.Bar
-			if dailyFn != nil {
+			if dailyFn != nil && inSession && len(activeIDs) > 0 {
 				ext1d = dailyFn(ctx, sym)
 			}
 			rep, err := market.AnalyzeResonanceWithDaily(r.gw.bars, sym, ext1d)
@@ -440,87 +443,101 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 			}
 		}
 
-		// Evaluate exit rules on open positions belonging to this market.
-		if len(posByAcct[acctID]) > 0 {
-			avgADX := 20.0
-			if adxCnt > 0 {
-				avgADX = adxSum / float64(adxCnt)
+		// Evaluate exit rules across ALL accounts holding positions in this market (never orphaned by QMT toggle).
+		avgADX := 20.0
+		if adxCnt > 0 {
+			avgADX = adxSum / float64(adxCnt)
+		}
+		for _, exitAcctID := range mktAccounts {
+			acctPositions := posByAcct[exitAcctID]
+			if len(acctPositions) == 0 {
+				continue
 			}
 			r.mu.RLock()
-			hwSnap := make(map[string]float64, len(posByAcct[acctID]))
-			for _, p := range posByAcct[acctID] {
+			hwSnap := make(map[string]float64, len(acctPositions))
+			for _, p := range acctPositions {
 				if p.Market == mkt {
-					hwSnap[p.Symbol] = r.highWater[acctID+"|"+p.Symbol]
+					hwSnap[p.Symbol] = r.highWater[exitAcctID+"|"+p.Symbol]
 				}
 			}
 			r.mu.RUnlock()
 
-			decisions, err := r.gw.EvaluateExits(ctx, acctID, prices, hwSnap, avgADX)
-			if err == nil {
-				for _, dec := range decisions {
-					if !dec.ShouldExit {
+			decisions, err := r.gw.EvaluateExits(ctx, exitAcctID, prices, hwSnap, avgADX)
+			if err != nil {
+				continue
+			}
+			for _, dec := range decisions {
+				if !dec.ShouldExit {
+					continue
+				}
+				key := exitAcctID + "|" + dec.Symbol
+				pos, ok := openPos[key]
+				if !ok || pos.Market != mkt || pendingSell[key] {
+					continue
+				}
+				isEmergency := dec.Reason == "STOP_LOSS"
+				if !inSession && !isEmergency {
+					continue
+				}
+				latestBar, hasBar := r.gw.bars.LatestBar(dec.Symbol)
+				sellBarKey := exitAcctID + "|" + dec.Symbol + "|SELL"
+				if hasBar && latestBar.CloseTimeMS > 0 {
+					r.mu.RLock()
+					lastSellMS := r.lastProposedBarMS[sellBarKey]
+					r.mu.RUnlock()
+					if lastSellMS >= latestBar.CloseTimeMS {
 						continue
 					}
-					key := acctID + "|" + dec.Symbol
-					pos, ok := openPos[key]
-					if !ok || pos.Market != mkt || pendingSell[key] {
-						continue
-					}
-					isEmergency := dec.Reason == "STOP_LOSS"
-					if !inSession && !isEmergency {
-						continue
-					}
-					latestBar, hasBar := r.gw.bars.LatestBar(dec.Symbol)
-					sellBarKey := acctID + "|" + dec.Symbol + "|SELL"
-					if hasBar && latestBar.CloseTimeMS > 0 {
-						r.mu.RLock()
-						lastSellMS := r.lastProposedBarMS[sellBarKey]
-						r.mu.RUnlock()
-						if lastSellMS >= latestBar.CloseTimeMS {
-							continue
+				}
+				px := prices[dec.Symbol]
+				if px <= 0 {
+					continue
+				}
+				it, perr := r.gw.ProposeIntent(ctx, ProposeRequest{
+					AccountID:       exitAcctID,
+					Symbol:          dec.Symbol,
+					Side:            "SELL",
+					Qty:             pos.Qty,
+					RefPrice:        px,
+					Rationale:       fmt.Sprintf("[策略退场] %s: %s", dec.Reason, dec.Detail),
+					IsEmergencyExit: isEmergency,
+					AllowOfflineSim: false,
+				})
+				if perr != nil {
+					continue
+				}
+				if r.shouldAutoExecute(ctx, exitAcctID, it) {
+					filled, aerr := r.gw.ApproveIntent(ctx, it.IntentID, 0, "strategy-runner-auto")
+					if aerr != nil {
+						// Do not advance lastProposedBarMS on failed emergency exit so next scan retries immediately.
+						if curIt, gerr := r.gw.ledger.GetOrderIntent(ctx, it.IntentID); gerr == nil && curIt != nil && curIt.Status == "PENDING" {
+							_, _ = r.gw.RejectIntent(ctx, it.IntentID, fmt.Sprintf("auto-exec retry: %v", aerr), "strategy-runner-auto")
+						}
+						notes = append(notes, fmt.Sprintf("%s 自动退场拦截(%v)", dec.Symbol, aerr))
+					} else {
+						if hasBar && latestBar.CloseTimeMS > 0 {
+							r.mu.Lock()
+							r.lastProposedBarMS[sellBarKey] = latestBar.CloseTimeMS
+							r.mu.Unlock()
+						}
+						stat.ExitsGenerated++
+						notes = append(notes, fmt.Sprintf("自动退场 %s(%s)", dec.Symbol, dec.Reason))
+						if r.onIntent != nil {
+							r.onIntent(filled)
 						}
 					}
-					px := prices[dec.Symbol]
-					if px <= 0 {
-						continue
-					}
-					it, perr := r.gw.ProposeIntent(ctx, ProposeRequest{
-						AccountID:       acctID,
-						Symbol:          dec.Symbol,
-						Side:            "SELL",
-						Qty:             pos.Qty,
-						RefPrice:        px,
-						Rationale:       fmt.Sprintf("[策略退场] %s: %s", dec.Reason, dec.Detail),
-						IsEmergencyExit: isEmergency,
-						AllowOfflineSim: false,
-					})
-					if perr != nil {
-						continue
-					}
-					if hasBar && latestBar.CloseTimeMS > 0 {
-						r.mu.Lock()
-						r.lastProposedBarMS[sellBarKey] = latestBar.CloseTimeMS
-						r.mu.Unlock()
-					}
-					if r.shouldAutoExecute(ctx, acctID, it) {
-						filled, aerr := r.gw.ApproveIntent(ctx, it.IntentID, 0, "strategy-runner-auto")
-						if aerr != nil {
-							notes = append(notes, fmt.Sprintf("%s 自动退场拦截(%v)", dec.Symbol, aerr))
-						} else {
-							stat.ExitsGenerated++
-							notes = append(notes, fmt.Sprintf("自动退场 %s(%s)", dec.Symbol, dec.Reason))
-							if r.onIntent != nil {
-								r.onIntent(filled)
-							}
-						}
-						continue
-					}
-					pendingSell[key] = true
-					stat.ExitsGenerated++
-					notes = append(notes, fmt.Sprintf("拟卖 %s(%s)", dec.Symbol, dec.Reason))
-					if r.onIntent != nil {
-						r.onIntent(it)
-					}
+					continue
+				}
+				if hasBar && latestBar.CloseTimeMS > 0 {
+					r.mu.Lock()
+					r.lastProposedBarMS[sellBarKey] = latestBar.CloseTimeMS
+					r.mu.Unlock()
+				}
+				pendingSell[key] = true
+				stat.ExitsGenerated++
+				notes = append(notes, fmt.Sprintf("拟卖 %s(%s)", dec.Symbol, dec.Reason))
+				if r.onIntent != nil {
+					r.onIntent(it)
 				}
 			}
 		}

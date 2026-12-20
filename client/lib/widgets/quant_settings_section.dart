@@ -43,17 +43,25 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
   @override
   void initState() {
     super.initState();
-    unawaited(widget.capital.ensureQuantLoaded());
-    unawaited(widget.capital.loadQuantConnectors().catchError((_) => const <QuantConnectorSummary>[]));
-    if (widget.store.stockWatchlist.isEmpty && !widget.store.loadingStockWatchlist) {
-      unawaited(widget.store.loadStockWatchlist());
-    }
+    widget.capital.addListener(_onCapitalChanged);
+    _syncControllers(widget.capital.quantData?.policy);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(widget.capital.ensureQuantLoaded());
+      unawaited(widget.capital.loadQuantConnectors().catchError((_) => const <QuantConnectorSummary>[]));
+      if (widget.store.stockWatchlist.isEmpty && !widget.store.loadingStockWatchlist) {
+        unawaited(widget.store.loadStockWatchlist());
+      }
+    });
+  }
+
+  void _onCapitalChanged() {
     _syncControllers(widget.capital.quantData?.policy);
   }
 
   void _syncControllers(QuantRiskPolicy? pol) {
     if (pol == null) return;
-    if (_syncedUpdatedAt == pol.updatedAt && _maxTradesCtrl.text.isNotEmpty) return;
+    if (_syncedUpdatedAt == pol.updatedAt) return;
     _syncedUpdatedAt = pol.updatedAt;
     _maxTradesCtrl.text = pol.maxOpenTrades.toString();
     _maxStakeCtrl.text = pol.maxStakeUsd.toStringAsFixed(0);
@@ -64,6 +72,7 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
 
   @override
   void dispose() {
+    widget.capital.removeListener(_onCapitalChanged);
     _maxTradesCtrl.dispose();
     _maxStakeCtrl.dispose();
     _maxDailyLossCtrl.dispose();
@@ -164,8 +173,10 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
     return ListenableBuilder(
       listenable: Listenable.merge([widget.capital, widget.store]),
       builder: (context, _) {
-        final pol = widget.capital.quantData?.policy ?? const QuantRiskPolicy();
-        _syncControllers(widget.capital.quantData?.policy);
+        final loadedPol = widget.capital.quantData?.policy;
+        final pol = loadedPol ?? const QuantRiskPolicy();
+        final polReady = loadedPol != null;
+        final controlsDisabled = _savingRisk || !polReady;
 
         final watchByMkt = <String, List<StockWatchItem>>{};
         for (final it in widget.store.stockWatchlist) {
@@ -178,12 +189,28 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
           icon: Icons.bolt_rounded,
           child: Column(
             children: [
+              if (!polReady)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          widget.capital.error ?? '正在加载服务端风控策略，加载完成前暂禁修改',
+                          style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('模拟盘自动执行', style: TextStyle(fontSize: 13)),
                 subtitle: const Text('模拟盘/Paper 策略信号直接自动成交，不弹人工审批', style: TextStyle(fontSize: 11.5)),
                 value: pol.paperAutoExecute,
-                onChanged: _savingRisk
+                onChanged: controlsDisabled
                     ? null
                     : (v) => _updatePolicy(
                           pol.copyWith(paperAutoExecute: v),
@@ -195,7 +222,7 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
                 title: const Text('硬止损自动执行', style: TextStyle(fontSize: 13)),
                 subtitle: const Text('触及硬止损自动平仓，防止 TTL 过期扛单死锁', style: TextStyle(fontSize: 11.5)),
                 value: pol.autoExecuteEmergencyStop,
-                onChanged: _savingRisk
+                onChanged: controlsDisabled
                     ? null
                     : (v) => _updatePolicy(
                           pol.copyWith(autoExecuteEmergencyStop: v),
@@ -207,7 +234,7 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
                 title: const Text('实盘人工审批确认', style: TextStyle(fontSize: 13)),
                 subtitle: const Text('实盘 (REAL) 普通开平仓必须走 5 分钟 TTL 人工审批', style: TextStyle(fontSize: 11.5)),
                 value: pol.realRequireApproval,
-                onChanged: _savingRisk
+                onChanged: controlsDisabled
                     ? null
                     : (v) => _updatePolicy(
                           pol.copyWith(realRequireApproval: v),
@@ -219,7 +246,7 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
                 title: const Text('仅模拟盘总锁 (Dry-Run Only)', style: TextStyle(fontSize: 13)),
                 subtitle: const Text('开启时全局禁止任何实盘下单', style: TextStyle(fontSize: 11.5)),
                 value: pol.dryRunOnly,
-                onChanged: _savingRisk ? null : (v) => _confirmToggleDryRun(pol, v),
+                onChanged: controlsDisabled ? null : (v) => _confirmToggleDryRun(pol, v),
               ),
             ],
           ),
@@ -282,10 +309,10 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
                     ? WinButton(
                         variant: WinButtonVariant.accent,
                         label: _savingRisk ? '保存中…' : '保存风控参数',
-                        onPressed: _savingRisk ? null : () => _saveGuardrails(pol),
+                        onPressed: controlsDisabled ? null : () => _saveGuardrails(pol),
                       )
                     : FilledButton(
-                        onPressed: _savingRisk ? null : () => _saveGuardrails(pol),
+                        onPressed: controlsDisabled ? null : () => _saveGuardrails(pol),
                         child: Text(_savingRisk ? '保存中…' : '保存风控参数'),
                       ),
               ),
@@ -309,12 +336,17 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
                 api: widget.store.api,
                 isDesktop: widget.isDesktop,
                 onConfirmAdd: (verified) async {
-                  final item = await widget.store.addStockWatchItem(
-                    symbol: verified.code,
-                    market: verified.market.toLowerCase(),
-                    name: verified.name,
-                  );
-                  widget.onShowToast('已加入自选：${item.marketLabel} ${item.symbol}');
+                  try {
+                    final item = await widget.store.addStockWatchItem(
+                      symbol: verified.code,
+                      market: verified.market.toLowerCase(),
+                      name: verified.name,
+                    );
+                    if (mounted) widget.onShowToast('已加入自选：${item.marketLabel} ${item.symbol}');
+                  } catch (e) {
+                    if (mounted) widget.onShowToast('加入自选失败：$e');
+                    rethrow;
+                  }
                 },
               ),
               const SizedBox(height: 10),
@@ -341,8 +373,12 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
                           style: TextStyle(fontSize: 11.5, color: t.textPrimary),
                         ),
                         onDeleted: () async {
-                          await widget.store.deleteStockWatchItem(market: it.market, symbol: it.symbol);
-                          widget.onShowToast('已移除 ${it.symbol}');
+                          try {
+                            await widget.store.deleteStockWatchItem(market: it.market, symbol: it.symbol);
+                            if (mounted) widget.onShowToast('已移除 ${it.symbol}');
+                          } catch (e) {
+                            if (mounted) widget.onShowToast('移除失败：$e');
+                          }
                         },
                       );
                     }).toList(),

@@ -87,14 +87,20 @@ class _SettingsViewState extends State<SettingsView> {
     _twitterCapCtrl = TextEditingController(text: _fmtBudgetInput(widget.store.budgetTwitterCapUsd));
     _syncedMonthlyCap = widget.store.budgetMonthlyCapUsd;
     _syncedTwitterCap = widget.store.budgetTwitterCapUsd;
+    if (widget.store.consumeRequestedSettingsSection() == 'quant') {
+      _activeSection = _SettingsSectionId.quant;
+    }
     widget.store.addListener(_consumeRequestedSection);
-    _consumeRequestedSection();
   }
 
   void _consumeRequestedSection() {
     final req = widget.store.consumeRequestedSettingsSection();
     if (req == 'quant' && mounted && _activeSection != _SettingsSectionId.quant) {
-      _selectSection(_SettingsSectionId.quant);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _activeSection != _SettingsSectionId.quant) {
+          _selectSection(_SettingsSectionId.quant);
+        }
+      });
     }
   }
 
@@ -1156,27 +1162,36 @@ class _SettingsViewState extends State<SettingsView> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Icon(Icons.view_carousel_outlined, size: 17, color: t.accent),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  '移动端底部导航栏自定义',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: t.wSemiBold,
-                    fontVariations: t.varSemiBold,
-                    color: t.textPrimary,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.view_carousel_outlined, size: 17, color: t.accent),
+                  const SizedBox(width: 7),
+                  Text(
+                    '移动端底部导航栏自定义',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: t.wSemiBold,
+                      fontVariations: t.varSemiBold,
+                      color: t.textPrimary,
+                    ),
                   ),
-                ),
+                ],
               ),
               Text(
                 '已选 ${vis.length} / ${AppNavTab.values.length}',
                 style: TextStyle(fontSize: 11.5, color: t.textSecondary),
               ),
-              const SizedBox(width: 8),
               TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                ),
                 onPressed: () => store.resetMobileVisibleTabs(),
                 child: const Text('恢复默认（5项）'),
               ),
