@@ -189,6 +189,7 @@ class OrderIntentApprovalSection extends StatefulWidget {
     required this.onApprove,
     required this.onReject,
     this.paperAutoExecute = true,
+    this.symbolNames = const {},
     this.nowUnixProvider,
   });
 
@@ -196,6 +197,7 @@ class OrderIntentApprovalSection extends StatefulWidget {
   final bool busy;
   final bool isDesktop;
   final bool paperAutoExecute;
+  final Map<String, String> symbolNames;
   final void Function(QuantOrderIntent intent) onApprove;
   final void Function(QuantOrderIntent intent) onReject;
   final int Function()? nowUnixProvider;
@@ -329,7 +331,7 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            '${it.symbol} (${it.accountId})',
+                            '${formatQuantSymbolLabel(it.symbol, widget.symbolNames)} (${it.accountId})',
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: t.wSemiBold,
@@ -679,6 +681,7 @@ class QuantPositionsCard extends StatelessWidget {
     required this.isDesktop,
     required this.onSelectPosition,
     required this.onProposeClose,
+    this.symbolNames = const {},
   });
 
   final List<QuantPositionInfo> positions;
@@ -686,6 +689,7 @@ class QuantPositionsCard extends StatelessWidget {
   final bool isDesktop;
   final ValueChanged<QuantPositionInfo> onSelectPosition;
   final Future<void> Function(QuantPositionInfo pos, double sellPrice, double qty) onProposeClose;
+  final Map<String, String> symbolNames;
 
   String _fmtPx(double p) => p < 1 ? p.toStringAsFixed(4) : p.toStringAsFixed(2);
 
@@ -807,7 +811,7 @@ class QuantPositionsCard extends StatelessWidget {
                         InkWell(
                           onTap: () => onSelectPosition(p),
                           child: Text(
-                            p.symbol,
+                            formatQuantSymbolLabel(p.symbol, symbolNames),
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: t.wSemiBold,
@@ -995,9 +999,11 @@ class QuantRecentOrdersCard extends StatelessWidget {
   const QuantRecentOrdersCard({
     super.key,
     required this.intents,
+    this.symbolNames = const {},
   });
 
   final List<QuantOrderIntent> intents;
+  final Map<String, String> symbolNames;
 
   String _statusLabel(String st) => switch (st.toUpperCase()) {
         'FILLED' => '已成交',
@@ -1072,7 +1078,7 @@ class QuantRecentOrdersCard extends StatelessWidget {
                         children: [
                           Text(_fmtTime(it.createdAt), style: TextStyle(fontSize: 11, color: t.textTertiary)),
                           Text(
-                            it.symbol,
+                            formatQuantSymbolLabel(it.symbol, symbolNames),
                             style: TextStyle(fontSize: 12, fontWeight: t.wSemiBold, color: t.textPrimary),
                           ),
                           CapitalBadge(

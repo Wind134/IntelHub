@@ -79,11 +79,11 @@ void main() {
     expect(find.textContaining('60.37'), findsWidgets);
     // Sample insufficiency warning must be displayed for matching SOL resonance card.
     expect(find.textContaining('30m 样本不足(9/21)'), findsOneWidget);
-    // Only current-market watchlist chip should appear with ★ prefix.
-    expect(find.text('★ CRYPTO:DOGE/USDT'), findsOneWidget);
-    expect(find.text('★ CN:600519.SH'), findsNothing);
+    // Only current-market watchlist chip should appear with ★ prefix and compact real-name format.
+    expect(find.text('★ DOGE/USDT'), findsOneWidget);
+    expect(find.textContaining('600519'), findsNothing);
 
-    await tester.tap(find.text('★ CRYPTO:DOGE/USDT'));
+    await tester.tap(find.text('★ DOGE/USDT'));
     await tester.pump();
     expect(selected, 'CRYPTO:DOGE/USDT');
     expect(tester.takeException(), isNull);
@@ -252,11 +252,20 @@ void main() {
     expect(find.text('历史'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
-    // Hide archive and jump straight into archive tab -> capsule index is -1 safely without crash.
+    // Hide archive and jump straight into archive tab -> hidden-tab return/restore banner renders safely.
     await store.setMobileTabVisible(AppNavTab.archive, false);
     store.setNavIndex(AppNavTab.archive.index);
     await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('「历史库」已在底栏隐藏'), findsOneWidget);
+    expect(find.text('恢复显示'), findsOneWidget);
+    expect(find.text('返回'), findsOneWidget);
     expect(tester.takeException(), isNull);
+
+    // Tapping '恢复显示' puts archive back on the mobile bottom bar and hides the banner.
+    await tester.tap(find.text('恢复显示'));
+    await tester.pump();
+    expect(store.visibleMobileTabs.contains(AppNavTab.archive), isTrue);
+    expect(find.text('「历史库」已在底栏隐藏'), findsNothing);
 
     // Guardrail: settings cannot be hidden and min 2 tabs enforced.
     await store.setMobileTabVisible(AppNavTab.settings, false);
@@ -351,5 +360,17 @@ void main() {
     await tester.pump();
     expect(find.textContaining('腾讯控股'), findsNothing);
     expect(find.text('确认加入自选'), findsNothing);
+  });
+
+  test('formatQuantSymbolLabel formats real names with compact ticker codes', () {
+    const names = {
+      'US:AAPL.US': 'Apple',
+      'CN:600519.SH': '贵州茅台',
+      'CRYPTO:SOL/USDT': 'Solana',
+    };
+    expect(formatQuantSymbolLabel('US:AAPL.US', names), 'Apple (AAPL)');
+    expect(formatQuantSymbolLabel('CN:600519.SH', names), '贵州茅台 (600519)');
+    expect(formatQuantSymbolLabel('CRYPTO:SOL/USDT', names, withStar: true), '★ Solana (SOL/USDT)');
+    expect(formatQuantSymbolLabel('US:MSFT.US', names), 'MSFT');
   });
 }

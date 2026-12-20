@@ -223,14 +223,12 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
     final visibleTabs = store.visibleMobileTabs;
     final visibleIdx = _visibleIdxFor(_navIndex, visibleTabs);
 
-    return Scaffold(
-      backgroundColor: t.micaBg,
-      body: _OpaqueSlideTabStack(
-        index: _navIndex,
-        fromIndex: _fromIndex,
-        animation: _tabAnimCtrl,
-        reducedMotion: _reducedMotion,
-        children: [
+    final tabStack = _OpaqueSlideTabStack(
+      index: _navIndex,
+      fromIndex: _fromIndex,
+      animation: _tabAnimCtrl,
+      reducedMotion: _reducedMotion,
+      children: [
           _ActiveAwareTabPane(
             store: store,
             tabIndex: 0,
@@ -304,8 +302,64 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
               onShowToast: _showMessage,
             ),
           ),
-        ],
-      ),
+      ],
+    );
+    final activeTab = (_navIndex >= 0 && _navIndex < AppNavTab.values.length)
+        ? AppNavTab.values[_navIndex]
+        : AppNavTab.intel;
+
+    return Scaffold(
+      backgroundColor: t.micaBg,
+      body: visibleIdx < 0
+          ? Column(
+              children: [
+                Material(
+                  color: t.accentSoft,
+                  child: SafeArea(
+                    bottom: false,
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        border: Border(bottom: BorderSide(color: t.borderSubtle)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.visibility_off_outlined, size: 15, color: t.accent),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '「${activeTab.label}」已在底栏隐藏',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: t.textPrimary),
+                            ),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: () => unawaited(store.setMobileTabVisible(activeTab, true)),
+                            child: const Text('恢复显示', style: TextStyle(fontSize: 12)),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                            ),
+                            onPressed: () => _onTabTapped(visibleTabs.first.index),
+                            child: const Text('返回', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(child: tabStack),
+              ],
+            )
+          : tabStack,
       bottomNavigationBar: RepaintBoundary(
         child: ListenableBuilder(
           listenable: store.capital,

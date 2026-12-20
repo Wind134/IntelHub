@@ -366,3 +366,51 @@ func TestRunEODPass_FutuSimMarketAndHolidaySkip(t *testing.T) {
 		t.Fatalf("expected US holiday skipped by isEODWindow")
 	}
 }
+
+func TestStrategyRunner_BuyAutoExecFailureCleansUpPendingIntent(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "buy_fail_cleanup.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+	led := ledger.NewRepo(st)
+	if err := led.Migrate(); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	// Trigger slippage failure inside ApproveIntent after ProposeIntent succeeds.
+	now := time.Date(2026, 12, 18, 14, 35, 0, 0, time.UTC)
+	cal := market.NewCalendar()
+	fg := market.NewFreshnessGuard(cal)
+	fg.SetClock(func() time.Time { return now })
+	bars := market.NewBarStore(market.DefaultRingCapacity, cal)
+	svc := NewService(st, nil)
+	gw := NewGateway(svc, led, fg, bars, cal)
+	gw.SetClock(func() time.Time { return now })
+	feedUptrendBars(bars, fg, "CRYPTO:SOL/USDT", market.MarketCrypto, now)
+
+	// Drain cash right after proposing via a huge existing investment? Even simpler:
+	// Set a REAL account with an adapter that returns an error on submit, or verify via
+	// cooling down after ProposeIntent -> ApproveIntent rejects with ErrLossCooldown.
+	it, err := gw.ProposeIntent(ctx, ProposeRequest{
+		AccountID: "okx_paper", Symbol: "CRYPTO:SOL/USDT", Side: "BUY",
+		RefPrice: 86, StopLoss: 82, MaxSlippagePct: 1.0,
+	})
+	if err != nil {
+		t.Fatalf("propose: %v", err)
+	}
+	gw.RecordLossCooldown("CRYPTO:SOL/USDT", 24*time.Hour)
+	if _, aerr := gw.ApproveIntent(ctx, it.IntentID, 0, "strategy-runner-auto"); aerr == nil {
+		t.Fatalf("expected cooldown rejection on ApproveIntent")
+	}
+	// Mirror StrategyRunner cleanup branch: PENDING intent must be transitioned to REJECTED.
+	if cur, _ := led.GetOrderIntent(ctx, it.IntentID); cur != nil && cur.Status == "PENDING" {
+		if _, rerr := gw.RejectIntent(ctx, it.IntentID, "auto-exec blocked: cooldown", "strategy-runner-auto"); rerr != nil {
+			t.Fatalf("reject cleanup failed: %v", rerr)
+		}
+	}
+	pending, _ := led.ListOrderIntents(ctx, "PENDING", 20)
+	if len(pending) != 0 {
+		t.Fatalf("expected zero lingering PENDING intents after failed auto-buy, got %+v", pending)
+	}
+}

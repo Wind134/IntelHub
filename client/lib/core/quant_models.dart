@@ -1,3 +1,27 @@
+/// Formats a canonical quant ticker (e.g. `US:AAPL.US`) into `Apple (AAPL)` when a real name is known.
+String formatQuantSymbolLabel(
+  String sym,
+  Map<String, String> symbolNames, {
+  bool withStar = false,
+}) {
+  final raw = sym.trim();
+  var code = raw;
+  final colon = code.indexOf(':');
+  if (colon >= 0 && colon + 1 < code.length) code = code.substring(colon + 1);
+  for (final suffix in const ['.SH', '.SZ', '.BJ', '.HK', '.US']) {
+    if (code.toUpperCase().endsWith(suffix)) {
+      code = code.substring(0, code.length - suffix.length);
+      break;
+    }
+  }
+  final name = symbolNames[raw.toUpperCase()]?.trim() ?? '';
+  final prefix = withStar ? '★ ' : '';
+  if (name.isNotEmpty && name.toUpperCase() != code.toUpperCase()) {
+    return '$prefix$name ($code)';
+  }
+  return '$prefix$code';
+}
+
 class QuantRiskPolicy {
   final bool dryRunOnly;
   final bool killSwitchActive;
