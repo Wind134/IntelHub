@@ -12,7 +12,6 @@ import '../state/workspace_store.dart';
 import 'capital_cn_tab.dart';
 import 'capital_crypto_tab.dart';
 import 'capital_hk_tab.dart';
-import 'capital_quant_tab.dart';
 import 'capital_us_tab.dart';
 import 'capital_watchlist_tab.dart';
 import '../widgets/sliding_category_bar.dart';
@@ -225,13 +224,6 @@ class _CapitalViewState extends State<CapitalView> {
                         capital: cap,
                         isDesktop: widget.isDesktop,
                         onShowToast: widget.onShowToast,
-                      ),
-                    CapitalMarketTab.quant => CapitalQuantTab(
-                        capital: cap,
-                        isDesktop: widget.isDesktop,
-                        onShowToast: widget.onShowToast,
-                        isIntentNotified: widget.store.hasNotifiedQuantIntent,
-                        onMarkIntentNotified: widget.store.markQuantIntentNotified,
                       ),
                     CapitalMarketTab.watchlist => CapitalWatchlistTab(
                         capital: cap,

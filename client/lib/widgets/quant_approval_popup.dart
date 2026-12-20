@@ -24,6 +24,7 @@ Future<void> showQuantIntentApprovalPopup({
   int Function()? nowUnixProvider,
 }) async {
   if (intent.intentId.trim().isEmpty) return;
+  if (intent.status.toUpperCase() != 'PENDING') return;
   if (_activeApprovalIntentId == intent.intentId) return;
   if (_activeApprovalIntentId != null) {
     onShowToast('新增待审批下单：${intent.symbol}，请稍后在量化页处理');

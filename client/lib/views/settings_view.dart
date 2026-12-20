@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/ai_usage_card.dart';
 import '../core/fluid_motion.dart';
+import '../core/quant_models.dart';
 import '../core/updater.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
@@ -13,8 +14,10 @@ import '../mobile/m3_sheets.dart';
 import '../platform/fcm_service.dart';
 import '../platform/font_service.dart';
 import '../platform/native_notifier.dart';
+import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import '../widgets/ota_update_dialog.dart';
+import '../widgets/quant_settings_section.dart';
 import '../widgets/stock_watchlist_dialog.dart';
 
 enum _SettingsSectionId {
@@ -22,6 +25,7 @@ enum _SettingsSectionId {
   account('账号与节点', '登录会话与服务端地址', Icons.dns_outlined, Icons.dns_rounded),
   notifications('推送与提醒', '本机弹窗、免打扰与全局策略', Icons.notifications_none_rounded, Icons.notifications_rounded),
   ai('AI 模型与用量', '三槽位模型路由与额度账本', Icons.auto_awesome_outlined, Icons.auto_awesome_rounded),
+  quant('量化交易', '执行模式、风控护栏、自选标的与通道', Icons.candlestick_chart_outlined, Icons.candlestick_chart_rounded),
   about('关于与更新', '版本信息与无缝 OTA 升级', Icons.system_update_outlined, Icons.system_update_rounded);
 
   const _SettingsSectionId(this.title, this.subtitle, this.icon, this.activeIcon);
@@ -38,11 +42,13 @@ class SettingsView extends StatefulWidget {
   const SettingsView({
     super.key,
     required this.store,
+    this.capital,
     required this.isDesktop,
     required this.onShowToast,
   });
 
   final IntelWorkspaceStore store;
+  final CapitalStore? capital;
   final bool isDesktop;
   final void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast;
 
@@ -81,6 +87,15 @@ class _SettingsViewState extends State<SettingsView> {
     _twitterCapCtrl = TextEditingController(text: _fmtBudgetInput(widget.store.budgetTwitterCapUsd));
     _syncedMonthlyCap = widget.store.budgetMonthlyCapUsd;
     _syncedTwitterCap = widget.store.budgetTwitterCapUsd;
+    widget.store.addListener(_consumeRequestedSection);
+    _consumeRequestedSection();
+  }
+
+  void _consumeRequestedSection() {
+    final req = widget.store.consumeRequestedSettingsSection();
+    if (req == 'quant' && mounted && _activeSection != _SettingsSectionId.quant) {
+      _selectSection(_SettingsSectionId.quant);
+    }
   }
 
   static String _fmtBudgetInput(double v) {
@@ -101,6 +116,7 @@ class _SettingsViewState extends State<SettingsView> {
 
   @override
   void dispose() {
+    widget.store.removeListener(_consumeRequestedSection);
     _scrollCtrl.dispose();
     _urlCtrl.dispose();
     _tokenCtrl.dispose();
@@ -122,6 +138,11 @@ class _SettingsViewState extends State<SettingsView> {
       widget.store.loadOverview();
     } else if (section == _SettingsSectionId.notifications) {
       widget.store.loadNotificationPolicy();
+    } else if (section == _SettingsSectionId.quant) {
+      final cap = widget.capital ?? widget.store.capital;
+      unawaited(cap.loadQuantConnectors().catchError((_) => const <QuantConnectorSummary>[]));
+      unawaited(cap.refreshQuantSilent());
+      unawaited(widget.store.loadStockWatchlist());
     }
   }
 
@@ -846,7 +867,10 @@ class _SettingsViewState extends State<SettingsView> {
             child: ListView(
               controller: _scrollCtrl,
               padding: const EdgeInsets.fromLTRB(16, 6, 16, 32),
-              children: _buildMobileActiveSection(t, store),
+              children: [
+                if (store.hiddenMobileTabs.isNotEmpty) _buildHiddenTabsQuickCard(t, store),
+                ..._buildMobileActiveSection(t, store),
+              ],
             ),
           ),
         ],
@@ -890,6 +914,15 @@ class _SettingsViewState extends State<SettingsView> {
         return _desktopNotifications(t, store);
       case _SettingsSectionId.ai:
         return _desktopAiModels(t, store);
+      case _SettingsSectionId.quant:
+        return [
+          QuantSettingsSection(
+            store: store,
+            capital: widget.capital ?? store.capital,
+            isDesktop: true,
+            onShowToast: widget.onShowToast,
+          ),
+        ];
       case _SettingsSectionId.about:
         return _desktopAbout(t);
     }
@@ -1070,7 +1103,126 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
       ),
+      _buildMobileNavBarCustomizer(t, store, isDesktop: true),
+      const SizedBox(height: 12),
     ];
+  }
+
+  Widget _buildHiddenTabsQuickCard(IntelDesignTokens t, IntelWorkspaceStore store) {
+    final hidden = store.hiddenMobileTabs;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: t.cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '已隐藏页面快捷入口',
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.textSecondary),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: hidden.map((tab) {
+              return ActionChip(
+                avatar: Icon(tab.icon, size: 16, color: t.accent),
+                label: Text(tab.label),
+                onPressed: () => store.setNavIndex(tab.index),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileNavBarCustomizer(IntelDesignTokens t, IntelWorkspaceStore store, {required bool isDesktop}) {
+    final vis = store.visibleMobileTabs;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: t.cardBg,
+        borderRadius: BorderRadius.circular(isDesktop ? 8 : 14),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+          Row(
+            children: [
+              Icon(Icons.view_carousel_outlined, size: 17, color: t.accent),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  '移动端底部导航栏自定义',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: t.wSemiBold,
+                    fontVariations: t.varSemiBold,
+                    color: t.textPrimary,
+                  ),
+                ),
+              ),
+              Text(
+                '已选 ${vis.length} / ${AppNavTab.values.length}',
+                style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+              ),
+              const SizedBox(width: 8),
+              TextButton(
+                onPressed: () => store.resetMobileVisibleTabs(),
+                child: const Text('恢复默认（5项）'),
+              ),
+            ],
+          ),
+          Text(
+            '勾选要在手机底部导航栏展示的一级页面（最少 2 项，「系统」常驻不可隐藏）；隐藏页仍可从「系统」页顶部快捷打开。',
+            style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+          ),
+          const SizedBox(height: 6),
+          for (final tab in AppNavTab.values)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              secondary: Icon(tab.icon, size: 18, color: t.textSecondary),
+              title: Row(
+                children: [
+                  Text(tab.label, style: const TextStyle(fontSize: 13)),
+                  if (tab == AppNavTab.settings) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: t.chipBg,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text('常驻', style: TextStyle(fontSize: 10.5, color: t.textSecondary)),
+                    ),
+                  ],
+                ],
+              ),
+              value: vis.contains(tab),
+              onChanged: tab == AppNavTab.settings
+                  ? null
+                  : (v) {
+                      if (!v && vis.length <= 2) {
+                        widget.onShowToast('底部导航栏至少保留 2 个页面');
+                        return;
+                      }
+                      unawaited(store.setMobileTabVisible(tab, v));
+                    },
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   List<Widget> _desktopAccount(IntelDesignTokens t, IntelWorkspaceStore store) {
@@ -2297,6 +2449,18 @@ class _SettingsViewState extends State<SettingsView> {
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          _buildMobileNavBarCustomizer(t, store, isDesktop: false),
+        ];
+
+      case _SettingsSectionId.quant:
+        return [
+          QuantSettingsSection(
+            store: store,
+            capital: widget.capital ?? store.capital,
+            isDesktop: false,
+            onShowToast: widget.onShowToast,
+          ),
         ];
 
       case _SettingsSectionId.account:
@@ -2901,19 +3065,22 @@ class _MobileSettingsCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: t.borderSubtle),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: 17, color: t.accent),
-              const SizedBox(width: 8),
-              Text(title, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
-            ],
-          ),
-          const SizedBox(height: 12),
-          ...children,
-        ],
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 17, color: t.accent),
+                const SizedBox(width: 8),
+                Text(title, style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...children,
+          ],
+        ),
       ),
     );
   }

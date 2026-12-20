@@ -375,8 +375,8 @@ func isAllDigits(s string) bool {
 	return true
 }
 
-// NormalizeStockSymbol canonicalizes an equity ticker into (market, symbol).
-// Auto-detects "cn" (6 digits / .SH/.SZ/.BJ), "hk" (<=5 digits / .HK), or "us" otherwise.
+// NormalizeStockSymbol canonicalizes an equity or crypto ticker into (market, symbol).
+// Auto-detects "cn" (6 digits / .SH/.SZ/.BJ), "hk" (<=5 digits / .HK), "crypto" (contains "/" or "-USDT"), or "us" otherwise.
 func NormalizeStockSymbol(market, raw string) (string, string) {
 	s := strings.ToUpper(strings.TrimSpace(raw))
 	if s == "" {
@@ -384,7 +384,10 @@ func NormalizeStockSymbol(market, raw string) (string, string) {
 	}
 	m := strings.ToLower(strings.TrimSpace(market))
 
-	if strings.HasSuffix(s, ".HK") {
+	if strings.HasPrefix(s, "CRYPTO:") {
+		m = "crypto"
+		s = strings.TrimPrefix(s, "CRYPTO:")
+	} else if strings.HasSuffix(s, ".HK") {
 		m = "hk"
 		s = strings.TrimSuffix(s, ".HK")
 	} else if strings.HasSuffix(s, ".SH") || strings.HasSuffix(s, ".SZ") || strings.HasSuffix(s, ".BJ") {
@@ -398,6 +401,8 @@ func NormalizeStockSymbol(market, raw string) (string, string) {
 	} else if (strings.HasPrefix(s, "SH") || strings.HasPrefix(s, "SZ")) && len(s) == 8 && isAllDigits(s[2:]) {
 		m = "cn"
 		s = s[2:]
+	} else if strings.Contains(s, "/") || strings.HasSuffix(s, "-USDT") || strings.HasSuffix(s, "-USD") || (strings.HasSuffix(s, "USDT") && len(s) > 4) {
+		m = "crypto"
 	}
 
 	if m == "" {
@@ -413,6 +418,18 @@ func NormalizeStockSymbol(market, raw string) (string, string) {
 	}
 
 	switch m {
+	case "crypto":
+		s = strings.ReplaceAll(s, "-", "/")
+		if !strings.Contains(s, "/") {
+			if strings.HasSuffix(s, "USDT") && len(s) > 4 {
+				s = s[:len(s)-4] + "/USDT"
+			} else if strings.HasSuffix(s, "USD") && len(s) > 3 {
+				s = s[:len(s)-3] + "/USD"
+			} else {
+				s = s + "/USDT"
+			}
+		}
+		return "crypto", s
 	case "hk", "hk_stock":
 		if isAllDigits(s) {
 			for len(s) < 5 {

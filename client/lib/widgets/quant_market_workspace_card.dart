@@ -80,6 +80,7 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
     this.onSelectSymbol,
     this.latestBarClose,
     this.activeSymbol,
+    this.watchlistSymbols = const [],
   });
 
   final String market;
@@ -99,6 +100,7 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
   final ValueChanged<String>? onSelectSymbol;
   final double? latestBarClose;
   final String? activeSymbol;
+  final List<String> watchlistSymbols;
 
   @override
   State<QuantMarketWorkspaceCard> createState() => _QuantMarketWorkspaceCardState();
@@ -118,22 +120,45 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
     _symbolCtrl = TextEditingController();
     _priceCtrl = TextEditingController();
     _stopCtrl = TextEditingController();
-    _applyMarketDefaults(widget.market);
+    final meta = quantMarketMetaFor(widget.market);
+    final active = widget.activeSymbol?.trim() ?? '';
+    if (active.isNotEmpty && active.toUpperCase().startsWith('${meta.market}:')) {
+      _symbolCtrl.text = active;
+      _priceEditedManually = false;
+    } else {
+      _applyMarketDefaults(widget.market);
+    }
     _maybeAutoFillFromQuote();
   }
 
   @override
   void didUpdateWidget(covariant QuantMarketWorkspaceCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final meta = quantMarketMetaFor(widget.market);
     if (oldWidget.market != widget.market) {
-      _applyMarketDefaults(widget.market);
+      final active = widget.activeSymbol?.trim() ?? '';
+      if (active.isNotEmpty && active.toUpperCase().startsWith('${meta.market}:')) {
+        _symbolCtrl.text = active;
+        _priceCtrl.clear();
+        _stopCtrl.clear();
+        _priceEditedManually = false;
+      } else {
+        _applyMarketDefaults(widget.market);
+      }
     } else if (oldWidget.activeSymbol != widget.activeSymbol &&
         widget.activeSymbol != null &&
-        widget.activeSymbol!.isNotEmpty) {
-      _symbolCtrl.text = widget.activeSymbol!;
+        widget.activeSymbol!.trim().isNotEmpty &&
+        widget.activeSymbol!.trim().toUpperCase().startsWith('${meta.market}:')) {
+      _symbolCtrl.text = widget.activeSymbol!.trim();
       _priceEditedManually = false;
+      if (widget.latestBarClose == null || widget.latestBarClose! <= 0) {
+        _priceCtrl.clear();
+        _stopCtrl.clear();
+      }
     }
-    if (oldWidget.latestBarClose != widget.latestBarClose || oldWidget.activeSymbol != widget.activeSymbol) {
+    if (oldWidget.latestBarClose != widget.latestBarClose ||
+        oldWidget.activeSymbol != widget.activeSymbol ||
+        oldWidget.market != widget.market) {
       _maybeAutoFillFromQuote();
     }
   }
@@ -204,9 +229,23 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final meta = quantMarketMetaFor(widget.market);
-    final rep = widget.resonance != null && widget.resonance!.market == meta.market
+    final curSymUpper = _symbolCtrl.text.trim().toUpperCase();
+    final rep = widget.resonance != null &&
+            widget.resonance!.market == meta.market &&
+            widget.resonance!.symbol.toUpperCase() == curSymUpper
         ? widget.resonance
         : null;
+    final presetUpper = meta.presets.map((e) => e.toUpperCase()).toSet();
+    final extraWatch = <String>[];
+    for (final raw in widget.watchlistSymbols) {
+      final sym = raw.trim();
+      final up = sym.toUpperCase();
+      if (sym.isEmpty || presetUpper.contains(up)) continue;
+      if (!up.startsWith('${meta.market}:')) continue;
+      if (!extraWatch.any((e) => e.toUpperCase() == up)) {
+        extraWatch.add(sym);
+      }
+    }
 
     return CapitalPanelCard(
       child: Column(
@@ -239,28 +278,64 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
           Wrap(
             spacing: 6,
             runSpacing: 6,
-            children: meta.presets.map((sym) {
-              final active = _symbolCtrl.text.trim().toUpperCase() == sym;
-              return ChoiceChip(
-                label: Text(
-                  sym,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: active ? t.wSemiBold : t.wRegular,
-                    fontVariations: active ? t.varSemiBold : t.varRegular,
-                    color: t.textPrimary,
+            children: [
+              ...meta.presets.map((sym) {
+                final active = _symbolCtrl.text.trim().toUpperCase() == sym.toUpperCase();
+                return ChoiceChip(
+                  label: Text(
+                    sym,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: active ? t.wSemiBold : t.wRegular,
+                      fontVariations: active ? t.varSemiBold : t.varRegular,
+                      color: t.textPrimary,
+                    ),
                   ),
-                ),
-                selected: active,
-                onSelected: (_) {
-                  setState(() {
-                    _symbolCtrl.text = sym;
-                  });
-                  widget.onSelectSymbol?.call(sym);
-                },
-                visualDensity: VisualDensity.compact,
-              );
-            }).toList(),
+                  selected: active,
+                  onSelected: (_) {
+                    final changed = _symbolCtrl.text.trim().toUpperCase() != sym.toUpperCase();
+                    setState(() {
+                      _symbolCtrl.text = sym;
+                      _priceEditedManually = false;
+                      if (changed) {
+                        _priceCtrl.clear();
+                        _stopCtrl.clear();
+                      }
+                    });
+                    widget.onSelectSymbol?.call(sym);
+                  },
+                  visualDensity: VisualDensity.compact,
+                );
+              }),
+              ...extraWatch.map((sym) {
+                final active = _symbolCtrl.text.trim().toUpperCase() == sym.toUpperCase();
+                return ChoiceChip(
+                  label: Text(
+                    '★ $sym',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: active ? t.wSemiBold : t.wRegular,
+                      fontVariations: active ? t.varSemiBold : t.varRegular,
+                      color: active ? t.accent : t.textPrimary,
+                    ),
+                  ),
+                  selected: active,
+                  onSelected: (_) {
+                    final changed = _symbolCtrl.text.trim().toUpperCase() != sym.toUpperCase();
+                    setState(() {
+                      _symbolCtrl.text = sym;
+                      _priceEditedManually = false;
+                      if (changed) {
+                        _priceCtrl.clear();
+                        _stopCtrl.clear();
+                      }
+                    });
+                    widget.onSelectSymbol?.call(sym);
+                  },
+                  visualDensity: VisualDensity.compact,
+                );
+              }),
+            ],
           ),
           const SizedBox(height: 10),
           LayoutBuilder(
@@ -402,6 +477,22 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                           style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.danger)),
                     ],
                   ),
+                  if (!rep.sampleSufficient || rep.sampleWarning.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: t.amber.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: t.amber.withValues(alpha: 0.35)),
+                      ),
+                      child: Text(
+                        rep.sampleWarning.isNotEmpty ? rep.sampleWarning : 'K 线样本不足，共振评分已降级保护',
+                        style: TextStyle(fontSize: 11, color: t.amber),
+                      ),
+                    ),
+                  ],
                   if (rep.reasons.isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text(

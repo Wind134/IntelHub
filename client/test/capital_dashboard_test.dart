@@ -519,7 +519,6 @@ void main() {
         CapitalMarketTab.hk,
         CapitalMarketTab.us,
         CapitalMarketTab.crypto,
-        CapitalMarketTab.quant,
         CapitalMarketTab.watchlist,
       ]) {
         await store.capital.setTab(tab);
@@ -528,15 +527,11 @@ void main() {
           expect(find.textContaining('BTC'), findsWidgets);
           expect(find.textContaining('USDT'), findsWidgets);
         }
-        if (tab == CapitalMarketTab.quant) {
-          expect(find.textContaining('Paper'), findsWidgets);
-          expect(find.textContaining('MultiTimeframeTrendBreakout'), findsWidgets);
-        }
         expect(tester.takeException(), isNull);
       }
     });
 
-    testWidgets('CapitalView renders all 6 market tabs cleanly on narrow Mobile (360x780)', (tester) async {
+    testWidgets('CapitalView renders all 5 market tabs cleanly on narrow Mobile (360x780)', (tester) async {
       final store = makeSeededStore();
       addTearDown(store.dispose);
 
@@ -564,16 +559,12 @@ void main() {
         CapitalMarketTab.hk,
         CapitalMarketTab.us,
         CapitalMarketTab.crypto,
-        CapitalMarketTab.quant,
         CapitalMarketTab.watchlist,
       ]) {
         await store.capital.setTab(tab);
         await tester.pump();
         if (tab == CapitalMarketTab.crypto) {
           expect(find.textContaining('BTC'), findsWidgets);
-        }
-        if (tab == CapitalMarketTab.quant) {
-          expect(find.textContaining('Paper'), findsWidgets);
         }
         expect(tester.takeException(), isNull);
       }

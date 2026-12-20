@@ -214,8 +214,8 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
               Expanded(
                 child: Text(
                   mkt == 'ALL'
-                      ? '四市场正交策略引擎 (${catalog.length} 套策略库)'
-                      : '$mkt 市场多策略并发 (${activeCountForMarket}/${marketScoped.length} 启用)',
+                      ? 'Go 内置多策略引擎 (${catalog.length} 套策略库)'
+                      : 'Go 内置引擎 · $mkt 市场 (${activeCountForMarket}/${marketScoped.length} 启用)',
                   style: _semiStyle(context, size: 13.5, color: t.textPrimary),
                   overflow: TextOverflow.ellipsis,
                 ),

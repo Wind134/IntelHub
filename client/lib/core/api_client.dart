@@ -1087,4 +1087,14 @@ class IntelApiClient {
     }
     return _decodeJsonObject(resp);
   }
+
+  Future<SymbolLookupResult> lookupQuantSymbol(String query, {String market = ''}) async {
+    final q = query.trim();
+    final qp = <String, String>{'q': q};
+    if (market.trim().isNotEmpty && market.trim().toLowerCase() != 'auto') {
+      qp['market'] = market.trim().toLowerCase();
+    }
+    final data = await _capitalGet('/api/v1/quant/symbols/lookup', query: qp);
+    return SymbolLookupResult.fromJson(data);
+  }
 }

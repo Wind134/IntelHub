@@ -45,6 +45,8 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
   double _dragAccumPx = 0.0;
   bool _dragging = false;
   int? _hoveredVisibleIdx;
+  bool _inspectMode = false;
+  bool _inspectModeInitialized = false;
   double _lastPlotW = 240.0;
   List<double> _ema9 = const [];
 
@@ -291,6 +293,10 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
+    if (!_inspectModeInitialized) {
+      _inspectModeInitialized = true;
+      _inspectMode = !t.isDesktop;
+    }
     final bars = widget.bars;
     final total = bars.length;
     final effectiveVis = total == 0 ? 0 : math.min(total, _visibleCount);
@@ -405,6 +411,56 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                   style: TextStyle(fontSize: 11, color: t.textTertiary, fontFeatures: tabular),
                 ),
               ],
+              if (!t.isDesktop && bars.isNotEmpty) ...[
+                InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () {
+                    IntelHaptics.selection();
+                    setState(() {
+                      _inspectMode = !_inspectMode;
+                      if (!_inspectMode) _hoveredVisibleIdx = null;
+                    });
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: _inspectMode ? t.accentSoft : t.chipBg,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: _inspectMode ? t.accent.withValues(alpha: 0.4) : t.borderSubtle,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _inspectMode ? Icons.my_location_rounded : Icons.pan_tool_alt_outlined,
+                          size: 13,
+                          color: _inspectMode ? t.accent : t.textSecondary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          _inspectMode ? '看数' : '平移',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: t.wSemiBold,
+                            color: _inspectMode ? t.accent : t.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                if (_hoveredVisibleIdx != null)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: () => setState(() => _hoveredVisibleIdx = null),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(Icons.close_rounded, size: 15, color: t.textTertiary),
+                    ),
+                  ),
+              ],
             ],
           ),
           if (activeBar != null) ...[
@@ -506,13 +562,42 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                               behavior: HitTestBehavior.opaque,
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
-                                onHorizontalDragStart: (_) {
+                                onTapDown: !t.isDesktop && _inspectMode
+                                    ? (d) {
+                                        if (_activePointers.length >= 2) return;
+                                        _updateHover(d.localPosition.dx, visibleBars.length, haptic: true);
+                                      }
+                                    : null,
+                                onTapUp: !t.isDesktop && !_inspectMode
+                                    ? (d) {
+                                        if (_activePointers.length >= 2) return;
+                                        if (_hoveredVisibleIdx != null) {
+                                          setState(() => _hoveredVisibleIdx = null);
+                                        } else {
+                                          _updateHover(d.localPosition.dx, visibleBars.length, haptic: true);
+                                        }
+                                      }
+                                    : null,
+                                onHorizontalDragStart: (d) {
                                   if (_activePointers.length >= 2) return;
+                                  if (!t.isDesktop && _inspectMode) {
+                                    _updateHover(d.localPosition.dx, visibleBars.length, haptic: true);
+                                    return;
+                                  }
                                   _dragAccumPx = 0.0;
                                   setState(() => _dragging = true);
                                 },
-                                onHorizontalDragUpdate: _handleDragUpdate,
-                                onHorizontalDragEnd: (_) => setState(() => _dragging = false),
+                                onHorizontalDragUpdate: (d) {
+                                  if (_activePointers.length >= 2) return;
+                                  if (!t.isDesktop && _inspectMode) {
+                                    _updateHover(d.localPosition.dx, visibleBars.length, haptic: true);
+                                    return;
+                                  }
+                                  _handleDragUpdate(d);
+                                },
+                                onHorizontalDragEnd: (_) {
+                                  if (_dragging) setState(() => _dragging = false);
+                                },
                                 onHorizontalDragCancel: () {
                                   if (_dragging) setState(() => _dragging = false);
                                 },

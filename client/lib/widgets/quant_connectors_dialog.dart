@@ -14,6 +14,7 @@ class QuantConnectorsDialog extends StatefulWidget {
     required this.onSave,
     required this.onTest,
     this.onSyncFutuSubscriptions,
+    this.embedded = false,
   });
 
   final bool isDesktop;
@@ -21,6 +22,7 @@ class QuantConnectorsDialog extends StatefulWidget {
   final Future<QuantConnectorSummary> Function(String broker, Map<String, dynamic> body) onSave;
   final Future<QuantConnectorTestResult> Function(String broker, Map<String, dynamic> body) onTest;
   final Future<Map<String, dynamic>> Function()? onSyncFutuSubscriptions;
+  final bool embedded;
 
   @override
   State<QuantConnectorsDialog> createState() => _QuantConnectorsDialogState();
@@ -67,6 +69,18 @@ class _QuantConnectorsDialogState extends State<QuantConnectorsDialog> {
     if (b == 'futu') {
       _opendHostCtrl.text = sum.opendHost.isNotEmpty ? sum.opendHost : '127.0.0.1';
       _opendPortCtrl.text = (sum.opendPort > 0 ? sum.opendPort : 11111).toString();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant QuantConnectorsDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.embedded && oldWidget.initialConnectors != widget.initialConnectors) {
+      for (final sum in widget.initialConnectors) {
+        if (!_summaries.containsKey(sum.broker.toLowerCase())) {
+          _applySummary(sum);
+        }
+      }
     }
   }
 
@@ -489,6 +503,9 @@ class _QuantConnectorsDialogState extends State<QuantConnectorsDialog> {
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
+    if (widget.embedded) {
+      return _buildBody(context);
+    }
     if (widget.isDesktop) {
       return Dialog(
         backgroundColor: t.layerBg,
