@@ -15,6 +15,7 @@ class SymbolMarketQuoteCard extends StatefulWidget {
   const SymbolMarketQuoteCard({
     super.key,
     required this.symbol,
+    this.symbolName,
     required this.timeframe,
     required this.bars,
     required this.loading,
@@ -23,6 +24,7 @@ class SymbolMarketQuoteCard extends StatefulWidget {
   });
 
   final String symbol;
+  final String? symbolName;
   final String timeframe;
   final List<MarketBarItem> bars;
   final bool loading;
@@ -340,7 +342,9 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  '标的行情走势 · ${widget.symbol}',
+                  widget.symbolName != null && widget.symbolName!.trim().isNotEmpty
+                      ? '标的行情走势 · ${widget.symbolName!.trim()} (${widget.symbol})'
+                      : '标的行情走势 · ${widget.symbol}',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: t.wSemiBold,

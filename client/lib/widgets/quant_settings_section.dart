@@ -369,7 +369,7 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
                     children: entry.value.map((it) {
                       return InputChip(
                         label: Text(
-                          it.name.isNotEmpty ? '${it.symbol} · ${it.name}' : it.symbol,
+                          it.name.isNotEmpty ? '${it.name} (${it.symbol})' : it.symbol,
                           style: TextStyle(fontSize: 11.5, color: t.textPrimary),
                         ),
                         onDeleted: () async {

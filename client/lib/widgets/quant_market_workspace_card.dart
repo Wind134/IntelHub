@@ -82,6 +82,7 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
     this.activeSymbol,
     this.accountIdOverride,
     this.watchlistSymbols = const [],
+    this.symbolNames = const {},
   });
 
   final String market;
@@ -103,6 +104,7 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
   final double? latestBarClose;
   final String? activeSymbol;
   final List<String> watchlistSymbols;
+  final Map<String, String> symbolNames;
 
   @override
   State<QuantMarketWorkspaceCard> createState() => _QuantMarketWorkspaceCardState();
@@ -115,6 +117,9 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
   bool _priceEditedManually = false;
 
   String _fmtPx(double p) => p < 1 ? p.toStringAsFixed(4) : p.toStringAsFixed(2);
+
+  String _displaySymbolLabel(String sym, {bool withStar = false}) =>
+      formatQuantSymbolLabel(sym, widget.symbolNames, withStar: withStar);
 
   @override
   void initState() {
@@ -285,7 +290,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                 final active = _symbolCtrl.text.trim().toUpperCase() == sym.toUpperCase();
                 return ChoiceChip(
                   label: Text(
-                    sym,
+                    _displaySymbolLabel(sym),
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: active ? t.wSemiBold : t.wRegular,
@@ -313,7 +318,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                 final active = _symbolCtrl.text.trim().toUpperCase() == sym.toUpperCase();
                 return ChoiceChip(
                   label: Text(
-                    '★ $sym',
+                    _displaySymbolLabel(sym, withStar: true),
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: active ? t.wSemiBold : t.wRegular,
@@ -454,13 +459,16 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                         fg: rep.aligned ? t.green : t.amber,
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        '${rep.symbol} · 现价 ${rep.latestClose.toStringAsFixed(2)}',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: t.wSemiBold,
-                          fontVariations: t.varSemiBold,
-                          color: t.textPrimary,
+                      Expanded(
+                        child: Text(
+                          '${_displaySymbolLabel(rep.symbol)} · 现价 ${rep.latestClose.toStringAsFixed(2)}',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: t.wSemiBold,
+                            fontVariations: t.varSemiBold,
+                            color: t.textPrimary,
+                          ),
                         ),
                       ),
                     ],

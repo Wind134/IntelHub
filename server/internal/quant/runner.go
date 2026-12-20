@@ -425,6 +425,9 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 			if r.shouldAutoExecute(ctx, acctID, it) {
 				filled, aerr := r.gw.ApproveIntent(ctx, it.IntentID, 0, "strategy-runner-auto")
 				if aerr != nil {
+					if curIt, gerr := r.gw.ledger.GetOrderIntent(ctx, it.IntentID); gerr == nil && curIt != nil && curIt.Status == "PENDING" {
+						_, _ = r.gw.RejectIntent(ctx, it.IntentID, fmt.Sprintf("auto-exec blocked: %v", aerr), "strategy-runner-auto")
+					}
 					notes = append(notes, fmt.Sprintf("%s 自动执行拦截(%v)", sym, aerr))
 				} else {
 					stat.HitsGenerated++

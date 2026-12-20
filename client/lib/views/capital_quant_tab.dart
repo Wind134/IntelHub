@@ -27,6 +27,7 @@ class CapitalQuantTab extends StatefulWidget {
     this.onMarkIntentNotified,
     this.onOpenQuantSettings,
     this.watchlistSymbols = const [],
+    this.symbolNames = const {},
     this.pollingEnabled = true,
   });
 
@@ -37,6 +38,7 @@ class CapitalQuantTab extends StatefulWidget {
   final ValueChanged<String>? onMarkIntentNotified;
   final VoidCallback? onOpenQuantSettings;
   final List<String> watchlistSymbols;
+  final Map<String, String> symbolNames;
   final bool pollingEnabled;
 
   @override
@@ -694,11 +696,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             onScanResonance: _handleScanResonance,
             onProposeIntent: _handleProposeIntent,
             watchlistSymbols: widget.watchlistSymbols,
+            symbolNames: widget.symbolNames,
           );
     final quoteCard = selectedMkt == 'ALL'
         ? null
         : SymbolMarketQuoteCard(
             symbol: cap.selectedQuoteSymbol,
+            symbolName: widget.symbolNames[cap.selectedQuoteSymbol.trim().toUpperCase()],
             timeframe: cap.selectedBarTimeframe,
             bars: cap.selectedSymbolBars,
             loading: cap.loadingSymbolBars,
@@ -729,6 +733,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             busy: cap.mutatingQuant,
             isDesktop: widget.isDesktop,
             paperAutoExecute: pol.paperAutoExecute,
+            symbolNames: widget.symbolNames,
             onApprove: _handleApproveIntent,
             onReject: _handleRejectIntent,
           );
@@ -738,6 +743,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             positions: filteredPositions,
             busy: cap.mutatingQuant,
             isDesktop: widget.isDesktop,
+            symbolNames: widget.symbolNames,
             onSelectPosition: (pos) {
               if (cap.selectedQuantMarket != pos.market) {
                 cap.setQuantMarket(pos.market);
@@ -748,7 +754,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           );
     final recentOrdersCard = platformSnap == null
         ? null
-        : QuantRecentOrdersCard(intents: filteredRecentOrders);
+        : QuantRecentOrdersCard(
+            intents: filteredRecentOrders,
+            symbolNames: widget.symbolNames,
+          );
     final accountsCard = platformSnap == null
         ? null
         : MultiAccountLedgerCard(

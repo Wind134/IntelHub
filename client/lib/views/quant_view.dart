@@ -43,8 +43,24 @@ class _QuantViewState extends State<QuantView> {
     });
   }
 
-  List<String> _canonicalWatchlistSymbols(List<StockWatchItem> items) {
+  static const Map<String, String> _presetSymbolNames = <String, String>{
+    'CN:600519.SH': '贵州茅台',
+    'CN:300750.SZ': '宁德时代',
+    'CN:510300.SH': '沪深300ETF',
+    'HK:00700.HK': '腾讯控股',
+    'HK:09988.HK': '阿里巴巴-W',
+    'HK:03690.HK': '美团-W',
+    'US:AAPL.US': 'Apple',
+    'US:NVDA.US': 'NVIDIA',
+    'US:SPY.US': 'SPDR S&P 500 ETF',
+    'CRYPTO:BTC/USDT': 'Bitcoin',
+    'CRYPTO:ETH/USDT': 'Ethereum',
+    'CRYPTO:SOL/USDT': 'Solana',
+  };
+
+  (List<String>, Map<String, String>) _canonicalWatchlistData(List<StockWatchItem> items) {
     final out = <String>[];
+    final names = <String, String>{..._presetSymbolNames};
     for (final it in items) {
       final m = it.market.trim().toUpperCase();
       final sym = it.symbol.trim().toUpperCase();
@@ -69,8 +85,12 @@ class _QuantViewState extends State<QuantView> {
           canon = sym.endsWith('.US') ? 'US:$sym' : 'US:$sym.US';
       }
       out.add(canon);
+      final displayName = it.name.trim();
+      if (displayName.isNotEmpty) {
+        names[canon.toUpperCase()] = displayName;
+      }
     }
-    return out;
+    return (out, names);
   }
 
   @override
@@ -81,7 +101,7 @@ class _QuantViewState extends State<QuantView> {
       listenable: Listenable.merge([widget.capital, widget.store]),
       builder: (context, _) {
         final markets = widget.capital.quantPlatform?.marketFreshness ?? const [];
-        final watchSyms = _canonicalWatchlistSymbols(widget.store.stockWatchlist);
+        final (watchSyms, symbolNames) = _canonicalWatchlistData(widget.store.stockWatchlist);
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -185,6 +205,7 @@ class _QuantViewState extends State<QuantView> {
                 onMarkIntentNotified: widget.store.markQuantIntentNotified,
                 onOpenQuantSettings: widget.onOpenQuantSettings ?? widget.store.openQuantSettings,
                 watchlistSymbols: watchSyms,
+                symbolNames: symbolNames,
                 pollingEnabled: widget.store.navIndex == AppNavTab.quant.index && widget.store.appInForeground,
               ),
             ),

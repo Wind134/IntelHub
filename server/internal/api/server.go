@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -72,6 +73,7 @@ type Server struct {
 	quantConnectors      *quant.ConnectorManager
 	symbolLookup         *quant.SymbolLookupService
 	onStockWatchChanged  func(context.Context)
+	watchlistBackfillOn  atomic.Bool
 	wg                   sync.WaitGroup
 }
 
@@ -988,7 +990,42 @@ func (s *Server) handleListStockWatchlist(w http.ResponseWriter, r *http.Request
 	if items == nil {
 		items = []model.StockWatchItem{}
 	}
+	s.backfillWatchlistNamesAsync(items)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) backfillWatchlistNamesAsync(items []model.StockWatchItem) {
+	if s.cfg.IsStandby() || s.store == nil || s.store.IsReadOnly() || s.symbolLookup == nil {
+		return
+	}
+	var unnamed []model.StockWatchItem
+	for _, it := range items {
+		if strings.TrimSpace(it.Name) == "" && strings.TrimSpace(it.Symbol) != "" {
+			unnamed = append(unnamed, it)
+			if len(unnamed) >= 5 {
+				break
+			}
+		}
+	}
+	if len(unnamed) == 0 || !s.watchlistBackfillOn.CompareAndSwap(false, true) {
+		return
+	}
+	lookupSvc := s.symbolLookup
+	s.trackGo(func() {
+		defer s.watchlistBackfillOn.Store(false)
+		bctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		for _, it := range unnamed {
+			res := lookupSvc.Lookup(bctx, it.Symbol, it.Market)
+			if res.Found && strings.TrimSpace(res.Name) != "" {
+				_, _ = s.store.UpsertStockWatchItem(bctx, model.StockWatchItem{
+					Market: it.Market,
+					Symbol: it.Symbol,
+					Name:   strings.TrimSpace(res.Name),
+				})
+			}
+		}
+	})
 }
 
 func (s *Server) handleAddStockWatchItem(w http.ResponseWriter, r *http.Request) {
