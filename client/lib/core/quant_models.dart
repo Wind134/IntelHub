@@ -1,6 +1,9 @@
 class QuantRiskPolicy {
   final bool dryRunOnly;
   final bool killSwitchActive;
+  final bool paperAutoExecute;
+  final bool autoExecuteEmergencyStop;
+  final bool realRequireApproval;
   final int maxOpenTrades;
   final double maxStakeUsd;
   final double maxDailyLossPct;
@@ -12,6 +15,9 @@ class QuantRiskPolicy {
   const QuantRiskPolicy({
     this.dryRunOnly = true,
     this.killSwitchActive = false,
+    this.paperAutoExecute = true,
+    this.autoExecuteEmergencyStop = true,
+    this.realRequireApproval = true,
     this.maxOpenTrades = 3,
     this.maxStakeUsd = 500,
     this.maxDailyLossPct = 3.0,
@@ -24,6 +30,9 @@ class QuantRiskPolicy {
   QuantRiskPolicy copyWith({
     bool? dryRunOnly,
     bool? killSwitchActive,
+    bool? paperAutoExecute,
+    bool? autoExecuteEmergencyStop,
+    bool? realRequireApproval,
     int? maxOpenTrades,
     double? maxStakeUsd,
     double? maxDailyLossPct,
@@ -34,6 +43,9 @@ class QuantRiskPolicy {
       QuantRiskPolicy(
         dryRunOnly: dryRunOnly ?? this.dryRunOnly,
         killSwitchActive: killSwitchActive ?? this.killSwitchActive,
+        paperAutoExecute: paperAutoExecute ?? this.paperAutoExecute,
+        autoExecuteEmergencyStop: autoExecuteEmergencyStop ?? this.autoExecuteEmergencyStop,
+        realRequireApproval: realRequireApproval ?? this.realRequireApproval,
         maxOpenTrades: maxOpenTrades ?? this.maxOpenTrades,
         maxStakeUsd: maxStakeUsd ?? this.maxStakeUsd,
         maxDailyLossPct: maxDailyLossPct ?? this.maxDailyLossPct,
@@ -46,6 +58,9 @@ class QuantRiskPolicy {
   Map<String, dynamic> toJson() => {
         'dry_run_only': dryRunOnly,
         'kill_switch_active': killSwitchActive,
+        'paper_auto_execute': paperAutoExecute,
+        'auto_execute_emergency_stop': autoExecuteEmergencyStop,
+        'real_require_approval': realRequireApproval,
         'max_open_trades': maxOpenTrades,
         'max_stake_usd': maxStakeUsd,
         'max_daily_loss_pct': maxDailyLossPct,
@@ -57,6 +72,9 @@ class QuantRiskPolicy {
   factory QuantRiskPolicy.fromJson(Map<String, dynamic> j) => QuantRiskPolicy(
         dryRunOnly: (j['dry_run_only'] as bool?) ?? true,
         killSwitchActive: (j['kill_switch_active'] as bool?) ?? false,
+        paperAutoExecute: (j['paper_auto_execute'] as bool?) ?? true,
+        autoExecuteEmergencyStop: (j['auto_execute_emergency_stop'] as bool?) ?? true,
+        realRequireApproval: (j['real_require_approval'] as bool?) ?? true,
         maxOpenTrades: (j['max_open_trades'] as num?)?.toInt() ?? 3,
         maxStakeUsd: (j['max_stake_usd'] as num?)?.toDouble() ?? 500,
         maxDailyLossPct: (j['max_daily_loss_pct'] as num?)?.toDouble() ?? 3.0,
@@ -799,6 +817,8 @@ class QuantResonanceReport {
   final int barsCount5m;
   final int barsCount30m;
   final int barsCount1d;
+  final bool sampleSufficient;
+  final String sampleWarning;
   final List<String> reasons;
 
   const QuantResonanceReport({
@@ -819,6 +839,8 @@ class QuantResonanceReport {
     this.barsCount5m = 0,
     this.barsCount30m = 0,
     this.barsCount1d = 0,
+    this.sampleSufficient = true,
+    this.sampleWarning = '',
     this.reasons = const [],
   });
 
@@ -840,7 +862,60 @@ class QuantResonanceReport {
         barsCount5m: (j['bars_count_5m'] as num?)?.toInt() ?? 0,
         barsCount30m: (j['bars_count_30m'] as num?)?.toInt() ?? 0,
         barsCount1d: (j['bars_count_1d'] as num?)?.toInt() ?? 0,
+        sampleSufficient: (j['sample_sufficient'] as bool?) ?? true,
+        sampleWarning: (j['sample_warning'] as String?) ?? '',
         reasons: ((j['reasons'] as List?) ?? const []).map((e) => e.toString()).toList(),
+      );
+}
+
+class SymbolLookupResult {
+  final bool found;
+  final String canonicalSymbol;
+  final String market;
+  final String code;
+  final String name;
+  final String enName;
+  final String exchange;
+  final String currency;
+  final double lastPrice;
+  final double changePct;
+  final int lotSize;
+  final String source;
+  final bool alreadyWatched;
+  final String error;
+
+  const SymbolLookupResult({
+    required this.found,
+    this.canonicalSymbol = '',
+    this.market = '',
+    this.code = '',
+    this.name = '',
+    this.enName = '',
+    this.exchange = '',
+    this.currency = '',
+    this.lastPrice = 0,
+    this.changePct = 0,
+    this.lotSize = 1,
+    this.source = '',
+    this.alreadyWatched = false,
+    this.error = '',
+  });
+
+  factory SymbolLookupResult.fromJson(Map<String, dynamic> j) => SymbolLookupResult(
+        found: (j['found'] as bool?) ?? false,
+        canonicalSymbol: (j['canonical_symbol'] as String?) ?? '',
+        market: (j['market'] as String?) ?? '',
+        code: (j['code'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        enName: (j['en_name'] as String?) ?? '',
+        exchange: (j['exchange'] as String?) ?? '',
+        currency: (j['currency'] as String?) ?? '',
+        lastPrice: (j['last_price'] as num?)?.toDouble() ?? 0,
+        changePct: (j['change_pct'] as num?)?.toDouble() ?? 0,
+        lotSize: (j['lot_size'] as num?)?.toInt() ?? 1,
+        source: (j['source'] as String?) ?? '',
+        alreadyWatched: (j['already_watched'] as bool?) ?? false,
+        error: (j['error'] as String?) ?? '',
       );
 }
 

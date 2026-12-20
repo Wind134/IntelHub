@@ -4,8 +4,8 @@ import '../core/models.dart';
 import '../desktop/winui_controls.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
-import '../mobile/m3_sheets.dart';
 import '../state/workspace_store.dart';
+import 'symbol_lookup_input_card.dart';
 
 /// Opens the platform-unified custom stock watchlist manager (Fluent 2 Dialog on Desktop,
 /// Material 3 BottomSheet on Android) controlling firsthand stock filings & Finnhub WS alerts.
@@ -48,69 +48,11 @@ class _StockWatchlistBody extends StatefulWidget {
 }
 
 class _StockWatchlistBodyState extends State<_StockWatchlistBody> {
-  final TextEditingController _symCtrl = TextEditingController();
-  final TextEditingController _nameCtrl = TextEditingController();
-  String _market = ''; // '' = auto-detect
-  bool _saving = false;
-
-  static const _marketOpts = <({String value, String label, String? badge})>[
-    (value: '', label: '自动识别 (美股代码 / 5位港股 / 6位A股)', badge: '推荐'),
-    (value: 'us', label: '美股 Ticker (如 NVDA、AAPL)', badge: '美股'),
-    (value: 'hk', label: '港股代码 (如 00700、09988)', badge: '港股'),
-    (value: 'cn', label: 'A 股代码 (如 600519、300750)', badge: 'A股'),
-  ];
-
   @override
   void initState() {
     super.initState();
     if (widget.store.stockWatchlist.isEmpty && !widget.store.loadingStockWatchlist) {
       widget.store.loadStockWatchlist();
-    }
-  }
-
-  @override
-  void dispose() {
-    _symCtrl.dispose();
-    _nameCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _pickMarket() async {
-    final picked = widget.isDesktop
-        ? await showWinOptionPickerDialog<String>(
-            context: context,
-            title: '选择股票所属市场',
-            currentValue: _market,
-            options: _marketOpts,
-          )
-        : await showM3OptionPickerSheet<String>(
-            context: context,
-            title: '选择股票所属市场',
-            currentValue: _market,
-            options: _marketOpts,
-          );
-    if (picked != null && mounted) {
-      setState(() => _market = picked);
-    }
-  }
-
-  Future<void> _add() async {
-    final raw = _symCtrl.text.trim();
-    if (raw.isEmpty || _saving) return;
-    setState(() => _saving = true);
-    try {
-      final item = await widget.store.addStockWatchItem(
-        symbol: raw,
-        market: _market,
-        name: _nameCtrl.text.trim(),
-      );
-      _symCtrl.clear();
-      _nameCtrl.clear();
-      widget.onShowToast('已添加关注：${item.marketLabel} ${item.symbol}');
-    } catch (e) {
-      widget.onShowToast('添加失败：$e');
-    } finally {
-      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -126,7 +68,6 @@ class _StockWatchlistBodyState extends State<_StockWatchlistBody> {
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
-    final marketLabel = _marketOpts.where((e) => e.value == _market).firstOrNull?.label ?? '自动识别';
 
     return ListenableBuilder(
       listenable: widget.store,
@@ -137,7 +78,7 @@ class _StockWatchlistBodyState extends State<_StockWatchlistBody> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '输入你关注的股票代码（如 NVDA、00700、600519）。留空时默认监控核心龙头池；添加后 SEC 8-K/Form 4、港交所、巨潮公告与 Finnhub 实时异动将只推送你关注的股票，宏观/央行/AI 仍全量推送。',
+              '输入你关注的股票或加密代码（如 NVDA、00700、600519、SOL/USDT）。先通过实时反查核验名称与现价，确认无误后再添加；添加后将联动公告推送、行情预热与策略扫描。',
               style: TextStyle(
                 fontSize: 12.5,
                 height: 1.45,
@@ -147,113 +88,18 @@ class _StockWatchlistBodyState extends State<_StockWatchlistBody> {
               ),
             ),
             const SizedBox(height: 12),
-            if (widget.isDesktop) ...[
-              WinPickerTriggerButton(
-                width: double.infinity,
-                label: marketLabel,
-                onPressed: _saving ? null : _pickMarket,
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: WinTextBox(
-                      controller: _symCtrl,
-                      placeholder: '代码 (NVDA / 00700 / 600519)',
-                      onSubmitted: (_) => _add(),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: WinTextBox(
-                      controller: _nameCtrl,
-                      placeholder: '备注名（可选）',
-                      onSubmitted: (_) => _add(),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  WinButton(
-                    variant: WinButtonVariant.accent,
-                    height: 32,
-                    icon: Icons.add_rounded,
-                    label: _saving ? '添加中' : '添加',
-                    onPressed: _saving ? null : _add,
-                  ),
-                ],
-              ),
-            ] else ...[
-              InkWell(
-                borderRadius: BorderRadius.circular(12),
-                onTap: _saving ? null : _pickMarket,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: t.surfaceLow,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: t.borderSubtle),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          marketLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: t.wMedium,
-                            fontVariations: t.varMedium,
-                            color: t.textPrimary,
-                          ),
-                        ),
-                      ),
-                      Icon(Icons.unfold_more_rounded, size: 18, color: t.textSecondary),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: TextField(
-                      controller: _symCtrl,
-                      textCapitalization: TextCapitalization.characters,
-                      onSubmitted: (_) => _add(),
-                      decoration: const InputDecoration(
-                        labelText: '股票代码',
-                        hintText: 'NVDA / 00700',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 2,
-                    child: TextField(
-                      controller: _nameCtrl,
-                      onSubmitted: (_) => _add(),
-                      decoration: const InputDecoration(
-                        labelText: '备注名',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.icon(
-                  onPressed: _saving ? null : _add,
-                  icon: const Icon(Icons.add_rounded, size: 16),
-                  label: Text(_saving ? '添加中…' : '添加关注股票'),
-                ),
-              ),
-            ],
+            SymbolLookupInputCard(
+              api: widget.store.api,
+              isDesktop: widget.isDesktop,
+              onConfirmAdd: (verified) async {
+                final item = await widget.store.addStockWatchItem(
+                  symbol: verified.code,
+                  market: verified.market.toLowerCase(),
+                  name: verified.name,
+                );
+                widget.onShowToast('已添加关注：${item.marketLabel} ${item.symbol}');
+              },
+            ),
             const SizedBox(height: 14),
             Row(
               children: [

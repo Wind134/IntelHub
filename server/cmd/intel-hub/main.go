@@ -314,6 +314,7 @@ func runServe(args []string) {
 	srv.SetCapitalEngine(capEngine)
 
 	cal := market.NewCalendar()
+	market.LoadDefaultHolidays(cal)
 	fg := market.NewFreshnessGuard(cal)
 	barStore := market.NewBarStore(market.DefaultRingCapacity, cal)
 	ledRepo := ledger.NewRepo(st)
@@ -372,7 +373,61 @@ func runServe(args []string) {
 		srv.BroadcastQuantIntent(it)
 	})
 	strategyRunner.SetExtraSymbolsProvider(extraQuantSyms)
+	loadDailyBars := func(dctx context.Context, sym string) []market.Bar {
+		bctx, cancel := context.WithTimeout(dctx, 8*time.Second)
+		defer cancel()
+		bars, err := barFeeder.GetChartBars(bctx, sym, "1d", 60)
+		if err != nil {
+			return nil
+		}
+		return bars
+	}
+	strategyRunner.SetDailyBarsProvider(loadDailyBars)
+	strategyRunner.SetFactorProvider(func(fctx context.Context, symbol string, mkt market.Market, sctx *quant.StrategyContext) {
+		if mkt == market.MarketCrypto && capRepo != nil {
+			if snaps, err := capRepo.ListCryptoSnapshots(fctx); err == nil {
+				parts := strings.Split(strings.TrimPrefix(symbol, "CRYPTO:"), "/")
+				base := strings.ToUpper(parts[0])
+				for _, sn := range snaps {
+					if strings.ToUpper(sn.Symbol) == base {
+						sctx.HasCryptoFunding = true
+						sctx.CryptoFundingAnnual = sn.OKXFundingAnnual
+						sctx.CryptoTakerNetUSD = sn.OKXTakerNetUSD
+						break
+					}
+				}
+			}
+		}
+		if mkt == market.MarketCN && capRepo != nil {
+			if sums, err := capRepo.ListCNETFSummaries(fctx); err == nil && len(sums) > 0 {
+				var net float64
+				for _, sm := range sums {
+					net += sm.Flow1DYi
+				}
+				sctx.HasCapitalFlow = true
+				sctx.CapitalFlowNet = net
+			}
+		}
+		if st != nil {
+			if evs, err := st.ListEvents(fctx, model.EventFilter{MinScore: 8, Limit: 20}); err == nil {
+				upperSym := strings.ToUpper(symbol)
+				parts := strings.Split(upperSym, ":")
+				codePart := parts[len(parts)-1]
+				if dot := strings.IndexAny(codePart, "./"); dot > 0 {
+					codePart = codePart[:dot]
+				}
+				for _, ev := range evs {
+					blob := strings.ToUpper(ev.RawTitle + " " + ev.ZhTitle + " " + ev.Summary)
+					if codePart != "" && strings.Contains(blob, codePart) {
+						sctx.HasFirsthandCatalyst = true
+						break
+					}
+				}
+			}
+		}
+	})
 	srv.SetStrategyRunner(strategyRunner)
+	srv.SetSymbolLookup(quant.NewSymbolLookupService())
 	if !cfg.IsStandby() && !st.IsReadOnly() {
 		if syncStockWatch != nil {
 			baseSync := syncStockWatch
@@ -388,6 +443,44 @@ func runServe(args []string) {
 		reconciler.Start(ctx)
 		barFeeder.Start(ctx)
 		strategyRunner.Start(ctx)
+		quant.StartClosedLoopSchedulers(ctx, quantGw, loadDailyBars, func(rep ledger.EODReport) {
+			ev := &model.IntelEvent{
+				EventCode:      fmt.Sprintf("EOD-PM-%s-%s", rep.AccountID, rep.ReportDate),
+				SourceName:     "quant-eod",
+				Category:       "finance",
+				RawTitle:       fmt.Sprintf("Quant EOD Postmortem Required: %s (%s)", rep.AccountID, rep.ReportDate),
+				ZhTitle:        fmt.Sprintf("量化日终复盘提醒：%s（%s）", rep.AccountID, rep.ReportDate),
+				Summary:        rep.SummaryText,
+				ImpactAnalysis: "账户触发连续止损或单日显著回撤阈值，请检查持仓与策略参数。",
+				CanonicalURL:   fmt.Sprintf("quant://eod/%s/%s", rep.AccountID, rep.ReportDate),
+				Score:          8,
+				Tier:           "P1_HIGH",
+				PushStatus:     "pending",
+				PublishedAt:    rep.CreatedAt,
+				CreatedAt:      rep.CreatedAt,
+				UpdatedAt:      rep.CreatedAt,
+			}
+			if saved, ierr := st.InsertEvent(ctx, ev); ierr == nil && saved != nil {
+				srv.OnEventCreated(ctx, saved)
+			}
+		})
+		if strings.TrimSpace(cfg.HA.StateFile) != "" {
+			stateRepo := ha.NewJSONStateRepo(cfg.HA.StateFile)
+			go func() {
+				t := time.NewTicker(10 * time.Second)
+				defer t.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-t.C:
+						if haSt, herr := stateRepo.Load(); herr == nil && haSt.Phase == model.PhaseStandbyActive {
+							quantGw.SetHASafeMode(true, "HA arbiter state switched to standby_active")
+						}
+					}
+				}
+			}()
+		}
 	}
 	var capSrv *http.Server
 	if strings.TrimSpace(cfg.Server.CapitalWebAddr) != "" {
@@ -1272,7 +1365,7 @@ func collectQuantWatchlistSymbols(ctx context.Context, st *store.Store, capRepo 
 					continue
 				}
 				prefix := strings.ToUpper(m)
-				if prefix != "CN" && prefix != "HK" && prefix != "US" {
+				if prefix != "CN" && prefix != "HK" && prefix != "US" && prefix != "CRYPTO" {
 					continue
 				}
 				if canon, _, _, nerr := market.NormalizeSymbol(prefix + ":" + sym); nerr == nil {

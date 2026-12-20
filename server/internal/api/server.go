@@ -70,6 +70,7 @@ type Server struct {
 	barFeeder            *quant.BarFeeder
 	strategyRunner       *quant.StrategyRunner
 	quantConnectors      *quant.ConnectorManager
+	symbolLookup         *quant.SymbolLookupService
 	onStockWatchChanged  func(context.Context)
 	wg                   sync.WaitGroup
 }
@@ -146,6 +147,11 @@ func (s *Server) SetStrategyRunner(r *quant.StrategyRunner) {
 // SetQuantConnectors attaches the encrypted dynamic connector config manager.
 func (s *Server) SetQuantConnectors(m *quant.ConnectorManager) {
 	s.quantConnectors = m
+}
+
+// SetSymbolLookup attaches the live four-market ticker verification service.
+func (s *Server) SetSymbolLookup(l *quant.SymbolLookupService) {
+	s.symbolLookup = l
 }
 
 func (s *Server) broadcastQuantIntentWS(it ledger.OrderIntent) {
@@ -389,6 +395,9 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 	if s.cfg.IsStandby() || shouldSuppressPush(ev.PushStatus) {
 		return
 	}
+	if s.quantGw != nil {
+		quant.FreezeEventSignal(ctx, s.quantGw, ev)
+	}
 
 	policy := s.GetNotificationPolicy()
 	if !model.ShouldPushBySourceScope(policy, ev) {
@@ -519,6 +528,9 @@ func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, u
 	})
 	if s.cfg.IsStandby() || shouldSuppressPush(ev.PushStatus) {
 		return
+	}
+	if s.quantGw != nil {
+		quant.FreezeEventSignal(ctx, s.quantGw, ev)
 	}
 	policy := s.GetNotificationPolicy()
 	if !model.ShouldPushBySourceScope(policy, ev) {
@@ -655,6 +667,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("PUT /api/v1/quant/connectors/{broker}", s.auth(s.handleSaveQuantConnector))
 		mux.HandleFunc("POST /api/v1/quant/connectors/{broker}/test", s.auth(s.handleTestQuantConnector))
 		mux.HandleFunc("POST /api/v1/quant/connectors/futu/sync-subscriptions", s.auth(s.handleSyncFutuSubscriptions))
+		mux.HandleFunc("GET /api/v1/quant/symbols/lookup", s.auth(s.handleQuantSymbolLookup))
 	}
 
 	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
@@ -991,7 +1004,34 @@ func (s *Server) handleAddStockWatchItem(w http.ResponseWriter, r *http.Request)
 	if s.onStockWatchChanged != nil {
 		s.onStockWatchChanged(r.Context())
 	}
+	if !s.cfg.IsStandby() && s.quantConnectors != nil && (item.Market == "hk" || item.Market == "us") {
+		if canon, _, _, nerr := market.NormalizeSymbol(strings.ToUpper(item.Market) + ":" + item.Symbol); nerr == nil {
+			s.quantConnectors.SubscribeFutuSymbolAsync(canon)
+		}
+	}
 	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleQuantSymbolLookup(w http.ResponseWriter, r *http.Request) {
+	if s.symbolLookup == nil {
+		s.symbolLookup = quant.NewSymbolLookupService()
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	mktHint := strings.TrimSpace(r.URL.Query().Get("market"))
+	res := s.symbolLookup.Lookup(r.Context(), q, mktHint)
+	if res.Found && s.store != nil {
+		if items, err := s.store.ListStockWatchlist(r.Context()); err == nil {
+			wantMkt, wantSym := model.NormalizeStockSymbol(res.Market, res.Code)
+			for _, it := range items {
+				im, isym := model.NormalizeStockSymbol(it.Market, it.Symbol)
+				if im == wantMkt && isym == wantSym {
+					res.AlreadyWatched = true
+					break
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleDeleteStockWatchItem(w http.ResponseWriter, r *http.Request) {
@@ -2038,7 +2078,15 @@ func (s *Server) handleQuantResonance(w http.ResponseWriter, r *http.Request) {
 		_, _ = s.barFeeder.WarmSymbol(wctx, symbol)
 		cancel()
 	}
-	rep, err := market.AnalyzeResonance(s.quantGw.Bars(), symbol)
+	var ext1d []market.Bar
+	if s.barFeeder != nil {
+		dctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		if fetched, ferr := s.barFeeder.GetChartBars(dctx, symbol, "1d", 60); ferr == nil {
+			ext1d = fetched
+		}
+		cancel()
+	}
+	rep, err := market.AnalyzeResonanceWithDaily(s.quantGw.Bars(), symbol, ext1d)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

@@ -24,6 +24,8 @@ type ResonanceReport struct {
 	BarsCount5m       int      `json:"bars_count_5m"`
 	BarsCount30m      int      `json:"bars_count_30m"`
 	BarsCount1d       int      `json:"bars_count_1d"`
+	SampleSufficient  bool     `json:"sample_sufficient"`
+	SampleWarning     string   `json:"sample_warning,omitempty"`
 	Reasons           []string `json:"reasons"`
 }
 
@@ -88,14 +90,14 @@ func ComputeADX(bars []Bar, period int) float64 {
 			return 0
 		}
 		net := math.Abs(bars[len(bars)-1].Close - bars[0].Open)
-		path := 0.0
+		path := math.Abs(bars[0].Close - bars[0].Open)
 		for i := 1; i < len(bars); i++ {
 			path += math.Abs(bars[i].Close - bars[i-1].Close)
 		}
 		if path <= 0 {
 			return 0
 		}
-		return math.Min(100, (net/path)*60.0)
+		return math.Min(60.0, (net/path)*60.0)
 	}
 
 	var trSum, plusSum, minusSum float64
@@ -157,6 +159,12 @@ func ComputeADX(bars []Bar, period int) float64 {
 // AnalyzeResonance synthesizes 5m/30m/1d candles from in-memory 1m bars and checks alignment
 // without loading Python engines onto the primary VPS.
 func AnalyzeResonance(bars *BarStore, symbol string) (ResonanceReport, error) {
+	return AnalyzeResonanceWithDaily(bars, symbol, nil)
+}
+
+// AnalyzeResonanceWithDaily performs multi-timeframe resonance analysis, preferring external
+// daily history when supplied and strictly gating macro claims on sufficient sample counts.
+func AnalyzeResonanceWithDaily(bars *BarStore, symbol string, ext1d []Bar) (ResonanceReport, error) {
 	if bars == nil {
 		return ResonanceReport{}, fmt.Errorf("bar store unavailable")
 	}
@@ -170,6 +178,9 @@ func AnalyzeResonance(bars *BarStore, symbol string) (ResonanceReport, error) {
 	}
 	b30, _ := bars.Synthesize(canon, "30m")
 	b1d, _ := bars.Synthesize(canon, "1d")
+	if len(ext1d) > len(b1d) {
+		b1d = ext1d
+	}
 
 	if len(b5) == 0 {
 		return ResonanceReport{
@@ -224,20 +235,50 @@ func AnalyzeResonance(bars *BarStore, symbol string) (ResonanceReport, error) {
 	score := 0
 	var reasons []string
 
-	// 1. Macro trend guard (30m + optional 1d higher-low/close >= open)
-	macro30Up := len(b30) == 0 || (rep.LatestClose >= rep.EMA21_30m && rep.EMA9_30m >= rep.EMA21_30m*0.998)
-	macro1dOk := true
-	if len(b1d) >= 2 {
+	// 1. Macro trend guard (strictly gated on real 30m & 1d sample depth)
+	var warnings []string
+	if len(b5) < 21 {
+		warnings = append(warnings, fmt.Sprintf("5m 样本不足(%d/21)", len(b5)))
+	}
+	if len(b30) < 21 {
+		warnings = append(warnings, fmt.Sprintf("30m 样本不足(%d/21)", len(b30)))
+	}
+	if len(b1d) < 2 {
+		warnings = append(warnings, fmt.Sprintf("日线样本不足(%d根)", len(b1d)))
+	}
+	rep.SampleSufficient = len(warnings) == 0
+	if len(warnings) > 0 {
+		for i, w := range warnings {
+			if i == 0 {
+				rep.SampleWarning = w
+			} else {
+				rep.SampleWarning += " · " + w
+			}
+		}
+	}
+
+	macro30Up := len(b30) >= 10 && rep.LatestClose >= rep.EMA21_30m && rep.EMA9_30m >= rep.EMA21_30m*0.998
+	if len(b30) < 10 {
+		reasons = append(reasons, fmt.Sprintf("30m 样本不足(%d/21)，暂不确认大周期多头", len(b30)))
+	} else if len(b1d) < 2 {
+		if macro30Up {
+			rep.MacroTrendUp = true
+			score += 25 // Capped below 40 until >=2 daily candles are available
+			reasons = append(reasons, fmt.Sprintf("日线样本不足(%d根)，仅基于 30m 评估（大周期上限 25/40）", len(b1d)))
+		} else {
+			reasons = append(reasons, fmt.Sprintf("30m 均线走弱且日线样本不足(%d根)", len(b1d)))
+		}
+	} else {
 		lastD := b1d[len(b1d)-1]
 		prevD := b1d[len(b1d)-2]
-		macro1dOk = lastD.Close >= prevD.Low
-	}
-	if macro30Up && macro1dOk {
-		rep.MacroTrendUp = true
-		score += 40
-		reasons = append(reasons, "大周期(30m/日线)均线与结构保持多头")
-	} else {
-		reasons = append(reasons, "大周期结构走弱，防范利好兑现砸盘")
+		macro1dOk := lastD.Close >= prevD.Low
+		if macro30Up && macro1dOk {
+			rep.MacroTrendUp = true
+			score += 40
+			reasons = append(reasons, "大周期(30m/日线)均线与结构保持多头")
+		} else {
+			reasons = append(reasons, "大周期结构走弱，防范利好兑现砸盘")
+		}
 	}
 
 	// 2. Micro 5m momentum / pullback confirmation

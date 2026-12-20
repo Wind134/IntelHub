@@ -751,6 +751,7 @@ class StockWatchItem {
         'us' => '美股',
         'hk' => '港股',
         'cn' => 'A股',
+        'crypto' => '加密',
         _ => market.toUpperCase(),
       };
 

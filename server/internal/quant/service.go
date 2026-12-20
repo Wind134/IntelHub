@@ -23,15 +23,18 @@ const settingKeyRiskPolicy = "quant_risk_policy"
 var shanghaiTZ = time.FixedZone("Asia/Shanghai", 8*3600)
 
 type RiskPolicy struct {
-	DryRunOnly       bool    `json:"dry_run_only"`
-	KillSwitchActive bool    `json:"kill_switch_active"`
-	MaxOpenTrades    int     `json:"max_open_trades"`
-	MaxStakeUSD      float64 `json:"max_stake_usd"`
-	MaxDailyLossPct  float64 `json:"max_daily_loss_pct"`
-	MaxDrawdownPct   float64 `json:"max_drawdown_pct"`
-	ActiveStrategy   string  `json:"active_strategy"`
-	Exchange         string  `json:"exchange"`
-	UpdatedAt        int64   `json:"updated_at"`
+	DryRunOnly               bool    `json:"dry_run_only"`
+	KillSwitchActive         bool    `json:"kill_switch_active"`
+	PaperAutoExecute         bool    `json:"paper_auto_execute"`
+	AutoExecuteEmergencyStop bool    `json:"auto_execute_emergency_stop"`
+	RealRequireApproval      bool    `json:"real_require_approval"`
+	MaxOpenTrades            int     `json:"max_open_trades"`
+	MaxStakeUSD              float64 `json:"max_stake_usd"`
+	MaxDailyLossPct          float64 `json:"max_daily_loss_pct"`
+	MaxDrawdownPct           float64 `json:"max_drawdown_pct"`
+	ActiveStrategy           string  `json:"active_strategy"`
+	Exchange                 string  `json:"exchange"`
+	UpdatedAt                int64   `json:"updated_at"`
 }
 
 type StrategyTemplate struct {
@@ -137,14 +140,17 @@ type OverviewPayload struct {
 
 func DefaultRiskPolicy() RiskPolicy {
 	return RiskPolicy{
-		DryRunOnly:       true,
-		KillSwitchActive: false,
-		MaxOpenTrades:    3,
-		MaxStakeUSD:      500,
-		MaxDailyLossPct:  3.0,
-		MaxDrawdownPct:   10.0,
-		ActiveStrategy:   "MultiTimeframeTrendBreakout",
-		Exchange:         "okx",
+		DryRunOnly:               true,
+		KillSwitchActive:         false,
+		PaperAutoExecute:         true,
+		AutoExecuteEmergencyStop: true,
+		RealRequireApproval:      true,
+		MaxOpenTrades:            3,
+		MaxStakeUSD:              500,
+		MaxDailyLossPct:          3.0,
+		MaxDrawdownPct:           10.0,
+		ActiveStrategy:           "MultiTimeframeTrendBreakout",
+		Exchange:                 "okx",
 	}
 }
 
@@ -269,8 +275,25 @@ func (s *Service) LoadPolicy(ctx context.Context) RiskPolicy {
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return p
 	}
+	// Preserve safe true defaults when migrating legacy JSON blobs missing the new execution flags.
+	var overlay struct {
+		PaperAutoExecute         *bool `json:"paper_auto_execute"`
+		AutoExecuteEmergencyStop *bool `json:"auto_execute_emergency_stop"`
+		RealRequireApproval      *bool `json:"real_require_approval"`
+	}
 	if json.Unmarshal([]byte(raw), &p) != nil {
 		return DefaultRiskPolicy()
+	}
+	if json.Unmarshal([]byte(raw), &overlay) == nil {
+		if overlay.PaperAutoExecute == nil {
+			p.PaperAutoExecute = true
+		}
+		if overlay.AutoExecuteEmergencyStop == nil {
+			p.AutoExecuteEmergencyStop = true
+		}
+		if overlay.RealRequireApproval == nil {
+			p.RealRequireApproval = true
+		}
 	}
 	return normalizePolicy(p)
 }

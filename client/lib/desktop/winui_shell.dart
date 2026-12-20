@@ -10,11 +10,11 @@ import '../core/quant_models.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
 import '../platform/windows_tray.dart';
-import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
 import '../views/briefing_view.dart';
 import '../views/capital_view.dart';
+import '../views/quant_view.dart';
 import '../views/settings_view.dart';
 import '../widgets/quant_approval_popup.dart';
 import '../widgets/score_tier_badge.dart';
@@ -63,6 +63,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     }
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
     widget.store.attachQuantIntentHandler(_handleQuantIntentReceived);
+    widget.store.onQuantToastNotice = _showCornerToast;
     widget.store.onSystemMessage = _showCornerToast;
   }
 
@@ -73,6 +74,9 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
     }
     if (widget.store.onQuantIntentReceived == _handleQuantIntentReceived) {
       widget.store.onQuantIntentReceived = null;
+    }
+    if (widget.store.onQuantToastNotice == _showCornerToast) {
+      widget.store.onQuantToastNotice = null;
     }
     if (widget.store.onSystemMessage == _showCornerToast) {
       widget.store.onSystemMessage = null;
@@ -130,8 +134,7 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       isDesktop: true,
       onShowToast: _showCornerToast,
       onOpenQuantTab: () {
-        widget.store.setNavIndex(1);
-        unawaited(widget.store.capital.setTab(CapitalMarketTab.quant));
+        widget.store.setNavIndex(AppNavTab.quant.index);
         if (intent.market.isNotEmpty) {
           widget.store.capital.setQuantMarket(intent.market);
         }
@@ -246,6 +249,24 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
       return true;
     }
 
+    if (HardwareKeyboard.instance.isAltPressed &&
+        !HardwareKeyboard.instance.isControlPressed &&
+        !HardwareKeyboard.instance.isMetaPressed) {
+      final altIdx = switch (key) {
+        LogicalKeyboardKey.digit1 => 0,
+        LogicalKeyboardKey.digit2 => 1,
+        LogicalKeyboardKey.digit3 => 2,
+        LogicalKeyboardKey.digit4 => 3,
+        LogicalKeyboardKey.digit5 => 4,
+        LogicalKeyboardKey.digit6 => 5,
+        _ => -1,
+      };
+      if (altIdx >= 0) {
+        setState(() => _statusFlyoutOpen = false);
+        widget.store.setNavIndex(altIdx);
+        return true;
+      }
+    }
     if (widget.store.navIndex != 0) return false;
     final isFirsthand = widget.store.intelFeedMode == IntelFeedMode.firsthand;
 
@@ -376,7 +397,8 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
                         _WinUINavRail(
                           selectedIndex: store.navIndex,
                           hasIntelUnreadDot: (store.unreadLiveNavDot || store.unreadFirsthandNavDot) &&
-                              store.navIndex != 0,
+                              store.navIndex != AppNavTab.intel.index,
+                          pendingQuantCount: store.capital.quantPlatform?.pendingIntents.length ?? 0,
                           reducedMotion: store.reducedMotion,
                           onSelect: (idx) {
                             setState(() => _statusFlyoutOpen = false);
@@ -502,6 +524,13 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
           onShowToast: _showCornerToast,
         );
       case 2:
+        return QuantView(
+          store: store,
+          capital: store.capital,
+          isDesktop: true,
+          onShowToast: _showCornerToast,
+        );
+      case 3:
         return ArchiveView(
           store: store,
           isDesktop: true,
@@ -509,16 +538,17 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
           onOpenSource: (ev) => showOriginalSourceDialog(context, ev),
           onShowToast: _showCornerToast,
         );
-      case 3:
+      case 4:
         return BriefingView(
           store: store,
           isDesktop: true,
           onShowToast: _showCornerToast,
         );
-      case 4:
+      case 5:
       default:
         return SettingsView(
           store: store,
+          capital: store.capital,
           isDesktop: true,
           onShowToast: _showCornerToast,
         );
@@ -674,22 +704,18 @@ class _WinUINavRail extends StatelessWidget {
   const _WinUINavRail({
     required this.selectedIndex,
     required this.hasIntelUnreadDot,
+    required this.pendingQuantCount,
     required this.reducedMotion,
     required this.onSelect,
   });
 
   final int selectedIndex;
   final bool hasIntelUnreadDot;
+  final int pendingQuantCount;
   final bool reducedMotion;
   final ValueChanged<int> onSelect;
 
-  static const _items = <(IconData, IconData, String)>[
-    (Icons.bolt_outlined, Icons.bolt_rounded, '情报'),
-    (Icons.candlestick_chart_outlined, Icons.candlestick_chart_rounded, '资金'),
-    (Icons.search_outlined, Icons.search_rounded, '历史库'),
-    (Icons.menu_book_outlined, Icons.menu_book_rounded, '内参'),
-    (Icons.settings_outlined, Icons.settings_rounded, '系统'),
-  ];
+  static const _items = AppNavTab.values;
 
   static const double _itemHeight = 54.0;
   static const double _itemGap = 4.0;
@@ -726,10 +752,11 @@ class _WinUINavRail extends StatelessWidget {
               children: [
                 for (var i = 0; i < _items.length; i++) ...[
                   _NavRailButton(
-                    icon: selectedIndex == i ? _items[i].$2 : _items[i].$1,
-                    label: _items[i].$3,
+                    icon: selectedIndex == i ? _items[i].activeIcon : _items[i].icon,
+                    label: _items[i].label,
                     selected: selectedIndex == i,
-                    showDot: i == 0 && hasIntelUnreadDot,
+                    showDot: (i == AppNavTab.intel.index && hasIntelUnreadDot) ||
+                        (i == AppNavTab.quant.index && pendingQuantCount > 0),
                     onTap: () => onSelect(i),
                   ),
                   if (i < _items.length - 1) const SizedBox(height: _itemGap),

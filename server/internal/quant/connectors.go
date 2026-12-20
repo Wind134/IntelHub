@@ -366,6 +366,9 @@ func (m *ConnectorManager) applyLocked(cfg ConnectorConfig) {
 		}
 		if cfg.Enabled && strings.TrimSpace(cfg.BaseURL) != "" {
 			m.gw.RegisterAdapter(cfg.Broker, NewHTTPBrokerAdapter(cfg.Broker, cfg.BaseURL, cfg.BearerToken))
+			if cfg.Broker == "qmt" && m.gw.ledger != nil {
+				_ = m.gw.ledger.EnsureQMTAccount(context.Background())
+			}
 		} else {
 			m.gw.UnregisterAdapter(cfg.Broker)
 		}

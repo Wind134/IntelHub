@@ -8,11 +8,11 @@ import '../core/quant_models.dart';
 import '../desktop/winui_detail_pane.dart';
 import '../design/design_tokens.dart';
 import '../design/motion_physics.dart';
-import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
 import '../views/archive_view.dart';
 import '../views/briefing_view.dart';
 import '../views/capital_view.dart';
+import '../views/quant_view.dart';
 import '../views/settings_view.dart';
 import '../widgets/quant_approval_popup.dart';
 import 'm3_detail_page.dart';
@@ -41,12 +41,18 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   late bool _showIntelDot;
   late bool _reducedMotion;
 
+  int _visibleIdxFor(int globalIdx, List<AppNavTab> visibleTabs) {
+    if (globalIdx < 0 || globalIdx >= AppNavTab.values.length) return -1;
+    return visibleTabs.indexOf(AppNavTab.values[globalIdx]);
+  }
+
   @override
   void initState() {
     super.initState();
     _syncShellFields();
-    _capsuleFrom = _navIndex.toDouble();
-    _capsuleTo = _navIndex.toDouble();
+    final visIdx = _visibleIdxFor(_navIndex, widget.store.visibleMobileTabs);
+    _capsuleFrom = visIdx >= 0 ? visIdx.toDouble() : 0.0;
+    _capsuleTo = visIdx >= 0 ? visIdx.toDouble() : 0.0;
     _tabAnimCtrl = AnimationController.unbounded(
       vsync: this,
       value: 1.0,
@@ -55,6 +61,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
     widget.store.addListener(_onStoreChanged);
     widget.store.onNotificationEventOpened = _handleNotificationOpened;
     widget.store.attachQuantIntentHandler(_handleQuantIntentReceived);
+    widget.store.onQuantToastNotice = _showMessage;
     widget.store.onSystemMessage = _showMessage;
   }
 
@@ -65,6 +72,9 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
     }
     if (widget.store.onQuantIntentReceived == _handleQuantIntentReceived) {
       widget.store.onQuantIntentReceived = null;
+    }
+    if (widget.store.onQuantToastNotice == _showMessage) {
+      widget.store.onQuantToastNotice = null;
     }
     if (widget.store.onSystemMessage == _showMessage) {
       widget.store.onSystemMessage = null;
@@ -78,10 +88,13 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
 
   void _onTabAnimStatus(AnimationStatus status) {
     if (status == AnimationStatus.completed && _fromIndex != null && mounted) {
+      final visIdx = _visibleIdxFor(_navIndex, widget.store.visibleMobileTabs);
       setState(() {
         _fromIndex = null;
-        _capsuleFrom = _navIndex.toDouble();
-        _capsuleTo = _navIndex.toDouble();
+        if (visIdx >= 0) {
+          _capsuleFrom = visIdx.toDouble();
+          _capsuleTo = visIdx.toDouble();
+        }
       });
     }
   }
@@ -98,25 +111,30 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
     final nextDot =
         (widget.store.unreadLiveNavDot || widget.store.unreadFirsthandNavDot) && nextIndex != 0;
     final nextReduced = widget.store.reducedMotion;
-    if (nextIndex == _navIndex && nextDot == _showIntelDot && nextReduced == _reducedMotion) {
-      return;
-    }
+    final visibleTabs = widget.store.visibleMobileTabs;
+    final nextVis = _visibleIdxFor(nextIndex, visibleTabs);
     final indexChanged = nextIndex != _navIndex;
     final progress = _tabAnimCtrl.value.clamp(0.0, 1.0);
     final currentCapsule = _capsuleFrom + (_capsuleTo - _capsuleFrom) * progress;
     setState(() {
       if (indexChanged) {
-        if (nextReduced) {
+        if (nextReduced || nextVis < 0) {
           _fromIndex = null;
-          _capsuleFrom = nextIndex.toDouble();
-          _capsuleTo = nextIndex.toDouble();
+          if (nextVis >= 0) {
+            _capsuleFrom = nextVis.toDouble();
+            _capsuleTo = nextVis.toDouble();
+          }
           _tabAnimCtrl.value = 1.0;
         } else {
+          final prevVis = _visibleIdxFor(_navIndex, visibleTabs);
           _fromIndex = _navIndex;
-          _capsuleFrom = currentCapsule;
-          _capsuleTo = nextIndex.toDouble();
+          _capsuleFrom = prevVis >= 0 ? currentCapsule : nextVis.toDouble();
+          _capsuleTo = nextVis.toDouble();
           _tabAnimCtrl.animateWith(SpringSimulation(_kTabSpring, 0.0, 1.0, 0.0));
         }
+      } else if (nextVis >= 0 && _fromIndex == null) {
+        _capsuleFrom = nextVis.toDouble();
+        _capsuleTo = nextVis.toDouble();
       }
       _navIndex = nextIndex;
       _showIntelDot = nextDot;
@@ -143,8 +161,7 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
       isDesktop: false,
       onShowToast: _showMessage,
       onOpenQuantTab: () {
-        widget.store.setNavIndex(1);
-        unawaited(widget.store.capital.setTab(CapitalMarketTab.quant));
+        widget.store.setNavIndex(AppNavTab.quant.index);
         if (intent.market.isNotEmpty) {
           widget.store.capital.setQuantMarket(intent.market);
         }
@@ -203,6 +220,8 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) {
     final t = context.intelTokens;
     final store = widget.store;
+    final visibleTabs = store.visibleMobileTabs;
+    final visibleIdx = _visibleIdxFor(_navIndex, visibleTabs);
 
     return Scaffold(
       backgroundColor: t.micaBg,
@@ -236,6 +255,18 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
             tabIndex: 2,
             active: _navIndex == 2,
             backgroundColor: t.micaBg,
+            builder: (_) => QuantView(
+              store: store,
+              capital: store.capital,
+              isDesktop: false,
+              onShowToast: _showMessage,
+            ),
+          ),
+          _ActiveAwareTabPane(
+            store: store,
+            tabIndex: 3,
+            active: _navIndex == 3,
+            backgroundColor: t.micaBg,
             builder: (_) => ArchiveView(
               store: store,
               isDesktop: false,
@@ -252,8 +283,8 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           ),
           _ActiveAwareTabPane(
             store: store,
-            tabIndex: 3,
-            active: _navIndex == 3,
+            tabIndex: 4,
+            active: _navIndex == 4,
             backgroundColor: t.micaBg,
             builder: (_) => BriefingView(
               store: store,
@@ -263,11 +294,12 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
           ),
           _ActiveAwareTabPane(
             store: store,
-            tabIndex: 4,
-            active: _navIndex == 4,
+            tabIndex: 5,
+            active: _navIndex == 5,
             backgroundColor: t.micaBg,
             builder: (_) => SettingsView(
               store: store,
+              capital: store.capital,
               isDesktop: false,
               onShowToast: _showMessage,
             ),
@@ -276,13 +308,16 @@ class _M3ShellState extends State<M3Shell> with SingleTickerProviderStateMixin {
       ),
       bottomNavigationBar: RepaintBoundary(
         child: _M3CapsuleBottomBar(
-          selectedIndex: _navIndex,
+          tabs: visibleTabs,
+          selectedVisibleIndex: visibleIdx,
           capsuleFrom: _capsuleFrom,
           capsuleTo: _capsuleTo,
           animation: _tabAnimCtrl,
           showIntelDot: _showIntelDot,
+          pendingQuantDot: (store.capital.quantPlatform?.pendingIntents.isNotEmpty ?? false) &&
+              _navIndex != AppNavTab.quant.index,
           reducedMotion: _reducedMotion,
-          onSelected: _onTabTapped,
+          onSelected: (visIdx) => _onTabTapped(visibleTabs[visIdx].index),
         ),
       ),
     );
@@ -446,30 +481,26 @@ class _OpaqueSlideTabStack extends StatelessWidget {
 /// frame-locked to the page slide controller.
 class _M3CapsuleBottomBar extends StatelessWidget {
   const _M3CapsuleBottomBar({
-    required this.selectedIndex,
+    required this.tabs,
+    required this.selectedVisibleIndex,
     required this.capsuleFrom,
     required this.capsuleTo,
     required this.animation,
     required this.showIntelDot,
+    required this.pendingQuantDot,
     required this.reducedMotion,
     required this.onSelected,
   });
 
-  final int selectedIndex;
+  final List<AppNavTab> tabs;
+  final int selectedVisibleIndex; // -1 when active tab is hidden from mobile bottom bar
   final double capsuleFrom;
   final double capsuleTo;
   final Animation<double> animation;
   final bool showIntelDot;
+  final bool pendingQuantDot;
   final bool reducedMotion;
   final ValueChanged<int> onSelected;
-
-  static const _tabs = <({String label, IconData icon, IconData activeIcon})>[
-    (label: '情报', icon: Icons.bolt_outlined, activeIcon: Icons.bolt_rounded),
-    (label: '资金', icon: Icons.candlestick_chart_outlined, activeIcon: Icons.candlestick_chart_rounded),
-    (label: '历史库', icon: Icons.inventory_2_outlined, activeIcon: Icons.inventory_2_rounded),
-    (label: '内参', icon: Icons.auto_stories_outlined, activeIcon: Icons.auto_stories_rounded),
-    (label: '系统', icon: Icons.settings_outlined, activeIcon: Icons.settings_rounded),
-  ];
 
   @override
   Widget build(BuildContext context) {
@@ -478,6 +509,10 @@ class _M3CapsuleBottomBar extends StatelessWidget {
       const Duration(milliseconds: 220),
       reducedMotion: reducedMotion,
     );
+    final isCompact6 = tabs.length >= 6;
+    final maxIdx = (tabs.length - 1).clamp(0, 10).toDouble();
+    final safeFrom = capsuleFrom.clamp(0.0, maxIdx);
+    final safeTo = capsuleTo.clamp(0.0, maxIdx);
 
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -487,51 +522,56 @@ class _M3CapsuleBottomBar extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(6, 7, 6, 6),
+          padding: EdgeInsets.fromLTRB(isCompact6 ? 2 : 6, 7, isCompact6 ? 2 : 6, 6),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final slotWidth = constraints.maxWidth / _tabs.length;
-              final pillWidth = (slotWidth - 6).clamp(54.0, 76.0);
+              final slotWidth = constraints.maxWidth / (tabs.isEmpty ? 1 : tabs.length);
+              final pillWidth = isCompact6
+                  ? (slotWidth - 4).clamp(46.0, 68.0)
+                  : (slotWidth - 6).clamp(54.0, 76.0);
               final pillSlide = reducedMotion
-                  ? AlwaysStoppedAnimation<Offset>(Offset(selectedIndex.toDouble(), 0))
+                  ? AlwaysStoppedAnimation<Offset>(
+                      Offset(selectedVisibleIndex.clamp(0, tabs.length - 1).toDouble(), 0),
+                    )
                   : Tween<Offset>(
-                      begin: Offset(capsuleFrom, 0),
-                      end: Offset(capsuleTo, 0),
+                      begin: Offset(safeFrom, 0),
+                      end: Offset(safeTo, 0),
                     ).animate(animation);
               return SizedBox(
                 height: 52,
                 child: Stack(
                   alignment: Alignment.centerLeft,
                   children: [
-                    // GPU-translated full-enclosure capsule indicator (zero layout per frame)
-                    SlideTransition(
-                      position: pillSlide,
-                      child: SizedBox(
-                        width: slotWidth,
-                        height: 52,
-                        child: Center(
-                          child: Container(
-                            width: pillWidth,
-                            height: 48,
-                            decoration: BoxDecoration(
-                              color: t.accentContainer,
-                              borderRadius: BorderRadius.circular(18),
+                    if (selectedVisibleIndex >= 0 && selectedVisibleIndex < tabs.length)
+                      SlideTransition(
+                        position: pillSlide,
+                        child: SizedBox(
+                          width: slotWidth,
+                          height: 52,
+                          child: Center(
+                            child: Container(
+                              width: pillWidth,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: t.accentContainer,
+                                borderRadius: BorderRadius.circular(18),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                    // Foreground 5 tab buttons
                     Row(
                       children: [
-                        for (var i = 0; i < _tabs.length; i++)
+                        for (var i = 0; i < tabs.length; i++)
                           Expanded(
                             child: _CapsuleTabItem(
-                              label: _tabs[i].label,
-                              icon: _tabs[i].icon,
-                              activeIcon: _tabs[i].activeIcon,
-                              selected: selectedIndex == i,
-                              showDot: i == 0 && showIntelDot,
+                              label: isCompact6 ? tabs[i].compactLabel : tabs[i].label,
+                              icon: tabs[i].icon,
+                              activeIcon: tabs[i].activeIcon,
+                              selected: selectedVisibleIndex == i,
+                              showDot: (tabs[i] == AppNavTab.intel && showIntelDot) ||
+                                  (tabs[i] == AppNavTab.quant && pendingQuantDot),
+                              compact: isCompact6,
                               duration: dur,
                               onTap: () => onSelected(i),
                             ),
@@ -558,6 +598,7 @@ class _CapsuleTabItem extends StatelessWidget {
     required this.showDot,
     required this.duration,
     required this.onTap,
+    this.compact = false,
   });
 
   final String label;
@@ -565,6 +606,7 @@ class _CapsuleTabItem extends StatelessWidget {
   final IconData activeIcon;
   final bool selected;
   final bool showDot;
+  final bool compact;
   final Duration duration;
   final VoidCallback onTap;
 
@@ -605,7 +647,7 @@ class _CapsuleTabItem extends StatelessWidget {
             duration: duration,
             curve: Curves.fastOutSlowIn,
             style: TextStyle(
-              fontSize: 11.0,
+              fontSize: compact ? 10.5 : 11.0,
               fontWeight: FontWeight.w600,
               color: fg,
               height: 1.15,

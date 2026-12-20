@@ -19,6 +19,29 @@ import '../platform/secure_vault.dart';
 import '../platform/windows_tray.dart';
 import 'capital_store.dart';
 
+enum AppNavTab {
+  intel('情报', '情报', Icons.bolt_outlined, Icons.bolt_rounded),
+  capital('资金', '资金', Icons.candlestick_chart_outlined, Icons.candlestick_chart_rounded),
+  quant('量化', '量化', Icons.auto_graph_outlined, Icons.auto_graph_rounded),
+  archive('历史库', '历史', Icons.inventory_2_outlined, Icons.inventory_2_rounded),
+  briefing('内参', '内参', Icons.auto_stories_outlined, Icons.auto_stories_rounded),
+  settings('系统', '系统', Icons.settings_outlined, Icons.settings_rounded);
+
+  const AppNavTab(this.label, this.compactLabel, this.icon, this.activeIcon);
+  final String label;
+  final String compactLabel;
+  final IconData icon;
+  final IconData activeIcon;
+}
+
+const List<AppNavTab> kDefaultMobileVisibleTabs = <AppNavTab>[
+  AppNavTab.intel,
+  AppNavTab.capital,
+  AppNavTab.quant,
+  AppNavTab.briefing,
+  AppNavTab.settings,
+];
+
 enum IntelFeedMode {
   all('全部实时'),
   firsthand('一手源');
@@ -272,7 +295,13 @@ class IntelWorkspaceStore extends ChangeNotifier {
   String loggedInUser = '';
   String loggedInEmail = '';
   bool emailVerified = false;
-  int navIndex = 0; // 0=Intel, 1=Capital, 2=Archive, 3=Briefing, 4=Settings
+  int navIndex = 0; // 0=Intel, 1=Capital, 2=Quant, 3=Archive, 4=Briefing, 5=Settings
+  List<AppNavTab> visibleMobileTabs = List<AppNavTab>.of(kDefaultMobileVisibleTabs);
+  bool quantNotifyPaperAutoFill = true;
+  bool quantPopupPendingApproval = true;
+  bool quantNotifyReconcileAlerts = true;
+  String? requestedSettingsSection;
+  void Function(String message)? onQuantToastNotice;
   IntelFeedMode intelFeedMode = IntelFeedMode.all;
   bool unreadLiveNavDot = false;
   bool unreadFirsthandNavDot = false;
@@ -628,6 +657,20 @@ class IntelWorkspaceStore extends ChangeNotifier {
     uiFontScale = (prefs.getDouble('ui_font_scale') ?? 1.0).clamp(0.90, 1.20);
     uiFontWeightBoost = (prefs.getInt('ui_font_weight_boost') ?? 0).clamp(0, 1);
     articleNoImageMode = prefs.getBool('article_no_image_mode') ?? false;
+    final savedTabs = prefs.getStringList('mobile_visible_nav_tabs');
+    if (savedTabs != null && savedTabs.isNotEmpty) {
+      final parsed = savedTabs
+          .map((name) => AppNavTab.values.where((t) => t.name == name).firstOrNull)
+          .whereType<AppNavTab>()
+          .toSet();
+      parsed.add(AppNavTab.settings);
+      if (parsed.length >= 2) {
+        visibleMobileTabs = AppNavTab.values.where(parsed.contains).toList();
+      }
+    }
+    quantNotifyPaperAutoFill = prefs.getBool('quant_notify_paper_auto_fill') ?? true;
+    quantPopupPendingApproval = prefs.getBool('quant_popup_pending_approval') ?? true;
+    quantNotifyReconcileAlerts = prefs.getBool('quant_notify_reconcile_alerts') ?? true;
 
     final savedRead = prefs.getStringList('read_event_ids_v1');
     if (savedRead != null) {
@@ -903,34 +946,98 @@ class IntelWorkspaceStore extends ChangeNotifier {
     _safeNotify();
   }
 
+  List<AppNavTab> get hiddenMobileTabs =>
+      AppNavTab.values.where((t) => !visibleMobileTabs.contains(t)).toList(growable: false);
+
+  Future<void> setMobileTabVisible(AppNavTab tab, bool visible) async {
+    if (tab == AppNavTab.settings) return; // settings locked always visible
+    final next = visibleMobileTabs.toSet();
+    if (visible) {
+      next.add(tab);
+    } else {
+      if (next.length <= 2) return; // keep at least settings + 1 business tab
+      next.remove(tab);
+    }
+    visibleMobileTabs = AppNavTab.values.where(next.contains).toList(growable: false);
+    _safeNotify(navOnly: true);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      'mobile_visible_nav_tabs',
+      visibleMobileTabs.map((e) => e.name).toList(growable: false),
+    );
+  }
+
+  Future<void> resetMobileVisibleTabs() async {
+    visibleMobileTabs = List<AppNavTab>.of(kDefaultMobileVisibleTabs);
+    _safeNotify(navOnly: true);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      'mobile_visible_nav_tabs',
+      visibleMobileTabs.map((e) => e.name).toList(growable: false),
+    );
+  }
+
+  Future<void> setQuantNotificationPrefs({
+    bool? paperAutoFill,
+    bool? popupPendingApproval,
+    bool? reconcileAlerts,
+  }) async {
+    if (paperAutoFill != null) quantNotifyPaperAutoFill = paperAutoFill;
+    if (popupPendingApproval != null) quantPopupPendingApproval = popupPendingApproval;
+    if (reconcileAlerts != null) quantNotifyReconcileAlerts = reconcileAlerts;
+    _safeNotify();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('quant_notify_paper_auto_fill', quantNotifyPaperAutoFill);
+    await prefs.setBool('quant_popup_pending_approval', quantPopupPendingApproval);
+    await prefs.setBool('quant_notify_reconcile_alerts', quantNotifyReconcileAlerts);
+  }
+
+  String? consumeRequestedSettingsSection() {
+    final s = requestedSettingsSection;
+    requestedSettingsSection = null;
+    return s;
+  }
+
+  void openQuantSettings() {
+    requestedSettingsSection = 'quant';
+    setNavIndex(AppNavTab.settings.index);
+    _safeNotify();
+  }
+
   void setNavIndex(int idx) {
     if (navIndex == idx) return;
     navIndex = idx;
-    if (idx == 0) {
+    if (idx == AppNavTab.intel.index) {
       if (intelFeedMode == IntelFeedMode.all) {
         unreadLiveNavDot = false;
       } else {
         unreadFirsthandNavDot = false;
       }
-    } else if (idx == 1) {
+    } else if (idx == AppNavTab.capital.index) {
       Future<void>.delayed(const Duration(milliseconds: 260), () {
-        if (!_disposed && navIndex == 1) {
+        if (!_disposed && navIndex == AppNavTab.capital.index) {
           unawaited(capital.ensureLoaded());
         }
       });
-    } else if (idx == 2 && !loadedArchiveOnce) {
+    } else if (idx == AppNavTab.quant.index) {
       Future<void>.delayed(const Duration(milliseconds: 260), () {
-        if (!_disposed && navIndex == 2 && !loadedArchiveOnce) {
+        if (!_disposed && navIndex == AppNavTab.quant.index) {
+          unawaited(capital.ensureQuantLoaded());
+        }
+      });
+    } else if (idx == AppNavTab.archive.index && !loadedArchiveOnce) {
+      Future<void>.delayed(const Duration(milliseconds: 260), () {
+        if (!_disposed && navIndex == AppNavTab.archive.index && !loadedArchiveOnce) {
           unawaited(refreshArchiveEvents());
         }
       });
-    } else if (idx == 3 && !loadedDigestsOnce) {
+    } else if (idx == AppNavTab.briefing.index && !loadedDigestsOnce) {
       Future<void>.delayed(const Duration(milliseconds: 260), () {
-        if (!_disposed && navIndex == 3 && !loadedDigestsOnce) {
+        if (!_disposed && navIndex == AppNavTab.briefing.index && !loadedDigestsOnce) {
           unawaited(loadDigests());
         }
       });
-    } else if (idx == 4) {
+    } else if (idx == AppNavTab.settings.index) {
       final now = DateTime.now();
       final stale = _lastSettingsTabSyncAt == null ||
           now.difference(_lastSettingsTabSyncAt!) > const Duration(seconds: 30) ||
@@ -938,11 +1045,13 @@ class IntelWorkspaceStore extends ChangeNotifier {
       if (stale) {
         _lastSettingsTabSyncAt = now;
         Future<void>.delayed(const Duration(milliseconds: 280), () {
-          if (_disposed || navIndex != 4) return;
+          if (_disposed || navIndex != AppNavTab.settings.index) return;
           unawaited(loadOverview());
           if (modelSettings == null) unawaited(loadModelSettings());
           unawaited(loadBudgetPolicy());
           unawaited(loadNotificationPolicy());
+          unawaited(loadStockWatchlist());
+          unawaited(capital.ensureQuantLoaded());
         });
       }
     }
@@ -1451,7 +1560,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
       if (rawPayload is Map<String, dynamic>) {
         final intent = QuantOrderIntent.fromJson(rawPayload);
         final nowUnix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-        final isPending = intent.status.toUpperCase() == 'PENDING';
+        final status = intent.status.toUpperCase();
+        final isPending = status == 'PENDING';
         final notExpired = intent.expiresAt <= 0 || intent.expiresAt > nowUnix;
         if (intent.intentId.isNotEmpty &&
             isPending &&
@@ -1465,9 +1575,16 @@ class IntelWorkspaceStore extends ChangeNotifier {
             }
           }
           // On Android background, only fire OS notification to avoid blocking future notification taps.
-          if (!isAndroidBg) {
+          if (!isAndroidBg && quantPopupPendingApproval) {
             _deliverQuantIntent(intent);
           }
+        } else if (status == 'FILLED' &&
+            intent.intentId.isNotEmpty &&
+            quantNotifyPaperAutoFill &&
+            !_notifiedQuantIntentIds.contains('filled:${intent.intentId}')) {
+          markQuantIntentNotified('filled:${intent.intentId}');
+          final sideLabel = intent.side.toUpperCase() == 'BUY' ? '买入' : '卖出';
+          onQuantToastNotice?.call('模拟盘已自动$sideLabel ${intent.symbol}');
         }
       }
       return;
@@ -1782,8 +1899,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
       return;
     }
     if (switchTab) {
-      setNavIndex(1);
-      await capital.setTab(CapitalMarketTab.quant);
+      setNavIndex(AppNavTab.quant.index);
+      await capital.ensureQuantLoaded();
     }
     try {
       final snap = await capital.api.fetchQuantPlatform();
@@ -1832,7 +1949,9 @@ class IntelWorkspaceStore extends ChangeNotifier {
       if (!sess.asking) {
         sess.threads = detail.threads;
       }
-      if (navIndex != 0 && navIndex != 2) navIndex = 0;
+      if (navIndex != AppNavTab.intel.index && navIndex != AppNavTab.archive.index) {
+        navIndex = AppNavTab.intel.index;
+      }
       await markRead(detail.event.id);
       _safeNotify();
       onNotificationEventOpened?.call(detail.event);

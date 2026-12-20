@@ -630,6 +630,11 @@ void main() {
     expect(find.textContaining('90 根 · 视口 60'), findsOneWidget);
     expect(find.textContaining('EMA9'), findsOneWidget);
 
+    // On mobile hosts default mode is inspect ('看数'); switch to pan ('平移') before dragging.
+    if (find.text('看数').evaluate().isNotEmpty) {
+      await tester.tap(find.text('看数'));
+      await tester.pump();
+    }
     // Drag right to pan into historical bars -> jump-to-latest pill appears.
     await tester.drag(find.byType(CustomPaint).first, const Offset(120, 0));
     await tester.pumpAndSettle();

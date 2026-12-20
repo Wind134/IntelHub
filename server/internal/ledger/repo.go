@@ -203,7 +203,7 @@ CREATE INDEX IF NOT EXISTS idx_q_eod_date ON q_eod_reports(report_date DESC);
 	now := time.Now().Unix()
 	seeds := []Account{
 		{AccountID: "futu_sim", Broker: "futu", TrdEnv: "SIMULATE", BaseCurrency: "HKD", Equity: 10000, Cash: 10000, UpdatedAt: now},
-		{AccountID: "okx_paper", Broker: "freqtrade", TrdEnv: "PAPER", BaseCurrency: "USDT", Equity: 10000, Cash: 10000, UpdatedAt: now},
+		{AccountID: "okx_paper", Broker: "okx_shadow", TrdEnv: "PAPER", BaseCurrency: "USDT", Equity: 10000, Cash: 10000, UpdatedAt: now},
 		{AccountID: "cn_shadow", Broker: "shadow", TrdEnv: "SIMULATE", BaseCurrency: "RMB", Equity: 100000, Cash: 100000, UpdatedAt: now},
 	}
 	for _, a := range seeds {
@@ -614,6 +614,43 @@ func (r *Repo) ListOrderIntents(ctx context.Context, status string, limit int) (
 		out = append(out, it)
 	}
 	return out, rows.Err()
+}
+
+// EnsureQMTAccount creates the isolated CN miniQMT simulated account when QMT sidecar is enabled.
+func (r *Repo) EnsureQMTAccount(ctx context.Context) error {
+	if r.st == nil || r.st.IsReadOnly() {
+		return nil
+	}
+	now := time.Now().Unix()
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	_, err := r.st.WriteDB().ExecContext(ctx, `
+		INSERT OR IGNORE INTO q_accounts(account_id, broker, trd_env, base_currency, equity, cash, reconcile_frozen, frozen_reason, last_reconciled_at, updated_at)
+		VALUES('cn_qmt', 'qmt', 'SIMULATE', 'RMB', 100000, 100000, 0, '', 0, ?)
+	`, now)
+	return err
+}
+
+// ExpireStaleIntents atomically transitions TTL-expired PENDING intents to EXPIRED so stop-losses never deadlock.
+func (r *Repo) ExpireStaleIntents(ctx context.Context, nowUnix int64) (int64, error) {
+	if r.st == nil || r.st.IsReadOnly() {
+		return 0, nil
+	}
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	res, err := r.st.WriteDB().ExecContext(ctx, `
+		UPDATE q_order_intents
+		SET status = 'EXPIRED', reject_reason = '审批超过 TTL 自动过期', updated_at = ?
+		WHERE status = 'PENDING' AND expires_at > 0 AND expires_at <= ?
+	`, nowUnix, nowUnix)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }
 
 // ListRecentNonPendingIntents returns the most recent executed/rejected/expired order intents.

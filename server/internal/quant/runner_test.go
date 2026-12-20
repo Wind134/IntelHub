@@ -29,6 +29,10 @@ func TestStrategyRunnerGeneratesDeduplicatedBuyAndExitIntents(t *testing.T) {
 	fg.SetClock(func() time.Time { return now })
 	bars := market.NewBarStore(market.DefaultRingCapacity, cal)
 	svc := NewService(st, nil)
+	pol := svc.LoadPolicy(ctx)
+	pol.PaperAutoExecute = false
+	pol.AutoExecuteEmergencyStop = false
+	_, _ = svc.SavePolicy(ctx, pol)
 	gw := NewGateway(svc, led, fg, bars, cal)
 	gw.SetClock(func() time.Time { return now })
 
@@ -112,6 +116,10 @@ func TestStrategyRunnerSkipsClosedMarketAndDedupsSameBarAfterRejection(t *testin
 	fg.SetClock(func() time.Time { return now })
 	bars := market.NewBarStore(market.DefaultRingCapacity, cal)
 	svc := NewService(st, nil)
+	pol := svc.LoadPolicy(ctx)
+	pol.PaperAutoExecute = false
+	pol.AutoExecuteEmergencyStop = false
+	_, _ = svc.SavePolicy(ctx, pol)
 	gw := NewGateway(svc, led, fg, bars, cal)
 	gw.SetClock(func() time.Time { return now })
 

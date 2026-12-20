@@ -25,6 +25,8 @@ class CapitalQuantTab extends StatefulWidget {
     required this.onShowToast,
     this.isIntentNotified,
     this.onMarkIntentNotified,
+    this.onOpenQuantSettings,
+    this.watchlistSymbols = const [],
   });
 
   final CapitalStore capital;
@@ -32,6 +34,8 @@ class CapitalQuantTab extends StatefulWidget {
   final void Function(String message, {String? actionLabel, VoidCallback? onAction}) onShowToast;
   final bool Function(String intentId)? isIntentNotified;
   final ValueChanged<String>? onMarkIntentNotified;
+  final VoidCallback? onOpenQuantSettings;
+  final List<String> watchlistSymbols;
 
   @override
   State<CapitalQuantTab> createState() => _CapitalQuantTabState();
@@ -651,6 +655,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             onSelectSymbol: (s) => unawaited(cap.loadSymbolQuote(s)),
             onScanResonance: _handleScanResonance,
             onProposeIntent: _handleProposeIntent,
+            watchlistSymbols: widget.watchlistSymbols,
           );
     final quoteCard = selectedMkt == 'ALL'
         ? null
@@ -685,6 +690,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             intents: filteredIntents,
             busy: cap.mutatingQuant,
             isDesktop: widget.isDesktop,
+            paperAutoExecute: pol.paperAutoExecute,
             onApprove: _handleApproveIntent,
             onReject: _handleRejectIntent,
           );
@@ -933,7 +939,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final scCfg = data.sidecarConfig;
     final hasCriticalDryRunConflict = data.sidecarConnected && pol.dryRunOnly && scCfg != null && !scCfg.dryRun;
     final sidecarModeLabel = data.sidecarConnected && scCfg != null
-        ? (scCfg.dryRun ? 'Sidecar 实效: 模拟盘' : 'Sidecar 实效: 实盘！')
+        ? (scCfg.dryRun ? 'Freqtrade 独立侧车 · 实际: 模拟盘' : 'Freqtrade 独立侧车 · 实际: 实盘！')
         : (pol.dryRunOnly ? 'Paper 模拟盘默认模式' : '实盘模式（严密风控）');
     final modeBg = hasCriticalDryRunConflict
         ? t.danger.withValues(alpha: 0.14)
@@ -1024,14 +1030,22 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 height: 28,
                 icon: Icons.tune_rounded,
                 label: '风控护栏',
-                onPressed: busy ? null : () => _openRiskEditor(pol),
+                onPressed: busy
+                    ? null
+                    : () => widget.onOpenQuantSettings != null
+                        ? widget.onOpenQuantSettings!()
+                        : _openRiskEditor(pol),
               ),
               WinButton(
                 variant: WinButtonVariant.standard,
                 height: 28,
                 icon: Icons.cable_rounded,
                 label: '通道配置',
-                onPressed: busy ? null : _openConnectorsDialog,
+                onPressed: busy
+                    ? null
+                    : () => widget.onOpenQuantSettings != null
+                        ? widget.onOpenQuantSettings!()
+                        : _openConnectorsDialog(),
               ),
               if (data.sidecarConfigured) ...[
                 WinButton(
@@ -1063,14 +1077,39 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                   color: (hasCriticalDryRunConflict ? t.danger : t.amber).withValues(alpha: 0.35),
                 ),
               ),
-              child: Text(
-                '风控期望与 Sidecar 实生效配置存在差异：${data.policyMismatches.join('；')}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: t.wMedium,
-                  fontVariations: t.varMedium,
-                  color: hasCriticalDryRunConflict ? t.danger : t.amber,
-                ),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '风控期望与 Sidecar 实际生效配置存在差异：${data.policyMismatches.join('；')}（切换侧车策略需在 Freqtrade 配置中重载）',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: t.wMedium,
+                      fontVariations: t.varMedium,
+                      color: hasCriticalDryRunConflict ? t.danger : t.amber,
+                    ),
+                  ),
+                  if (data.strategyRunning.isNotEmpty && data.strategyRunning != pol.activeStrategy)
+                    WinButton(
+                      variant: WinButtonVariant.subtle,
+                      height: 24,
+                      label: '对齐侧车策略',
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              try {
+                                await widget.capital.saveQuantRisk(
+                                  pol.copyWith(activeStrategy: data.strategyRunning),
+                                );
+                                widget.onShowToast('已对齐本地期望策略至 ${data.strategyRunning}');
+                              } catch (e) {
+                                widget.onShowToast('对齐失败：$e');
+                              }
+                            },
+                    ),
+                ],
               ),
             ),
           ],

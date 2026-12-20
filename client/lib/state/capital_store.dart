@@ -11,7 +11,6 @@ enum CapitalMarketTab {
   hk('港股 CCASS'),
   us('美股 13F'),
   crypto('加密资金'),
-  quant('量化交易'),
   watchlist('监控池');
 
   const CapitalMarketTab(this.label);
@@ -22,7 +21,6 @@ enum CapitalMarketTab {
         CapitalMarketTab.hk => 'hk',
         CapitalMarketTab.us => 'us',
         CapitalMarketTab.crypto => 'crypto',
-        CapitalMarketTab.quant => 'crypto',
         CapitalMarketTab.watchlist => 'all',
       };
 }
@@ -110,11 +108,32 @@ class CapitalStore extends ChangeNotifier {
       CapitalMarketTab.hk => hkData == null,
       CapitalMarketTab.us => usData == null,
       CapitalMarketTab.crypto => cryptoData == null,
-      CapitalMarketTab.quant => quantData == null,
       CapitalMarketTab.watchlist => watchlist.isEmpty,
     };
     if (needsLoad) {
       await refreshActive(includeOverview: overview == null);
+    }
+  }
+
+  /// Lazily loads or silently refreshes the standalone Quant Trading workbench.
+  Future<void> ensureQuantLoaded({bool force = false}) async {
+    if (_disposed) return;
+    if (!force && quantData != null && quantPlatform != null) {
+      unawaited(refreshQuantSilent());
+      return;
+    }
+    try {
+      final res = await api.fetchQuantOverview();
+      if (_disposed) return;
+      quantData = res;
+      lastQuantSyncAt = DateTime.now();
+      await _syncQuantPlatformExtras();
+      _safeNotify();
+    } catch (e) {
+      if (!_disposed) {
+        error = '加载量化数据失败：$e';
+        _safeNotify();
+      }
     }
   }
 
@@ -181,12 +200,6 @@ class CapitalStore extends ChangeNotifier {
         } else if (selectedCryptoSymbol.isNotEmpty) {
           unawaited(selectCryptoSymbol(selectedCryptoSymbol, force: true));
         }
-      case CapitalMarketTab.quant:
-        final res = await api.fetchQuantOverview();
-        if (_disposed) return;
-        quantData = res;
-        lastQuantSyncAt = DateTime.now();
-        await _syncQuantPlatformExtras();
       case CapitalMarketTab.watchlist:
         final list = await api.fetchCapitalWatchlist();
         if (_disposed) return;

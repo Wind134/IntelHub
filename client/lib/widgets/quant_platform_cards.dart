@@ -120,7 +120,7 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
                     if (m.lastSymbol.isNotEmpty) ...[
                       const SizedBox(width: 4),
                       Text(
-                        '(${m.ageSec}s)',
+                        '(${_formatMarketAge(m.ageSec, m.status)})',
                         style: TextStyle(fontSize: 11, color: t.textTertiary),
                       ),
                     ],
@@ -162,6 +162,23 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
   }
 }
 
+/// Formats market freshness age so closed markets show readable durations instead of raw seconds.
+String _formatMarketAge(int ageSec, String status) {
+  final s = ageSec < 0 ? 0 : ageSec;
+  if (status.toUpperCase() != 'CLOSED' || s < 60) {
+    return '${s}s';
+  }
+  if (s < 3600) {
+    return '${s ~/ 60}m';
+  }
+  if (s < 86400) {
+    final h = s ~/ 3600;
+    final m = (s % 3600) ~/ 60;
+    return m > 0 ? '${h}h ${m}m' : '${h}h';
+  }
+  return '休市 ${(s / 86400).toStringAsFixed(1)}d';
+}
+
 /// Interactive OrderIntent approval cards with live 1s TTL countdown & slippage protection.
 class OrderIntentApprovalSection extends StatefulWidget {
   const OrderIntentApprovalSection({
@@ -171,12 +188,14 @@ class OrderIntentApprovalSection extends StatefulWidget {
     required this.isDesktop,
     required this.onApprove,
     required this.onReject,
+    this.paperAutoExecute = true,
     this.nowUnixProvider,
   });
 
   final List<QuantOrderIntent> intents;
   final bool busy;
   final bool isDesktop;
+  final bool paperAutoExecute;
   final void Function(QuantOrderIntent intent) onApprove;
   final void Function(QuantOrderIntent intent) onReject;
   final int Function()? nowUnixProvider;
@@ -228,23 +247,40 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
             children: [
               Icon(Icons.fact_check_outlined, size: 16, color: t.accent),
               const SizedBox(width: 6),
-              Text(
-                '待人工审批交易意图 (5m TTL 滑点护栏)',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: t.wSemiBold,
-                  fontVariations: t.varSemiBold,
-                  color: t.textPrimary,
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '待人工审批交易意图 (5m TTL 滑点护栏)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: t.wSemiBold,
+                        fontVariations: t.varSemiBold,
+                        color: t.textPrimary,
+                      ),
+                    ),
+                    if (widget.paperAutoExecute)
+                      CapitalBadge(
+                        text: '模拟盘自动执行中',
+                        bg: t.green.withValues(alpha: 0.14),
+                        fg: t.green,
+                      ),
+                  ],
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
               CapitalBadge(text: '${widget.intents.length} 待审批'),
             ],
           ),
           const SizedBox(height: 10),
           if (widget.intents.isEmpty)
             Text(
-              '当前暂无待审批下单意图。所有 AI 候选须经共振确认、ATR 定仓与市场规则检验后才生成 Intent。',
+              widget.paperAutoExecute
+                  ? '当前暂无待人工审批实盘意图。模拟盘（SIMULATE/PAPER）策略信号与硬止损已由引擎自动校验并成交。'
+                  : '当前暂无待审批下单意图。所有 AI 候选须经共振确认、ATR 定仓与市场规则检验后才生成 Intent。',
               style: TextStyle(fontSize: 12.5, color: t.textSecondary),
             )
           else

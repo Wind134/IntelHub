@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -34,8 +35,24 @@ type RunnerStatus struct {
 	ByMarket    map[string]MarketScanStat `json:"by_market"`
 }
 
+// StrategyContext bundles multi-timeframe technicals with optional funding, flow, and catalyst factors.
+type StrategyContext struct {
+	Report               market.ResonanceReport
+	Bars5m               []market.Bar
+	Bars30m              []market.Bar
+	HasCryptoFunding     bool
+	CryptoFundingAnnual  float64
+	CryptoTakerNetUSD    float64
+	HasCapitalFlow       bool
+	CapitalFlowNet       float64
+	HasFirsthandCatalyst bool
+}
+
+// FactorProvider supplies external capital-flow, crypto funding, and firsthand event factors for a symbol.
+type FactorProvider func(ctx context.Context, symbol string, mkt market.Market, sctx *StrategyContext)
+
 // StrategyRunner periodically evaluates enabled concurrent strategies across all four markets,
-// generates deduplicated PENDING OrderIntents, and monitors open positions for exit triggers.
+// auto-executes paper / emergency stop-loss intents per RiskPolicy, and monitors open exits.
 type StrategyRunner struct {
 	gw       *Gateway
 	interval time.Duration
@@ -49,6 +66,22 @@ type StrategyRunner struct {
 	highWater         map[string]float64
 	lastProposedBarMS map[string]int64
 	extraSymbolsFn    ExtraSymbolsProvider
+	factorProviderFn  FactorProvider
+	dailyBarsFn       func(ctx context.Context, sym string) []market.Bar
+}
+
+// SetFactorProvider attaches optional funding/flow/event factor enrichment for StrategyRunner.
+func (r *StrategyRunner) SetFactorProvider(fn FactorProvider) {
+	r.mu.Lock()
+	r.factorProviderFn = fn
+	r.mu.Unlock()
+}
+
+// SetDailyBarsProvider attaches an optional external historical 1d bar loader for accurate resonance scoring.
+func (r *StrategyRunner) SetDailyBarsProvider(fn func(ctx context.Context, sym string) []market.Bar) {
+	r.mu.Lock()
+	r.dailyBarsFn = fn
+	r.mu.Unlock()
 }
 
 // SetExtraSymbolsProvider attaches a callback supplying user watchlist symbols to scan alongside presets.
@@ -96,35 +129,134 @@ func accountForMarket(mkt market.Market) string {
 	}
 }
 
-func strategyMatchesResonance(strategyID string, rep market.ResonanceReport) (bool, string) {
-	if rep.LatestClose <= 0 || rep.SuggestedStopLoss <= 0 || rep.SuggestedStopLoss >= rep.LatestClose {
-		return false, ""
+func computeRSI(closes []float64, period int) float64 {
+	if len(closes) < period+1 || period <= 0 {
+		return 50
 	}
+	var gain, loss float64
+	start := len(closes) - period
+	for i := start; i < len(closes); i++ {
+		d := closes[i] - closes[i-1]
+		if d > 0 {
+			gain += d
+		} else {
+			loss -= d
+		}
+	}
+	if loss == 0 {
+		if gain == 0 {
+			return 50
+		}
+		return 100
+	}
+	rs := (gain / float64(period)) / (loss / float64(period))
+	return 100.0 - (100.0 / (1.0 + rs))
+}
+
+func bollingerLowerBand(bars []market.Bar, period int) (lower float64, ok bool) {
+	if len(bars) < period || period < 5 {
+		return 0, false
+	}
+	slice := bars[len(bars)-period:]
+	var sum float64
+	for _, b := range slice {
+		sum += b.Close
+	}
+	mean := sum / float64(period)
+	var sq float64
+	for _, b := range slice {
+		d := b.Close - mean
+		sq += d * d
+	}
+	std := math.Sqrt(sq / float64(period))
+	return mean - 2.0*std, true
+}
+
+func evalStrategySignal(strategyID string, sc StrategyContext) (hit bool, reason string, waitNote string) {
+	rep := sc.Report
+	if rep.LatestClose <= 0 || rep.SuggestedStopLoss <= 0 || rep.SuggestedStopLoss >= rep.LatestClose {
+		return false, "", ""
+	}
+	closes5 := make([]float64, len(sc.Bars5m))
+	for i, b := range sc.Bars5m {
+		closes5[i] = b.Close
+	}
+	rsi5 := computeRSI(closes5, 14)
+	nearEMA21 := rep.EMA21_5m > 0 && rep.LatestClose >= rep.EMA21_5m*0.985 && rep.LatestClose <= rep.EMA21_5m*1.008
+
 	switch strategyID {
-	case "MultiTFResonanceBreakout", "CNFlowRotationTPlus1", "USPostEarningsDriftPEAD",
-		"CryptoElasticTrendV2", "HKSouthboundCCASSFollow", "USOpeningRangeGapGo", "CryptoFirsthandLeadLag":
-		if rep.Aligned && rep.Score >= 65 {
-			return true, fmt.Sprintf("%s 共振 %d/100 (ADX %.1f)", strategyID, rep.Score, rep.ADX)
+	case "MultiTFResonanceBreakout", "CryptoElasticTrendV2":
+		if !rep.SampleSufficient {
+			return false, "", "等待样本预热"
+		}
+		if rep.Aligned && rep.MicroSetupReady && rep.ADX >= 20 {
+			return true, fmt.Sprintf("%s 多周期放量突破 %d/100 (ADX %.1f)", strategyID, rep.Score, rep.ADX), ""
 		}
 	case "HKUSAdxMomentumSwing":
-		if rep.Aligned && rep.Score >= 65 && rep.ADX >= 18 {
-			return true, fmt.Sprintf("%s 趋势动量 %d/100 (ADX %.1f)", strategyID, rep.Score, rep.ADX)
+		if !rep.SampleSufficient {
+			return false, "", "等待样本预热"
 		}
-	case "CatalystPullbackEMA21", "CNLimitUpFirstPullback", "HKLiquiditySweepReclaim",
-		"USSpyMeanReversionDip", "CryptoFundingSqueezeReversal":
-		if rep.Score >= 55 {
-			return true, fmt.Sprintf("%s 回调低吸评分 %d/100", strategyID, rep.Score)
+		if rep.Aligned && rep.Score >= 70 && rep.ADX >= 22 {
+			return true, fmt.Sprintf("%s 趋势动量 %d/100 (ADX %.1f)", strategyID, rep.Score, rep.ADX), ""
+		}
+	case "CatalystPullbackEMA21", "USSpyMeanReversionDip", "CNLimitUpFirstPullback", "HKLiquiditySweepReclaim":
+		if rep.MacroTrendUp && nearEMA21 && (rsi5 <= 42 || rep.MicroSetupReady) {
+			return true, fmt.Sprintf("%s 回踩EMA21企稳 (RSI %.1f)", strategyID, rsi5), ""
+		}
+	case "CryptoFundingSqueezeReversal":
+		if !sc.HasCryptoFunding {
+			return false, "", "等待资金费率因子"
+		}
+		if sc.CryptoFundingAnnual <= -5.0 && sc.CryptoTakerNetUSD > 0 && rsi5 <= 45 {
+			return true, fmt.Sprintf("%s 负费率轧空 (费率%.1f%% RSI%.1f)", strategyID, sc.CryptoFundingAnnual, rsi5), ""
 		}
 	case "CryptoRangeGridADXLow":
-		if rep.ADX > 0 && rep.ADX < 20 && rep.Score >= 45 {
-			return true, fmt.Sprintf("%s 震荡低波动 %d/100 (ADX %.1f)", strategyID, rep.Score, rep.ADX)
+		bbLow, hasBB := bollingerLowerBand(sc.Bars5m, 30)
+		if !hasBB {
+			return false, "", "等待布林带样本(30根)"
+		}
+		if rep.ADX > 0 && rep.ADX < 18 && rep.LatestClose <= bbLow*1.006 {
+			return true, fmt.Sprintf("%s 震荡下轨网格 (ADX %.1f)", strategyID, rep.ADX), ""
+		}
+	case "CNFlowRotationTPlus1", "HKSouthboundCCASSFollow":
+		if !sc.HasCapitalFlow {
+			return false, "", "等待资金流因子"
+		}
+		if sc.CapitalFlowNet > 0 && rep.Score >= 60 && rep.MicroSetupReady {
+			return true, fmt.Sprintf("%s 资金流共振 (+%.0f)", strategyID, sc.CapitalFlowNet), ""
+		}
+	case "CryptoFirsthandLeadLag", "USPostEarningsDriftPEAD", "USOpeningRangeGapGo":
+		if !sc.HasFirsthandCatalyst {
+			return false, "", "等待一手事件催化"
+		}
+		if rep.Aligned && rep.Score >= 65 {
+			return true, fmt.Sprintf("%s 一手催化共振 %d/100", strategyID, rep.Score), ""
 		}
 	default:
-		if rep.Aligned && rep.Score >= 70 {
-			return true, fmt.Sprintf("%s 共振 %d/100", strategyID, rep.Score)
+		if rep.Aligned && rep.SampleSufficient && rep.Score >= 70 {
+			return true, fmt.Sprintf("%s 共振 %d/100", strategyID, rep.Score), ""
 		}
 	}
-	return false, ""
+	return false, "", ""
+}
+
+func (r *StrategyRunner) shouldAutoExecute(ctx context.Context, acctID string, it ledger.OrderIntent) bool {
+	pol := r.gw.LoadPolicy(ctx)
+	if it.IsEmergencyExit && pol.AutoExecuteEmergencyStop {
+		return true
+	}
+	acc, err := r.gw.ledger.GetAccount(ctx, acctID)
+	isSim := err != nil || acc == nil || !strings.EqualFold(acc.TrdEnv, "REAL")
+	if isSim {
+		return pol.PaperAutoExecute
+	}
+	return !pol.RealRequireApproval
+}
+
+// strategyMatchesResonance keeps backward-compatible evaluation for tests without external factors.
+func strategyMatchesResonance(strategyID string, rep market.ResonanceReport) (bool, string) {
+	ok, reason, _ := evalStrategySignal(strategyID, StrategyContext{Report: rep})
+	return ok, reason
 }
 
 // ScanOnce runs a single evaluation pass across CN/HK/US/CRYPTO markets.
@@ -134,6 +266,8 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 	}
 	now := r.gw.now()
 	nowUnix := now.Unix()
+	// Expire stale PENDING intents first so expired stop-loss intents never deadlock positions.
+	_, _ = r.gw.ledger.ExpireStaleIntents(ctx, nowUnix)
 	activeByMkt := r.gw.ActiveStrategies(ctx)
 
 	pending, _ := r.gw.ledger.ListOrderIntents(ctx, "PENDING", 200)
@@ -168,9 +302,14 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 	}
 
 	newStats := make(map[market.Market]MarketScanStat, 4)
+	r.mu.RLock()
+	factorFn := r.factorProviderFn
+	dailyFn := r.dailyBarsFn
+	r.mu.RUnlock()
+
 	for _, mkt := range market.AllMarkets() {
 		activeIDs := activeByMkt[mkt]
-		acctID := accountForMarket(mkt)
+		acctID := r.gw.AccountForMarket(mkt)
 		inSession := r.gw.cal == nil || r.gw.cal.IsTradingSession(mkt, now.UTC())
 		stat := MarketScanStat{
 			Market:           string(mkt),
@@ -199,8 +338,13 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 		var adxCnt int
 		var notes []string
 
+		var waitNote string
 		for _, sym := range syms {
-			rep, err := market.AnalyzeResonance(r.gw.bars, sym)
+			var ext1d []market.Bar
+			if dailyFn != nil {
+				ext1d = dailyFn(ctx, sym)
+			}
+			rep, err := market.AnalyzeResonanceWithDaily(r.gw.bars, sym, ext1d)
 			if err != nil || rep.LatestClose <= 0 {
 				continue
 			}
@@ -239,11 +383,20 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 				continue
 			}
 
+			b5, _ := r.gw.bars.Synthesize(sym, "5m")
+			b30, _ := r.gw.bars.Synthesize(sym, "30m")
+			sctx := StrategyContext{Report: rep, Bars5m: b5, Bars30m: b30}
+			if factorFn != nil {
+				factorFn(ctx, sym, mkt, &sctx)
+			}
+
 			var hitReason string
 			for _, sid := range activeIDs {
-				if ok, reason := strategyMatchesResonance(sid, rep); ok {
+				if ok, reason, wn := evalStrategySignal(sid, sctx); ok {
 					hitReason = reason
 					break
+				} else if wn != "" && waitNote == "" {
+					waitNote = wn
 				}
 			}
 			if hitReason == "" {
@@ -266,6 +419,19 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 			r.mu.Lock()
 			r.lastProposedBarMS[barKey] = latestBar.CloseTimeMS
 			r.mu.Unlock()
+			if r.shouldAutoExecute(ctx, acctID, it) {
+				filled, aerr := r.gw.ApproveIntent(ctx, it.IntentID, 0, "strategy-runner-auto")
+				if aerr != nil {
+					notes = append(notes, fmt.Sprintf("%s 自动执行拦截(%v)", sym, aerr))
+				} else {
+					stat.HitsGenerated++
+					notes = append(notes, fmt.Sprintf("自动买入 %s", sym))
+					if r.onIntent != nil {
+						r.onIntent(filled)
+					}
+				}
+				continue
+			}
 			pendingBuy[key] = true
 			stat.HitsGenerated++
 			notes = append(notes, fmt.Sprintf("拟买 %s", sym))
@@ -336,6 +502,19 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 						r.lastProposedBarMS[sellBarKey] = latestBar.CloseTimeMS
 						r.mu.Unlock()
 					}
+					if r.shouldAutoExecute(ctx, acctID, it) {
+						filled, aerr := r.gw.ApproveIntent(ctx, it.IntentID, 0, "strategy-runner-auto")
+						if aerr != nil {
+							notes = append(notes, fmt.Sprintf("%s 自动退场拦截(%v)", dec.Symbol, aerr))
+						} else {
+							stat.ExitsGenerated++
+							notes = append(notes, fmt.Sprintf("自动退场 %s(%s)", dec.Symbol, dec.Reason))
+							if r.onIntent != nil {
+								r.onIntent(filled)
+							}
+						}
+						continue
+					}
 					pendingSell[key] = true
 					stat.ExitsGenerated++
 					notes = append(notes, fmt.Sprintf("拟卖 %s(%s)", dec.Symbol, dec.Reason))
@@ -357,6 +536,8 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 			stat.LastNote = "休市中，暂停自动开仓扫描"
 		} else if stat.SymbolsScanned == 0 {
 			stat.LastNote = "等待 K 线样本预热"
+		} else if waitNote != "" {
+			stat.LastNote = waitNote
 		} else {
 			stat.LastNote = "扫描完成，暂无满足条件信号"
 		}

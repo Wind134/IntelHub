@@ -381,6 +381,93 @@ func (g *Gateway) Freshness() *market.FreshnessGuard { return g.freshness }
 func (g *Gateway) Ledger() *ledger.Repo          { return g.ledger }
 func (g *Gateway) Calendar() *market.Calendar    { return g.cal }
 
+// HasAdapter reports whether an external broker adapter is currently registered and active.
+func (g *Gateway) HasAdapter(broker string) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.RLock()
+	_, ok := g.adapters[strings.ToLower(strings.TrimSpace(broker))]
+	g.mu.RUnlock()
+	return ok
+}
+
+// AccountForMarket resolves the default execution account for one market, routing CN to cn_qmt when QMT is enabled.
+func (g *Gateway) AccountForMarket(mkt market.Market) string {
+	switch mkt {
+	case market.MarketCN:
+		if g.HasAdapter("qmt") {
+			return "cn_qmt"
+		}
+		return "cn_shadow"
+	case market.MarketHK, market.MarketUS:
+		return "futu_sim"
+	case market.MarketCrypto:
+		return "okx_paper"
+	default:
+		return "futu_sim"
+	}
+}
+
+// LoadPolicy loads the current RiskPolicy with safe defaults when Service is unset.
+func (g *Gateway) LoadPolicy(ctx context.Context) RiskPolicy {
+	if g != nil && g.service != nil {
+		return g.service.LoadPolicy(ctx)
+	}
+	return DefaultRiskPolicy()
+}
+
+// hkexTickSize returns the standard HKEX minimum spread tick size for a stock price.
+func hkexTickSize(price float64) float64 {
+	switch {
+	case price <= 0.25:
+		return 0.001
+	case price <= 0.5:
+		return 0.005
+	case price <= 10:
+		return 0.01
+	case price <= 20:
+		return 0.02
+	case price <= 100:
+		return 0.05
+	case price <= 200:
+		return 0.1
+	case price <= 500:
+		return 0.2
+	case price <= 1000:
+		return 0.5
+	case price <= 2000:
+		return 1.0
+	case price <= 5000:
+		return 2.0
+	default:
+		return 5.0
+	}
+}
+
+func roundToPriceStep(price, step float64, mkt market.Market) float64 {
+	if price <= 0 {
+		return price
+	}
+	if step <= 0 {
+		if mkt == market.MarketHK {
+			step = hkexTickSize(price)
+		} else {
+			return price
+		}
+	}
+	rounded := math.Round(price/step) * step
+	// Trim IEEE 754 binary artifacts (e.g. 60.49000000000001 -> 60.49).
+	decimals := 0
+	s := fmt.Sprintf("%.8f", step)
+	s = strings.TrimRight(s, "0")
+	if idx := strings.IndexByte(s, '.'); idx >= 0 {
+		decimals = len(s) - idx - 1
+	}
+	scale := math.Pow10(decimals)
+	return math.Round(rounded*scale) / scale
+}
+
 // IngestBars validates raw unadjusted 1m bars, stores them in RAM ring buffer only,
 // and refreshes per-market liveness timestamps independently.
 func (g *Gateway) IngestBars(bars []market.Bar) (int, error) {
@@ -754,6 +841,10 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 		return *intent, err
 	}
 
+	// In REAL trading mode, ignore caller-supplied currentPrice so freshness checks can never be bypassed.
+	if strings.EqualFold(acc.TrdEnv, "REAL") && !strings.EqualFold(intent.Mode, "OFFLINE_SIM") {
+		currentPrice = 0
+	}
 	if currentPrice <= 0 {
 		maxAge := market.DefaultStockFreshTTL
 		if intent.Market == market.MarketCrypto {
@@ -796,10 +887,55 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 		return *intent, ErrSlippageExceeded
 	}
 
-	execLimit := currentPrice * 1.002
-	if intent.Side == "SELL" {
-		execLimit = currentPrice * 0.998
+	// Secondary risk re-check right before transition to APPROVED to prevent concurrent approval drift.
+	curDay := g.cal.TradingDayKey(intent.Market, now.UTC())
+	pos, _ := g.ledger.GetPosition(ctx, acc.AccountID, intent.Symbol)
+	if intent.Side == "BUY" {
+		g.mu.RLock()
+		coolUntil := g.lossCooldowns[intent.Symbol]
+		reg, hasRegime := g.marketRegimes[intent.Market]
+		g.mu.RUnlock()
+		if coolUntil > now.Unix() {
+			return *intent, fmt.Errorf("%w until %s", ErrLossCooldown, time.Unix(coolUntil, 0).UTC().Format("2006-01-02"))
+		}
+		if hasRegime && acc.Equity > 0 {
+			investedRatio := math.Max(0, (acc.Equity-acc.Cash)/acc.Equity)
+			if reg.MaxExposurePct <= 0 || investedRatio >= reg.MaxExposurePct {
+				return *intent, fmt.Errorf("%w: regime=%s cap=%.0f%% current=%.0f%%",
+					ErrRegimeExposureCap, reg.Regime, reg.MaxExposurePct*100, investedRatio*100)
+			}
+		}
 	}
+	if intent.Market == market.MarketCN && !isEmergencySell {
+		openedDay := ""
+		if pos != nil {
+			openedDay = pos.OpenedDayKey
+		}
+		if rerr := CheckCNTradingRules(intent.Symbol, intent.Side, openedDay, curDay, 0, currentPrice, false); rerr != nil {
+			return *intent, rerr
+		}
+	}
+	if intent.Market == market.MarketUS && !isEmergencySell {
+		isClosingSameDay := intent.Side == "SELL" && pos != nil && pos.OpenedDayKey == curDay
+		if intent.Side == "BUY" || isClosingSameDay {
+			equityUSD := acc.Equity * g.FXRate(acc.BaseCurrency, "USD")
+			minDay := g.cal.TradingDayKey(market.MarketUS, now.UTC().Add(-7*24*time.Hour))
+			usedPDT, _ := g.ledger.CountPDTWindow(ctx, acc.AccountID, minDay)
+			if perr := CheckUSPDT(equityUSD, usedPDT, intent.IsEmergencyExit); perr != nil {
+				return *intent, perr
+			}
+		}
+	}
+
+	rawLimit := currentPrice * 1.002
+	if intent.Side == "SELL" {
+		rawLimit = currentPrice * 0.998
+	}
+	var priceStep float64
+	if inst, ierr := g.ledger.GetInstrument(ctx, intent.Symbol); ierr == nil && inst != nil {
+		priceStep = inst.PriceStep
+	}
+	execLimit := roundToPriceStep(rawLimit, priceStep, intent.Market)
 	ok, err := g.ledger.UpdateOrderIntentStatus(ctx, intentID, "PENDING", "APPROVED", "", execLimit)
 	if err != nil || !ok {
 		return *intent, fmt.Errorf("failed to transition intent %s to APPROVED", intentID)
@@ -1094,6 +1230,9 @@ func (g *Gateway) EngageGlobalKillSwitch(ctx context.Context, actor string) erro
 }
 
 func (g *Gateway) PlatformOverview(ctx context.Context) PlatformSnapshot {
+	if g.ledger != nil {
+		_, _ = g.ledger.ExpireStaleIntents(ctx, g.now().Unix())
+	}
 	pol := DefaultRiskPolicy()
 	if g.service != nil {
 		pol = g.service.LoadPolicy(ctx)
