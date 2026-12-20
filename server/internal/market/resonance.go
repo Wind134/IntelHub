@@ -260,6 +260,14 @@ func AnalyzeResonanceWithDaily(bars *BarStore, symbol string, ext1d []Bar) (Reso
 	macro30Up := len(b30) >= 10 && rep.LatestClose >= rep.EMA21_30m && rep.EMA9_30m >= rep.EMA21_30m*0.998
 	if len(b30) < 10 {
 		reasons = append(reasons, fmt.Sprintf("30m 样本不足(%d/21)，暂不确认大周期多头", len(b30)))
+	} else if len(b30) < 21 || len(b5) < 21 {
+		if macro30Up {
+			rep.MacroTrendUp = true
+			score += 25 // Capped below 40 until both 5m and 30m have >=21 bars
+			reasons = append(reasons, fmt.Sprintf("样本深度不足(5m:%d/21, 30m:%d/21)，大周期上限 25/40", len(b5), len(b30)))
+		} else {
+			reasons = append(reasons, fmt.Sprintf("30m 均线走弱且样本不足(5m:%d/21, 30m:%d/21)", len(b5), len(b30)))
+		}
 	} else if len(b1d) < 2 {
 		if macro30Up {
 			rep.MacroTrendUp = true
@@ -324,7 +332,7 @@ func AnalyzeResonanceWithDaily(bars *BarStore, symbol string, ext1d []Bar) (Reso
 		score = 100
 	}
 	rep.Score = score
-	rep.Aligned = rep.MacroTrendUp && rep.MicroSetupReady && rep.Score >= 70
+	rep.Aligned = rep.SampleSufficient && rep.MacroTrendUp && rep.MicroSetupReady && rep.Score >= 70
 	rep.Reasons = reasons
 	return rep, nil
 }

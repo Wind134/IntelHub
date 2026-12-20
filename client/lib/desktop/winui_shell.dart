@@ -239,16 +239,6 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
 
     if (isEditableTextFocused()) return false;
     if (ModalRoute.of(context)?.isCurrent != true) return false;
-    if (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isAltPressed) {
-      return false;
-    }
-
-    if (key == LogicalKeyboardKey.question ||
-        (key == LogicalKeyboardKey.slash && HardwareKeyboard.instance.isShiftPressed)) {
-      showWinUIShortcutsDialog(context);
-      return true;
-    }
-
     if (HardwareKeyboard.instance.isAltPressed &&
         !HardwareKeyboard.instance.isControlPressed &&
         !HardwareKeyboard.instance.isMetaPressed) {
@@ -266,6 +256,16 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
         widget.store.setNavIndex(altIdx);
         return true;
       }
+      return false;
+    }
+    if (HardwareKeyboard.instance.isControlPressed) {
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.question ||
+        (key == LogicalKeyboardKey.slash && HardwareKeyboard.instance.isShiftPressed)) {
+      showWinUIShortcutsDialog(context);
+      return true;
     }
     if (widget.store.navIndex != 0) return false;
     final isFirsthand = widget.store.intelFeedMode == IntelFeedMode.firsthand;
@@ -394,16 +394,19 @@ class _WinUIShellState extends State<WinUIShell> with WindowListener {
                     padding: const EdgeInsets.fromLTRB(0, 0, 8, 8),
                     child: Row(
                       children: [
-                        _WinUINavRail(
-                          selectedIndex: store.navIndex,
-                          hasIntelUnreadDot: (store.unreadLiveNavDot || store.unreadFirsthandNavDot) &&
-                              store.navIndex != AppNavTab.intel.index,
-                          pendingQuantCount: store.capital.quantPlatform?.pendingIntents.length ?? 0,
-                          reducedMotion: store.reducedMotion,
-                          onSelect: (idx) {
-                            setState(() => _statusFlyoutOpen = false);
-                            store.setNavIndex(idx);
-                          },
+                        ListenableBuilder(
+                          listenable: store.capital,
+                          builder: (_, __) => _WinUINavRail(
+                            selectedIndex: store.navIndex,
+                            hasIntelUnreadDot: (store.unreadLiveNavDot || store.unreadFirsthandNavDot) &&
+                                store.navIndex != AppNavTab.intel.index,
+                            pendingQuantCount: store.capital.quantPlatform?.pendingIntents.length ?? 0,
+                            reducedMotion: store.reducedMotion,
+                            onSelect: (idx) {
+                              setState(() => _statusFlyoutOpen = false);
+                              store.setNavIndex(idx);
+                            },
+                          ),
                         ),
                         Expanded(
                           child: _buildActiveWorkspace(t),

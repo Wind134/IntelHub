@@ -216,6 +216,13 @@ CREATE INDEX IF NOT EXISTS idx_q_eod_date ON q_eod_reports(report_date DESC);
 		}
 	}
 
+	// Upgrade legacy okx_paper accounts from freqtrade to okx_shadow on existing databases.
+	if _, err := r.st.WriteDB().Exec(`
+		UPDATE q_accounts SET broker = 'okx_shadow' WHERE account_id = 'okx_paper' AND broker = 'freqtrade'
+	`); err != nil {
+		return fmt.Errorf("migrate okx_paper broker label: %w", err)
+	}
+
 	instSeeds := []market.Instrument{
 		{Symbol: "CN:600519.SH", Market: market.MarketCN, Code: "600519.SH", Name: "贵州茅台", LotSize: 100, PriceStep: 0.01, Currency: "RMB"},
 		{Symbol: "CN:300750.SZ", Market: market.MarketCN, Code: "300750.SZ", Name: "宁德时代", LotSize: 100, PriceStep: 0.01, Currency: "RMB"},

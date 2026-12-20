@@ -106,6 +106,22 @@ func (r *Repo) ListFrozenSignals(ctx context.Context, symbol string, limit int) 
 	return out, rows.Err()
 }
 
+// HasForwardOutcome reports whether a (signal_id, horizon_days) outcome has already been recorded.
+func (r *Repo) HasForwardOutcome(ctx context.Context, signalID string, horizonDays int) (bool, error) {
+	var exists int
+	err := r.st.ReadDB().QueryRowContext(ctx,
+		`SELECT 1 FROM q_signal_outcomes WHERE signal_id = ? AND horizon_days = ? LIMIT 1`,
+		signalID, horizonDays,
+	).Scan(&exists)
+	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return false, nil
+		}
+		return false, err
+	}
+	return exists == 1, nil
+}
+
 // RecordForwardOutcome records an observed forward return against the market benchmark at 1d, 5d, or 20d.
 func (r *Repo) RecordForwardOutcome(ctx context.Context, signalID string, horizonDays int, signalRetPct, benchRetPct float64) (SignalOutcome, error) {
 	if horizonDays != 1 && horizonDays != 5 && horizonDays != 20 {

@@ -34,10 +34,13 @@ class _QuantViewState extends State<QuantView> {
   @override
   void initState() {
     super.initState();
-    unawaited(widget.capital.ensureQuantLoaded());
-    if (widget.store.stockWatchlist.isEmpty && !widget.store.loadingStockWatchlist) {
-      unawaited(widget.store.loadStockWatchlist());
-    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(widget.capital.ensureQuantLoaded());
+      if (widget.store.stockWatchlist.isEmpty && !widget.store.loadingStockWatchlist) {
+        unawaited(widget.store.loadStockWatchlist());
+      }
+    });
   }
 
   List<String> _canonicalWatchlistSymbols(List<StockWatchItem> items) {
@@ -49,14 +52,21 @@ class _QuantViewState extends State<QuantView> {
       String canon;
       switch (m) {
         case 'CN':
-          final suffix = sym.startsWith('6') ? '.SH' : ((sym.startsWith('8') || sym.startsWith('4')) ? '.BJ' : '.SZ');
-          canon = 'CN:$sym$suffix';
+          if (sym.endsWith('.SH') || sym.endsWith('.SZ') || sym.endsWith('.BJ')) {
+            canon = 'CN:$sym';
+          } else {
+            final suffix = (sym.startsWith('5') || sym.startsWith('6'))
+                ? '.SH'
+                : ((sym.startsWith('4') || sym.startsWith('8') || sym.startsWith('9')) ? '.BJ' : '.SZ');
+            canon = 'CN:$sym$suffix';
+          }
         case 'HK':
-          canon = 'HK:${sym.padLeft(5, '0')}.HK';
+          final code = sym.endsWith('.HK') ? sym.substring(0, sym.length - 3) : sym;
+          canon = 'HK:${code.padLeft(5, '0')}.HK';
         case 'CRYPTO':
           canon = 'CRYPTO:${sym.replaceAll('-', '/')}';
         default:
-          canon = 'US:$sym.US';
+          canon = sym.endsWith('.US') ? 'US:$sym' : 'US:$sym.US';
       }
       out.add(canon);
     }
@@ -175,6 +185,7 @@ class _QuantViewState extends State<QuantView> {
                 onMarkIntentNotified: widget.store.markQuantIntentNotified,
                 onOpenQuantSettings: widget.onOpenQuantSettings ?? widget.store.openQuantSettings,
                 watchlistSymbols: watchSyms,
+                pollingEnabled: widget.store.navIndex == AppNavTab.quant.index && widget.store.appInForeground,
               ),
             ),
           ],

@@ -263,6 +263,7 @@ func NewServer(cfg *config.Config, st *store.Store, hub *Hub, sc *scorer.Client,
 	}
 	s.quantGw = quant.NewGateway(s.quantSvc, ledger.NewRepo(st), nil, nil, nil)
 	s.quantReconciler = quant.NewReconciler(s.quantGw, 0, nil)
+	s.symbolLookup = quant.NewSymbolLookupService()
 	s.imageSignKey = s.initArticleImageSignKey()
 	return s
 }
@@ -630,7 +631,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/settings/notifications", s.auth(s.handleUpdateNotificationPolicy))
 	mux.HandleFunc("GET /api/v1/watchlist/stocks", s.auth(s.handleListStockWatchlist))
 	mux.HandleFunc("POST /api/v1/watchlist/stocks", s.auth(s.handleAddStockWatchItem))
-	mux.HandleFunc("DELETE /api/v1/watchlist/stocks/{market}/{symbol}", s.auth(s.handleDeleteStockWatchItem))
+	mux.HandleFunc("DELETE /api/v1/watchlist/stocks/{market}/{symbol...}", s.auth(s.handleDeleteStockWatchItem))
 	mux.HandleFunc("POST /api/v1/stream/ticket", s.auth(s.handleCreateStreamTicket))
 	mux.HandleFunc("GET /api/v1/stream", s.authStream(s.handleStream))
 
@@ -1013,12 +1014,13 @@ func (s *Server) handleAddStockWatchItem(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleQuantSymbolLookup(w http.ResponseWriter, r *http.Request) {
-	if s.symbolLookup == nil {
-		s.symbolLookup = quant.NewSymbolLookupService()
+	l := s.symbolLookup
+	if l == nil {
+		l = quant.NewSymbolLookupService()
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	mktHint := strings.TrimSpace(r.URL.Query().Get("market"))
-	res := s.symbolLookup.Lookup(r.Context(), q, mktHint)
+	res := l.Lookup(r.Context(), q, mktHint)
 	if res.Found && s.store != nil {
 		if items, err := s.store.ListStockWatchlist(r.Context()); err == nil {
 			wantMkt, wantSym := model.NormalizeStockSymbol(res.Market, res.Code)
@@ -1788,7 +1790,8 @@ func (s *Server) handleQuantOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateQuantRisk(w http.ResponseWriter, r *http.Request) {
-	var req quant.RiskPolicy
+	// Pre-populate with persisted policy so partial/legacy JSON payloads cannot silently disable safety locks.
+	req := s.quantSvc.LoadPolicy(r.Context())
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return

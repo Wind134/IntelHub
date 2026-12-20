@@ -398,10 +398,10 @@ func NormalizeStockSymbol(market, raw string) (string, string) {
 	} else if strings.HasPrefix(s, "HK") && len(s) >= 4 && isAllDigits(s[2:]) {
 		m = "hk"
 		s = s[2:]
-	} else if (strings.HasPrefix(s, "SH") || strings.HasPrefix(s, "SZ")) && len(s) == 8 && isAllDigits(s[2:]) {
+	} else if (strings.HasPrefix(s, "SH") || strings.HasPrefix(s, "SZ") || strings.HasPrefix(s, "BJ")) && len(s) == 8 && isAllDigits(s[2:]) {
 		m = "cn"
 		s = s[2:]
-	} else if strings.Contains(s, "/") || strings.HasSuffix(s, "-USDT") || strings.HasSuffix(s, "-USD") || (strings.HasSuffix(s, "USDT") && len(s) > 4) {
+	} else if m == "" && (strings.Contains(s, "/") || strings.HasSuffix(s, "-USDT") || strings.HasSuffix(s, "-USDC") || strings.HasSuffix(s, "-USD") || (strings.HasSuffix(s, "USDT") && len(s) > 4) || (strings.HasSuffix(s, "USDC") && len(s) > 4)) {
 		m = "crypto"
 	}
 
@@ -423,6 +423,8 @@ func NormalizeStockSymbol(market, raw string) (string, string) {
 		if !strings.Contains(s, "/") {
 			if strings.HasSuffix(s, "USDT") && len(s) > 4 {
 				s = s[:len(s)-4] + "/USDT"
+			} else if strings.HasSuffix(s, "USDC") && len(s) > 4 {
+				s = s[:len(s)-4] + "/USDC"
 			} else if strings.HasSuffix(s, "USD") && len(s) > 3 {
 				s = s[:len(s)-3] + "/USD"
 			} else {

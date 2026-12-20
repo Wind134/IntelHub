@@ -91,13 +91,17 @@ func TestAnalyzeResonanceInsufficientSamplesGated(t *testing.T) {
 }
 
 func TestComputeADXShortSampleBounded(t *testing.T) {
+	// 6 bars (>=4, <period+1) actually exercises the short-sample path-ratio fallback.
 	bars := []Bar{
-		{Open: 100, High: 105, Low: 100, Close: 105},
-		{Open: 105, High: 106, Low: 105, Close: 106},
-		{Open: 106, High: 107, Low: 106, Close: 107},
+		{Open: 100, High: 112, Low: 100, Close: 112},
+		{Open: 112, High: 113, Low: 112, Close: 113},
+		{Open: 113, High: 114, Low: 113, Close: 114},
+		{Open: 114, High: 115, Low: 114, Close: 115},
+		{Open: 115, High: 116, Low: 115, Close: 116},
+		{Open: 116, High: 117, Low: 116, Close: 117},
 	}
 	adx := ComputeADX(bars, 14)
-	if adx < 0 || adx > 60.0 {
-		t.Fatalf("expected short-sample ADX in [0, 60], got %.2f", adx)
+	if adx <= 0 || adx > 60.0 {
+		t.Fatalf("expected short-sample ADX in (0, 60], got %.2f", adx)
 	}
 }

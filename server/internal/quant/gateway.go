@@ -112,6 +112,7 @@ type PlatformSnapshot struct {
 // Gateway coordinates Phase 0+ multi-market safety gates, sizing, TTL approval, and fenced execution.
 type Gateway struct {
 	mu               sync.RWMutex
+	approveMu        sync.Mutex
 	fillMu           sync.Mutex
 	service          *Service
 	ledger           *ledger.Repo
@@ -445,14 +446,42 @@ func hkexTickSize(price float64) float64 {
 	}
 }
 
+func adaptiveCryptoStep(price float64) float64 {
+	if price <= 0 {
+		return 0.01
+	}
+	switch {
+	case price >= 1000:
+		return 0.1
+	case price >= 1:
+		return 0.01
+	case price >= 0.01:
+		return 0.0001
+	case price >= 0.0001:
+		return 0.000001
+	default:
+		return 0.00000001
+	}
+}
+
 func roundToPriceStep(price, step float64, mkt market.Market) float64 {
 	if price <= 0 {
 		return price
 	}
-	if step <= 0 {
-		if mkt == market.MarketHK {
-			step = hkexTickSize(price)
-		} else {
+	switch mkt {
+	case market.MarketHK:
+		// HKEX tick size depends strictly on current price tier, even for seeded symbols.
+		step = hkexTickSize(price)
+	case market.MarketCN, market.MarketUS:
+		if step <= 0 {
+			step = 0.01
+		}
+	case market.MarketCrypto:
+		if step <= 0 || price < step*5 {
+			step = adaptiveCryptoStep(price)
+		}
+	default:
+		if step <= 0 {
 			return price
 		}
 	}
@@ -724,6 +753,17 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 			return ledger.OrderIntent{}, err
 		}
 		qty = sz.Qty
+		g.mu.RLock()
+		reg, hasRegime := g.marketRegimes[mkt]
+		g.mu.RUnlock()
+		if hasRegime && acc.Equity > 0 {
+			incomingNotional := qty * req.RefPrice * fx
+			projectedRatio := math.Max(0, (acc.Equity-acc.Cash+incomingNotional)/acc.Equity)
+			if reg.MaxExposurePct <= 0 || projectedRatio > reg.MaxExposurePct {
+				return ledger.OrderIntent{}, fmt.Errorf("%w: regime=%s cap=%.0f%% projected=%.0f%%",
+					ErrRegimeExposureCap, reg.Regime, reg.MaxExposurePct*100, projectedRatio*100)
+			}
+		}
 		stopLoss = sz.StopLoss
 		riskBase = sz.RiskAmountBase
 		riskPct = sz.RiskPct
@@ -741,9 +781,7 @@ func (g *Gateway) ProposeIntent(ctx context.Context, req ProposeRequest) (ledger
 	if side == "SELL" {
 		limitPrice = req.RefPrice * 0.997
 	}
-	if inst.PriceStep > 0 {
-		limitPrice = math.Round(limitPrice/inst.PriceStep) * inst.PriceStep
-	}
+	limitPrice = roundToPriceStep(limitPrice, inst.PriceStep, mkt)
 
 	intentID := strings.TrimSpace(req.IntentID)
 	if intentID == "" {
@@ -842,6 +880,11 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 	}
 
 	// In REAL trading mode, ignore caller-supplied currentPrice so freshness checks can never be bypassed.
+	// Secondary risk re-checks + PENDING->APPROVED transition serialized by approveMu
+	// to prevent concurrent approvals from bypassing exposure/PDT caps.
+	g.approveMu.Lock()
+	defer g.approveMu.Unlock()
+
 	if strings.EqualFold(acc.TrdEnv, "REAL") && !strings.EqualFold(intent.Mode, "OFFLINE_SIM") {
 		currentPrice = 0
 	}
@@ -862,13 +905,13 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 			age := now.Sub(time.UnixMilli(bar.CloseTimeMS))
 			if age <= maxAge {
 				currentPrice = bar.Close
-			} else if acc.TrdEnv == "REAL" {
+			} else if strings.EqualFold(acc.TrdEnv, "REAL") {
 				return *intent, fmt.Errorf("%w: %s bar age=%ds > %ds",
 					ErrMarketPriceStale, intent.Symbol, int64(age.Seconds()), int64(maxAge.Seconds()))
 			} else {
 				currentPrice = intent.RefPrice
 			}
-		} else if acc.TrdEnv == "REAL" {
+		} else if strings.EqualFold(acc.TrdEnv, "REAL") {
 			return *intent, fmt.Errorf("%w: no live 1m bar for %s", ErrMarketPriceStale, intent.Symbol)
 		} else {
 			currentPrice = intent.RefPrice
@@ -887,7 +930,10 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 		return *intent, ErrSlippageExceeded
 	}
 
-	// Secondary risk re-check right before transition to APPROVED to prevent concurrent approval drift.
+	// Reload account inside approveMu so cash/equity reflect any prior concurrent fill.
+	if freshAcc, aerr := g.ledger.GetAccount(ctx, intent.AccountID); aerr == nil && freshAcc != nil {
+		acc = freshAcc
+	}
 	curDay := g.cal.TradingDayKey(intent.Market, now.UTC())
 	pos, _ := g.ledger.GetPosition(ctx, acc.AccountID, intent.Symbol)
 	if intent.Side == "BUY" {
@@ -899,19 +945,26 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 			return *intent, fmt.Errorf("%w until %s", ErrLossCooldown, time.Unix(coolUntil, 0).UTC().Format("2006-01-02"))
 		}
 		if hasRegime && acc.Equity > 0 {
-			investedRatio := math.Max(0, (acc.Equity-acc.Cash)/acc.Equity)
-			if reg.MaxExposurePct <= 0 || investedRatio >= reg.MaxExposurePct {
-				return *intent, fmt.Errorf("%w: regime=%s cap=%.0f%% current=%.0f%%",
-					ErrRegimeExposureCap, reg.Regime, reg.MaxExposurePct*100, investedRatio*100)
+			incomingNotional := intent.Qty * currentPrice * g.FXRate(market.DefaultCurrency(intent.Market), acc.BaseCurrency)
+			projectedRatio := math.Max(0, (acc.Equity-acc.Cash+incomingNotional)/acc.Equity)
+			if reg.MaxExposurePct <= 0 || projectedRatio > reg.MaxExposurePct {
+				return *intent, fmt.Errorf("%w: regime=%s cap=%.0f%% projected=%.0f%%",
+					ErrRegimeExposureCap, reg.Regime, reg.MaxExposurePct*100, projectedRatio*100)
 			}
 		}
 	}
-	if intent.Market == market.MarketCN && !isEmergencySell {
+	if intent.Market == market.MarketCN {
 		openedDay := ""
 		if pos != nil {
 			openedDay = pos.OpenedDayKey
 		}
-		if rerr := CheckCNTradingRules(intent.Symbol, intent.Side, openedDay, curDay, 0, currentPrice, false); rerr != nil {
+		prevClose := 0.0
+		if g.bars != nil {
+			if d1, derr := g.bars.Synthesize(intent.Symbol, "1d"); derr == nil && len(d1) >= 2 {
+				prevClose = d1[len(d1)-2].Close
+			}
+		}
+		if rerr := CheckCNTradingRules(intent.Symbol, intent.Side, openedDay, curDay, prevClose, currentPrice, false); rerr != nil {
 			return *intent, rerr
 		}
 	}

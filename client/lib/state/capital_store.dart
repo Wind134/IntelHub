@@ -122,6 +122,7 @@ class CapitalStore extends ChangeNotifier {
       unawaited(refreshQuantSilent());
       return;
     }
+    error = null;
     try {
       final res = await api.fetchQuantOverview();
       if (_disposed) return;

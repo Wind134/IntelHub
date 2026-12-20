@@ -80,10 +80,12 @@ class QuantMarketWorkspaceCard extends StatefulWidget {
     this.onSelectSymbol,
     this.latestBarClose,
     this.activeSymbol,
+    this.accountIdOverride,
     this.watchlistSymbols = const [],
   });
 
   final String market;
+  final String? accountIdOverride;
   final bool isDesktop;
   final bool busy;
   final bool loadingResonance;
@@ -216,7 +218,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
     final stop = double.tryParse(_stopCtrl.text.trim()) ?? 0;
     if (sym.isEmpty || ref <= 0) return;
     await widget.onProposeIntent(
-      accountId: meta.accountId,
+      accountId: widget.accountIdOverride ?? meta.accountId,
       symbol: sym,
       side: 'BUY',
       refPrice: ref,
@@ -266,7 +268,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                   ),
                 ),
               ),
-              CapitalBadge(text: '账户: ${meta.accountId}'),
+              CapitalBadge(text: '账户: ${widget.accountIdOverride ?? meta.accountId}'),
             ],
           ),
           const SizedBox(height: 6),
@@ -352,6 +354,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                     width: symW,
                     child: TextField(
                       controller: _symbolCtrl,
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (v) => widget.onSelectSymbol?.call(v),
                       decoration: const InputDecoration(
                         isDense: true,
