@@ -2,10 +2,12 @@ package quant
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"strings"
 	"time"
 
+	"intel-hub/internal/diag"
 	"intel-hub/internal/ledger"
 )
 
@@ -49,20 +51,52 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) ([]ledger.ReconcileResul
 		}
 		if err := r.gw.SyncPendingOrders(ctx, acc.AccountID, ad); err != nil {
 			log.Printf("[reconcile] sync pending orders failed account=%s broker=%s err=%v", acc.AccountID, acc.Broker, err)
+			diag.Record(diag.Entry{
+				Level:     diag.LevelError,
+				Source:    diag.SourceServer,
+				Module:    "reconciler",
+				Code:      "RECONCILE_ERR",
+				AccountID: acc.AccountID,
+				Detail:    fmt.Sprintf("sync pending orders (%s) failed: %v", acc.Broker, err),
+			})
 		}
 		eq, pos, err := ad.FetchAccountState(ctx)
 		if err != nil {
 			log.Printf("[reconcile] fetch state failed account=%s broker=%s err=%v", acc.AccountID, acc.Broker, err)
+			diag.Record(diag.Entry{
+				Level:     diag.LevelError,
+				Source:    diag.SourceServer,
+				Module:    "reconciler",
+				Code:      "RECONCILE_ERR",
+				AccountID: acc.AccountID,
+				Detail:    fmt.Sprintf("fetch broker state (%s) failed: %v", acc.Broker, err),
+			})
 			continue
 		}
 		res, err := r.gw.ledger.ReconcileAccount(ctx, acc.AccountID, eq, pos, 0)
 		if err != nil {
 			log.Printf("[reconcile] ledger check failed account=%s err=%v", acc.AccountID, err)
+			diag.Record(diag.Entry{
+				Level:     diag.LevelError,
+				Source:    diag.SourceServer,
+				Module:    "reconciler",
+				Code:      "RECONCILE_ERR",
+				AccountID: acc.AccountID,
+				Detail:    fmt.Sprintf("ledger reconcile check failed: %v", err),
+			})
 			continue
 		}
 		results = append(results, res)
 		if !res.Matched {
 			log.Printf("[reconcile] DRIFT DETECTED & ACCOUNT FROZEN account=%s summary=%s", acc.AccountID, res.DriftSummary)
+			diag.Record(diag.Entry{
+				Level:     diag.LevelError,
+				Source:    diag.SourceServer,
+				Module:    "reconciler",
+				Code:      "RECONCILE_DRIFT",
+				AccountID: acc.AccountID,
+				Detail:    res.DriftSummary,
+			})
 			if r.onDrift != nil {
 				r.onDrift(ctx, res)
 			}

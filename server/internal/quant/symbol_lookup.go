@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
 
+	"intel-hub/internal/diag"
 	"intel-hub/internal/market"
 )
 
@@ -103,6 +104,15 @@ func (s *SymbolLookupService) Lookup(ctx context.Context, raw, marketHint string
 	res.AlreadyWatched = false
 	if res.Found {
 		s.setCache(cacheKey, res, now)
+	} else {
+		diag.Record(diag.Entry{
+			Level:  diag.LevelWarn,
+			Source: diag.SourceServer,
+			Module: "lookup",
+			Code:   "LOOKUP_NOT_FOUND",
+			Symbol: canon,
+			Detail: fmt.Sprintf("lookup failed for %q: %s", q, res.Error),
+		})
 	}
 	return res
 }
@@ -229,6 +239,14 @@ func (s *SymbolLookupService) lookupTencentOrYahoo(ctx context.Context, canon st
 	if ok {
 		return res
 	}
+	diag.Record(diag.Entry{
+		Level:  diag.LevelWarn,
+		Source: diag.SourceServer,
+		Module: "lookup",
+		Code:   "LOOKUP_UPSTREAM_FAIL",
+		Symbol: canon,
+		Detail: "tencent lookup failed; falling back to yahoo",
+	})
 	fctx, fcancel := context.WithTimeout(ctx, 3*time.Second)
 	res, ok = s.lookupYahooChartMeta(fctx, canon, mkt, code)
 	fcancel()
@@ -497,6 +515,14 @@ func (s *SymbolLookupService) lookupCrypto(ctx context.Context, canon, code stri
 	if ok {
 		return res
 	}
+	diag.Record(diag.Entry{
+		Level:  diag.LevelWarn,
+		Source: diag.SourceServer,
+		Module: "lookup",
+		Code:   "LOOKUP_UPSTREAM_FAIL",
+		Symbol: canon,
+		Detail: "okx ticker lookup failed; falling back to binance",
+	})
 	fctx, fcancel := context.WithTimeout(ctx, 3*time.Second)
 	res, ok = s.lookupBinance(fctx, canon, code, base, quote)
 	fcancel()

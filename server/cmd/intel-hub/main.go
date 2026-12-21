@@ -23,6 +23,7 @@ import (
 	"intel-hub/internal/capital"
 	"intel-hub/internal/collector"
 	"intel-hub/internal/config"
+	"intel-hub/internal/diag"
 	"intel-hub/internal/ha"
 	"intel-hub/internal/ledger"
 	"intel-hub/internal/market"
@@ -155,6 +156,11 @@ func runServe(args []string) {
 		log.Fatalf("open sqlite failed: %v", err)
 	}
 	defer st.Close()
+
+	if !cfg.IsStandby() && !st.IsReadOnly() && cfg.Server.DBPath != "" && cfg.Server.DBPath != ":memory:" {
+		dl := diag.InitDefault(filepath.Join(filepath.Dir(cfg.Server.DBPath), "logs"))
+		defer dl.Close()
+	}
 
 	pipeline.SetArticleSECUserAgent(cfg.Server.SECUserAgent)
 	hub := api.NewHub()

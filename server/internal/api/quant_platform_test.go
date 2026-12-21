@@ -48,6 +48,11 @@ func TestQuantPlatformAPIEndpointsAndFencedGates(t *testing.T) {
 	srv := NewServer(cfg, st, NewHub(), nil, nil, nil, nil)
 	gw := quant.NewGateway(srv.QuantService(), led, fg, bars, cal)
 	gw.SetClock(func() time.Time { return fixedNow })
+	pol := gw.LoadPolicy(context.Background())
+	pol.PaperAutoExecute = false
+	if _, err := srv.QuantService().SavePolicy(context.Background(), pol); err != nil {
+		t.Fatalf("save manual approval policy: %v", err)
+	}
 	srv.SetQuantGateway(gw)
 	h := srv.Handler()
 

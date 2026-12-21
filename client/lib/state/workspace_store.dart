@@ -9,6 +9,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../core/api_client.dart';
 import '../core/auth_screen.dart';
+import '../core/diag_reporter.dart';
 import '../core/models.dart';
 import '../core/quant_models.dart';
 import '../core/updater.dart';
@@ -268,7 +269,9 @@ class DrillDownEntry {
 /// Preserves 100% of existing SharedPreferences / SecureVault keys for seamless OTA upgrades.
 class IntelWorkspaceStore extends ChangeNotifier {
   IntelWorkspaceStore({IntelApiClient? apiClient})
-      : api = apiClient ?? IntelApiClient(baseUrl: kDefaultServerUrl, apiToken: '');
+      : api = apiClient ?? IntelApiClient(baseUrl: kDefaultServerUrl, apiToken: '') {
+    DiagReporter.instance.configure(api);
+  }
 
   final IntelApiClient api;
   final ReadStateTracker readTracker = ReadStateTracker(maxSize: 2000);
@@ -1585,7 +1588,8 @@ class IntelWorkspaceStore extends ChangeNotifier {
           if (isReal || quantNotifyPaperAutoFill) {
             markQuantIntentNotified('filled:${intent.intentId}');
             final sideLabel = intent.side.toUpperCase() == 'BUY' ? '买入' : '卖出';
-            onQuantToastNotice?.call('${isReal ? "实盘" : "模拟盘"}已自动$sideLabel ${intent.symbol}');
+            final symLabel = formatQuantSymbolLabel(intent.symbol, buildQuantSymbolNameMap(stockWatchlist));
+            onQuantToastNotice?.call('${isReal ? "实盘" : "模拟盘"}已自动$sideLabel $symLabel');
           }
         }
       }

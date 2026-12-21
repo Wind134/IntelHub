@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"intel-hub/internal/diag"
 	"intel-hub/internal/ledger"
 	"intel-hub/internal/market"
 )
@@ -228,22 +229,10 @@ func evalStrategySignal(strategyID string, sc StrategyContext) (hit bool, reason
 }
 
 func (r *StrategyRunner) shouldAutoExecute(ctx context.Context, acctID string, it ledger.OrderIntent) bool {
-	pol := r.gw.LoadPolicy(ctx)
-	if it.IsEmergencyExit && pol.AutoExecuteEmergencyStop {
-		return true
-	}
-	if strings.EqualFold(it.ExpectedTrdEnv, "REAL") {
-		return !pol.RealRequireApproval
-	}
-	acc, err := r.gw.ledger.GetAccount(ctx, acctID)
-	// Fail CLOSED on DB errors or missing account so a REAL order can never auto-execute by mistake.
-	if err != nil || acc == nil {
+	if r == nil || r.gw == nil {
 		return false
 	}
-	if strings.EqualFold(acc.TrdEnv, "REAL") {
-		return !pol.RealRequireApproval
-	}
-	return pol.PaperAutoExecute
+	return r.gw.ShouldAutoExecute(ctx, acctID, it)
 }
 
 // strategyMatchesResonance keeps backward-compatible evaluation for tests without external factors.
@@ -428,6 +417,15 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 					if curIt, gerr := r.gw.ledger.GetOrderIntent(ctx, it.IntentID); gerr == nil && curIt != nil && curIt.Status == "PENDING" {
 						_, _ = r.gw.RejectIntent(ctx, it.IntentID, fmt.Sprintf("auto-exec blocked: %v", aerr), "strategy-runner-auto")
 					}
+					diag.Record(diag.Entry{
+						Level:     diag.LevelWarn,
+						Source:    diag.SourceServer,
+						Module:    "runner",
+						Code:      "AUTO_EXEC_BLOCKED",
+						Symbol:    sym,
+						AccountID: acctID,
+						Detail:    fmt.Sprintf("buy auto-exec blocked: %v", aerr),
+					})
 					notes = append(notes, fmt.Sprintf("%s 自动执行拦截(%v)", sym, aerr))
 				} else {
 					stat.HitsGenerated++
@@ -516,6 +514,15 @@ func (r *StrategyRunner) ScanOnce(ctx context.Context) RunnerStatus {
 						if curIt, gerr := r.gw.ledger.GetOrderIntent(ctx, it.IntentID); gerr == nil && curIt != nil && curIt.Status == "PENDING" {
 							_, _ = r.gw.RejectIntent(ctx, it.IntentID, fmt.Sprintf("auto-exec retry: %v", aerr), "strategy-runner-auto")
 						}
+						diag.Record(diag.Entry{
+							Level:     diag.LevelWarn,
+							Source:    diag.SourceServer,
+							Module:    "runner",
+							Code:      "AUTO_EXEC_BLOCKED",
+							Symbol:    dec.Symbol,
+							AccountID: exitAcctID,
+							Detail:    fmt.Sprintf("exit auto-exec blocked: %v", aerr),
+						})
 						notes = append(notes, fmt.Sprintf("%s 自动退场拦截(%v)", dec.Symbol, aerr))
 					} else {
 						if hasBar && latestBar.CloseTimeMS > 0 {

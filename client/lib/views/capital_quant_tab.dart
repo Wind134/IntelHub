@@ -406,7 +406,14 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         stopLoss: stopLoss,
         rationale: rationale,
       );
-      widget.onShowToast('已生成 5m TTL 审批单：${created.symbol} 数量 ${created.qty}');
+      final symLabel = formatQuantSymbolLabel(created.symbol, widget.symbolNames);
+      if (created.status.toUpperCase() == 'FILLED') {
+        final sideLabel = created.side.toUpperCase() == 'BUY' ? '买入' : '卖出';
+        widget.onMarkIntentNotified?.call('filled:${created.intentId}');
+        widget.onShowToast('模拟盘已自动$sideLabel $symLabel（数量 ${created.qty}）');
+        return;
+      }
+      widget.onShowToast('已生成 5m TTL 审批单：$symLabel 数量 ${created.qty}');
       final alreadyHandled = widget.isIntentNotified?.call(created.intentId) ?? false;
       widget.onMarkIntentNotified?.call(created.intentId);
       if (mounted && !alreadyHandled) {
@@ -434,7 +441,13 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         stopLoss: 0,
         rationale: '手动平仓提案 (${pos.symbol})',
       );
-      widget.onShowToast('已生成平仓审批单：${created.symbol} 数量 ${created.qty}');
+      final symLabel = formatQuantSymbolLabel(created.symbol, widget.symbolNames);
+      if (created.status.toUpperCase() == 'FILLED') {
+        widget.onMarkIntentNotified?.call('filled:${created.intentId}');
+        widget.onShowToast('模拟盘已自动平仓 $symLabel（数量 ${created.qty}）');
+        return;
+      }
+      widget.onShowToast('已生成平仓审批单：$symLabel 数量 ${created.qty}');
       final alreadyHandled = widget.isIntentNotified?.call(created.intentId) ?? false;
       widget.onMarkIntentNotified?.call(created.intentId);
       if (mounted && !alreadyHandled) {
@@ -536,6 +549,71 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
 
     final pol = data.policy;
     final pf = data.profit;
+    final platformSnap = cap.quantPlatform;
+    final selectedMkt = cap.selectedQuantMarket;
+    final filteredAccounts = platformSnap == null
+        ? const <QuantAccountInfo>[]
+        : platformSnap.accounts.where((a) => _accountMatchesMarket(a, selectedMkt)).toList();
+
+    double toUsdRate(String ccy) => switch (ccy.trim().toUpperCase()) {
+          'RMB' || 'CNY' => 1.0 / 7.2,
+          'HKD' => 1.0 / 7.8,
+          _ => 1.0,
+        };
+    final useSidecarEquity = data.sidecarConnected && pf.currentBalanceUsd > 0;
+    String equityLabel = pol.dryRunOnly ? '模拟净值 (Paper)' : '账户净值';
+    String equityValue = '—';
+    String equitySub = '正在读取账本净值…';
+    Color equityColor = t.textPrimary;
+    if (useSidecarEquity) {
+      equityValue = fmtUSD(pf.currentBalanceUsd);
+      equitySub = '已平仓 ${fmtUSD(pf.totalClosedUsd, signed: true)} (${pf.totalClosedPct.toStringAsFixed(2)}%)';
+      if (pf.totalClosedUsd != 0) {
+        equityColor = capitalFlowColor(pf.totalClosedUsd, context);
+      }
+    } else if (platformSnap != null && platformSnap.accounts.isNotEmpty) {
+      if (selectedMkt != 'ALL' && filteredAccounts.length == 1) {
+        final acc = filteredAccounts.first;
+        final posPnl = platformSnap.openPositions
+            .where((p) => p.accountId == acc.accountId)
+            .fold<double>(0.0, (s, p) => s + p.unrealizedPnl);
+        equityLabel = '模拟净值 (${acc.baseCurrency})';
+        equityValue = '${acc.equity.toStringAsFixed(2)} ${acc.baseCurrency}';
+        equitySub = '浮盈 ${posPnl >= 0 ? '+' : ''}${posPnl.toStringAsFixed(2)} ${acc.baseCurrency} · 可用 ${acc.cash.toStringAsFixed(0)}';
+        if (posPnl != 0) equityColor = capitalFlowColor(posPnl, context);
+      } else {
+        final totalUsd = platformSnap.accounts.fold<double>(
+          0.0,
+          (sum, a) => sum + a.equity * toUsdRate(a.baseCurrency),
+        );
+        final totalUnrealUsd = platformSnap.openPositions.fold<double>(
+          0.0,
+          (sum, p) => sum + p.unrealizedPnl * toUsdRate(
+            platformSnap.accounts
+                .firstWhere(
+                  (a) => a.accountId == p.accountId,
+                  orElse: () => const QuantAccountInfo(
+                    accountId: '',
+                    broker: '',
+                    trdEnv: '',
+                    baseCurrency: 'USD',
+                    equity: 0,
+                    cash: 0,
+                    reconcileFrozen: false,
+                    frozenReason: '',
+                    lastReconciledAt: 0,
+                  ),
+                )
+                .baseCurrency,
+          ),
+        );
+        equityLabel = pol.dryRunOnly ? '影子账本总净值 (折算USD)' : '多账户总净值 (折算USD)';
+        equityValue = fmtUSD(totalUsd);
+        equitySub = '${platformSnap.accounts.length} 账户影子账本 · 浮盈 ${fmtUSD(totalUnrealUsd, signed: true)}';
+        if (totalUnrealUsd != 0) equityColor = capitalFlowColor(totalUnrealUsd, context);
+      }
+    }
+
     final banner = _buildSafetyBanner(context, pol, data);
     final kpiRow = LayoutBuilder(
       builder: (ctx, c) {
@@ -548,10 +626,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             SizedBox(
               width: w,
               child: CapitalKpiTile(
-                label: pol.dryRunOnly ? '模拟净值 (Paper)' : '账户净值',
-                value: pf.currentBalanceUsd > 0 ? fmtUSD(pf.currentBalanceUsd) : '\$10.00K (Paper)',
-                sub: '已平仓 ${fmtUSD(pf.totalClosedUsd, signed: true)} (${pf.totalClosedPct.toStringAsFixed(2)}%)',
-                valueColor: pf.totalClosedUsd != 0 ? capitalFlowColor(pf.totalClosedUsd, context) : t.textPrimary,
+                label: equityLabel,
+                value: equityValue,
+                sub: equitySub,
+                valueColor: equityColor,
               ),
             ),
             SizedBox(
@@ -599,11 +677,6 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final closedTradesCard = _buildRecentTradesCard(context, data);
     final logsCard = _buildLiveLogsCard(context, data);
     final strategiesCard = _buildStrategiesCard(context, data.strategies, pol);
-    final platformSnap = cap.quantPlatform;
-    final selectedMkt = cap.selectedQuantMarket;
-    final filteredAccounts = platformSnap == null
-        ? const <QuantAccountInfo>[]
-        : platformSnap.accounts.where((a) => _accountMatchesMarket(a, selectedMkt)).toList();
     final filteredIntents = platformSnap == null
         ? const <QuantOrderIntent>[]
         : platformSnap.pendingIntents
@@ -746,9 +819,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             symbolNames: widget.symbolNames,
             onSelectPosition: (pos) {
               if (cap.selectedQuantMarket != pos.market) {
-                cap.setQuantMarket(pos.market);
+                cap.setQuantMarket(pos.market, initialSymbol: pos.symbol);
+              } else {
+                unawaited(cap.loadSymbolQuote(pos.symbol));
               }
-              unawaited(cap.loadSymbolQuote(pos.symbol));
             },
             onProposeClose: _handleProposeClose,
           );
