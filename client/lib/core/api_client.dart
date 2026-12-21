@@ -7,6 +7,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'capital_models.dart';
+import 'diag_reporter.dart';
 import 'models.dart';
 import 'quant_models.dart';
 import 'url_safety.dart';
@@ -142,7 +143,13 @@ class IntelApiClient {
       await _http
           .post(Uri.parse('$_cleanBase/api/v1/auth/logout'), headers: _headers)
           .timeout(const Duration(seconds: 8));
-    } catch (_) {}
+    } catch (e) {
+      DiagReporter.instance.recordWarn(
+        module: 'api_client',
+        code: 'LOGOUT_ERR',
+        detail: '$e',
+      );
+    }
   }
 
   Future<Map<String, dynamic>> fetchAuthMe() async {
@@ -625,7 +632,13 @@ class IntelApiClient {
               yieldedAny = true;
               yield '\n\n⚠️ ${obj['error']}';
             }
-          } catch (_) {}
+          } catch (e) {
+            DiagReporter.instance.recordWarn(
+              module: 'api_client',
+              code: 'SSE_DECODE_ERR',
+              detail: '$e',
+            );
+          }
         }
         return;
       } catch (e) {
@@ -1096,5 +1109,44 @@ class IntelApiClient {
     }
     final data = await _capitalGet('/api/v1/quant/symbols/lookup', query: qp);
     return SymbolLookupResult.fromJson(data);
+  }
+
+  Future<void> postClientDiag(List<DiagEntryPayload> entries) async {
+    if (_cleanBase.isEmpty || entries.isEmpty) return;
+    await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/client/diag'),
+          headers: _headers,
+          body: jsonEncode({
+            'entries': entries.map((e) => e.toJson()).toList(),
+          }),
+        )
+        .timeout(const Duration(seconds: 6));
+  }
+
+  Future<DiagSummaryPayload> fetchDiagSummary({int hours = 24}) async {
+    final resp = await _http
+        .get(
+          Uri.parse('$_cleanBase/api/v1/diag/summary?hours=$hours&format=json'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return DiagSummaryPayload.fromJson(_decodeJsonObject(resp));
+  }
+
+  Future<String> fetchDiagSummaryMarkdown({int hours = 24}) async {
+    final resp = await _http
+        .get(
+          Uri.parse('$_cleanBase/api/v1/diag/summary?hours=$hours&format=md'),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 10));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return utf8.decode(resp.bodyBytes);
   }
 }

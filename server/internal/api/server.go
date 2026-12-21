@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -24,6 +26,7 @@ import (
 	"intel-hub/internal/authguard"
 	"intel-hub/internal/capital"
 	"intel-hub/internal/config"
+	"intel-hub/internal/diag"
 	"intel-hub/internal/ha"
 	"intel-hub/internal/ledger"
 	"intel-hub/internal/market"
@@ -74,7 +77,14 @@ type Server struct {
 	symbolLookup         *quant.SymbolLookupService
 	onStockWatchChanged  func(context.Context)
 	watchlistBackfillOn  atomic.Bool
+	diagLimiterMu        sync.Mutex
+	diagLimiter          map[string]diagRateWindow
 	wg                   sync.WaitGroup
+}
+
+type diagRateWindow struct {
+	windowStart time.Time
+	count       int
 }
 
 // SetAuthLimiter overrides the brute-force login limiter (e.g., to share across listeners).
@@ -399,7 +409,52 @@ func (s *Server) OnEventCreated(ctx context.Context, ev *model.IntelEvent) {
 		return
 	}
 	if s.quantGw != nil {
-		quant.FreezeEventSignal(ctx, s.quantGw, ev)
+		evCopy := *ev
+		s.trackGo(func() {
+			fctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			known := quant.DefaultKnownSymbols()
+			if s.store != nil {
+				if items, err := s.store.ListStockWatchlist(fctx); err == nil {
+					for _, it := range items {
+						m, sym := model.NormalizeStockSymbol(it.Market, it.Symbol)
+						if sym == "" {
+							continue
+						}
+						canon, mkt, code, nerr := market.NormalizeSymbol(strings.ToUpper(m) + ":" + sym)
+						if nerr != nil {
+							continue
+						}
+						aliases := []string{code}
+						if nm := strings.TrimSpace(it.Name); nm != "" {
+							aliases = append(aliases, nm)
+						}
+						known = append(known, quant.KnownSymbolEntry{
+							Canonical: canon,
+							Market:    mkt,
+							Code:      code,
+							Aliases:   aliases,
+						})
+					}
+				}
+			}
+			fallback := func(pctx context.Context, canon string) float64 {
+				if s.symbolLookup != nil {
+					if res := s.symbolLookup.Lookup(pctx, canon, ""); res.Found && res.LastPrice > 0 {
+						return res.LastPrice
+					}
+				}
+				if s.barFeeder != nil {
+					if bars, err := s.barFeeder.GetChartBars(pctx, canon, "1d", 5); err == nil && len(bars) > 0 {
+						if last := bars[len(bars)-1].Close; last > 0 {
+							return last
+						}
+					}
+				}
+				return 0
+			}
+			quant.FreezeEventSignalWithOptions(fctx, s.quantGw, &evCopy, known, fallback)
+		})
 	}
 
 	policy := s.GetNotificationPolicy()
@@ -533,7 +588,52 @@ func (s *Server) OnEventMajorUpdate(ctx context.Context, ev *model.IntelEvent, u
 		return
 	}
 	if s.quantGw != nil {
-		quant.FreezeEventSignal(ctx, s.quantGw, ev)
+		evCopy := *ev
+		s.trackGo(func() {
+			fctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			known := quant.DefaultKnownSymbols()
+			if s.store != nil {
+				if items, err := s.store.ListStockWatchlist(fctx); err == nil {
+					for _, it := range items {
+						m, sym := model.NormalizeStockSymbol(it.Market, it.Symbol)
+						if sym == "" {
+							continue
+						}
+						canon, mkt, code, nerr := market.NormalizeSymbol(strings.ToUpper(m) + ":" + sym)
+						if nerr != nil {
+							continue
+						}
+						aliases := []string{code}
+						if nm := strings.TrimSpace(it.Name); nm != "" {
+							aliases = append(aliases, nm)
+						}
+						known = append(known, quant.KnownSymbolEntry{
+							Canonical: canon,
+							Market:    mkt,
+							Code:      code,
+							Aliases:   aliases,
+						})
+					}
+				}
+			}
+			fallback := func(pctx context.Context, canon string) float64 {
+				if s.symbolLookup != nil {
+					if res := s.symbolLookup.Lookup(pctx, canon, ""); res.Found && res.LastPrice > 0 {
+						return res.LastPrice
+					}
+				}
+				if s.barFeeder != nil {
+					if bars, err := s.barFeeder.GetChartBars(pctx, canon, "1d", 5); err == nil && len(bars) > 0 {
+						if last := bars[len(bars)-1].Close; last > 0 {
+							return last
+						}
+					}
+				}
+				return 0
+			}
+			quant.FreezeEventSignalWithOptions(fctx, s.quantGw, &evCopy, known, fallback)
+		})
 	}
 	policy := s.GetNotificationPolicy()
 	if !model.ShouldPushBySourceScope(policy, ev) {
@@ -625,6 +725,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/devices/sync", s.auth(s.handleSyncDevice))
 	mux.HandleFunc("POST /api/v1/devices/test-fcm", s.auth(s.handleTestFCM))
 	mux.HandleFunc("GET /api/v1/system/overview", s.auth(s.handleSystemOverview))
+	mux.HandleFunc("POST /api/v1/client/diag", s.auth(s.handlePostClientDiag))
+	mux.HandleFunc("GET /api/v1/diag/summary", s.auth(s.handleGetDiagSummary))
 	mux.HandleFunc("GET /api/v1/settings/models", s.auth(s.handleGetModels))
 	mux.HandleFunc("PATCH /api/v1/settings/models", s.auth(s.handleUpdateModels))
 	mux.HandleFunc("GET /api/v1/settings/budget", s.auth(s.handleGetBudgetPolicy))
@@ -673,7 +775,67 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /api/v1/quant/symbols/lookup", s.auth(s.handleQuantSymbolLookup))
 	}
 
-	return withAPISecurityHeaders(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20))
+	return withAPISecurityHeaders(withDiagObservability(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20)))
+}
+
+type diagStatusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *diagStatusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *diagStatusWriter) Flush() {
+	if fl, ok := w.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (w *diagStatusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := w.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, fmt.Errorf("underlying ResponseWriter does not implement http.Hijacker")
+}
+
+func (w *diagStatusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func withDiagObservability(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if !strings.HasPrefix(p, "/api/v1/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		sw := &diagStatusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		latMS := time.Since(start).Milliseconds()
+		if sw.status >= http.StatusInternalServerError {
+			diag.Record(diag.Entry{
+				Level:     diag.LevelError,
+				Source:    diag.SourceServer,
+				Module:    "api",
+				Code:      "API_5XX",
+				LatencyMS: latMS,
+				Detail:    fmt.Sprintf("%s %s returned HTTP %d", r.Method, p, sw.status),
+			})
+		} else if latMS > 2000 && (strings.HasPrefix(p, "/api/v1/quant/") || strings.HasPrefix(p, "/api/v1/market/")) {
+			diag.Record(diag.Entry{
+				Level:     diag.LevelWarn,
+				Source:    diag.SourceServer,
+				Module:    "api",
+				Code:      "SLOW_API",
+				LatencyMS: latMS,
+				Detail:    fmt.Sprintf("%s %s took %dms (HTTP %d)", r.Method, p, latMS, sw.status),
+			})
+		}
+	})
 }
 
 func withAPISecurityHeaders(next http.Handler) http.Handler {
@@ -1905,6 +2067,31 @@ func (s *Server) handleQuantProposeIntent(w http.ResponseWriter, r *http.Request
 		writeQuantDomainError(w, err)
 		return
 	}
+	if s.quantGw.ShouldAutoExecute(r.Context(), intent.AccountID, intent) {
+		actor := s.requestActor(r)
+		filled, aerr := s.quantGw.ApproveIntent(r.Context(), intent.IntentID, 0, actor)
+		if aerr != nil {
+			if curIt, gerr := s.quantGw.Ledger().GetOrderIntent(r.Context(), intent.IntentID); gerr == nil && curIt != nil && curIt.Status == "PENDING" {
+				if rej, rerr := s.quantGw.RejectIntent(r.Context(), intent.IntentID, fmt.Sprintf("auto-exec blocked: %v", aerr), actor); rerr == nil {
+					filled = rej
+				}
+			}
+			diag.Record(diag.Entry{
+				Level:     diag.LevelWarn,
+				Source:    diag.SourceServer,
+				Module:    "api",
+				Code:      "AUTO_EXEC_BLOCKED",
+				Symbol:    intent.Symbol,
+				AccountID: intent.AccountID,
+				Detail:    fmt.Sprintf("manual propose auto-exec blocked: %v", aerr),
+			})
+			writeQuantDomainErrorWithIntent(w, aerr, filled)
+			return
+		}
+		s.broadcastQuantIntentWS(filled)
+		writeJSON(w, http.StatusCreated, filled)
+		return
+	}
 	s.broadcastQuantIntentWS(intent)
 	writeJSON(w, http.StatusCreated, intent)
 }
@@ -2426,6 +2613,83 @@ func (s *Server) handleSetQuantStrategy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) allowClientDiagBatch(key string, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	const maxPerMinute = 30
+	now := time.Now()
+	s.diagLimiterMu.Lock()
+	defer s.diagLimiterMu.Unlock()
+	if s.diagLimiter == nil {
+		s.diagLimiter = make(map[string]diagRateWindow)
+	}
+	win := s.diagLimiter[key]
+	if now.Sub(win.windowStart) >= time.Minute {
+		win = diagRateWindow{windowStart: now, count: 0}
+	}
+	remain := maxPerMinute - win.count
+	if remain <= 0 {
+		return 0
+	}
+	allowed := n
+	if allowed > remain {
+		allowed = remain
+	}
+	win.count += allowed
+	s.diagLimiter[key] = win
+	return allowed
+}
+
+func (s *Server) handlePostClientDiag(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Entries []diag.Entry `json:"entries"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	entries := req.Entries
+	if len(entries) > 20 {
+		entries = entries[:20]
+	}
+	limitKey := clientIP(r)
+	if p, ok := r.Context().Value(authContextKey{}).(authPrincipal); ok && p.UserID > 0 {
+		limitKey = fmt.Sprintf("u:%d", p.UserID)
+	}
+	allowed := s.allowClientDiagBatch(limitKey, len(entries))
+	for i := 0; i < allowed; i++ {
+		e := entries[i]
+		src := strings.ToLower(strings.TrimSpace(e.Source))
+		if src != diag.SourceClientAndroid {
+			src = diag.SourceClientWin
+		}
+		e.Source = src
+		diag.Record(e)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{
+		"accepted": allowed,
+		"dropped":  len(req.Entries) - allowed,
+	})
+}
+
+func (s *Server) handleGetDiagSummary(w http.ResponseWriter, r *http.Request) {
+	hours := 24
+	if raw := strings.TrimSpace(r.URL.Query().Get("hours")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			hours = v
+		}
+	}
+	sum := diag.Summarize(hours)
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("format")), "md") {
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, diag.FormatMarkdown(sum))
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
 }
 
 func (s *Server) handleToggleQuantStrategy(w http.ResponseWriter, r *http.Request) {

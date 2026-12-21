@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show PlatformDispatcher, PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,6 +7,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'core/app_theme.dart';
 import 'core/auth_screen.dart';
+import 'core/diag_reporter.dart';
 import 'core/fluid_motion.dart';
 import 'desktop/winui_shell.dart';
 import 'mobile/m3_shell.dart';
@@ -18,6 +19,28 @@ const bool kPreviewMobile = bool.fromEnvironment('PREVIEW_MOBILE', defaultValue:
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  final prevOnError = FlutterError.onError;
+  FlutterError.onError = (FlutterErrorDetails details) {
+    DiagReporter.instance.recordError(
+      module: 'client_ui',
+      code: 'FLUTTER_ERROR',
+      detail: details.exceptionAsString(),
+    );
+    if (prevOnError != null) {
+      prevOnError(details);
+    } else {
+      FlutterError.presentError(details);
+    }
+  };
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    DiagReporter.instance.recordError(
+      module: 'client_ui',
+      code: 'PLATFORM_ERROR',
+      detail: '$error',
+    );
+    return false;
+  };
 
   if (Platform.isAndroid) {
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);

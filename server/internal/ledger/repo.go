@@ -684,11 +684,22 @@ func (r *Repo) ListRecentNonPendingIntents(ctx context.Context, limit int) ([]Or
 
 // ListOrderIntentsByStatuses returns intents for accountID matching any status in statuses.
 func (r *Repo) ListOrderIntentsByStatuses(ctx context.Context, accountID string, statuses []string, limit int) ([]OrderIntent, error) {
+	return r.listOrderIntentsByStatuses(ctx, accountID, statuses, limit, 200, "created_at ASC")
+}
+
+// ListRecentOrderIntentsByStatuses returns the most recently updated matching intents (newest first).
+func (r *Repo) ListRecentOrderIntentsByStatuses(ctx context.Context, accountID string, statuses []string, limit int) ([]OrderIntent, error) {
+	return r.listOrderIntentsByStatuses(ctx, accountID, statuses, limit, 500, "updated_at DESC, created_at DESC")
+}
+
+func (r *Repo) listOrderIntentsByStatuses(ctx context.Context, accountID string, statuses []string, limit, maxLimit int, orderBy string) ([]OrderIntent, error) {
 	if len(statuses) == 0 {
 		return nil, nil
 	}
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 100
+	} else if limit > maxLimit {
+		limit = maxLimit
 	}
 	placeholders := make([]string, len(statuses))
 	args := make([]any, 0, len(statuses)+2)
@@ -703,7 +714,7 @@ func (r *Repo) ListOrderIntentsByStatuses(ctx context.Context, accountID string,
 	}
 	where = append(where, "status IN ("+strings.Join(placeholders, ",")+")")
 	args = append(args, limit)
-	query := `SELECT ` + orderIntentSelectCols + ` FROM q_order_intents WHERE ` + strings.Join(where, " AND ") + ` ORDER BY created_at ASC LIMIT ?`
+	query := `SELECT ` + orderIntentSelectCols + ` FROM q_order_intents WHERE ` + strings.Join(where, " AND ") + ` ORDER BY ` + orderBy + ` LIMIT ?`
 	rows, err := r.st.ReadDB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

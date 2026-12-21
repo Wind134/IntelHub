@@ -16,6 +16,7 @@ import '../platform/font_service.dart';
 import '../platform/native_notifier.dart';
 import '../state/capital_store.dart';
 import '../state/workspace_store.dart';
+import '../widgets/diag_summary_card.dart';
 import '../widgets/ota_update_dialog.dart';
 import '../widgets/quant_settings_section.dart';
 import '../widgets/stock_watchlist_dialog.dart';
@@ -2106,6 +2107,12 @@ class _SettingsViewState extends State<SettingsView> {
           ],
         ),
       ),
+      const SizedBox(height: 12),
+      DiagSummaryCard(
+        api: widget.store.api,
+        isDesktop: true,
+        onShowToast: widget.onShowToast,
+      ),
     ];
   }
 
@@ -2958,6 +2965,12 @@ class _SettingsViewState extends State<SettingsView> {
                 ],
               ),
             ],
+          ),
+          const SizedBox(height: 12),
+          DiagSummaryCard(
+            api: widget.store.api,
+            isDesktop: false,
+            onShowToast: widget.onShowToast,
           ),
         ];
     }

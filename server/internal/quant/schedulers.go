@@ -9,17 +9,64 @@ import (
 	"sync"
 	"time"
 
+	"intel-hub/internal/diag"
 	"intel-hub/internal/ledger"
 	"intel-hub/internal/market"
 	"intel-hub/internal/model"
 )
 
 var (
-	reCNTicker     = regexp.MustCompile(`\b(60\d{4}|00\d{4}|30\d{4}|688\d{3})\.(SH|SZ)\b`)
-	reHKTicker     = regexp.MustCompile(`\b(\d{4,5})\.HK\b`)
-	reUSTicker     = regexp.MustCompile(`\b([A-Z]{2,5})\.US\b`)
-	reCryptoTicker = regexp.MustCompile(`\b(BTC|ETH|SOL|BNB|XRP|DOGE|AVAX|LINK)/USDT\b`)
+	reCNTicker        = regexp.MustCompile(`\b(60\d{4}|00\d{4}|30\d{4}|688\d{3}|51\d{4}|15\d{4})\.(SH|SZ)\b`)
+	reHKTicker        = regexp.MustCompile(`\b(\d{4,5})\.HK\b`)
+	reUSTicker        = regexp.MustCompile(`\b([A-Z]{1,5})\.US\b`)
+	reCryptoTicker    = regexp.MustCompile(`\b(BTC|ETH|SOL|BNB|XRP|DOGE|AVAX|LINK)/USDT\b`)
+	reUSDollarBare    = regexp.MustCompile(`\$([A-Z]{2,5})\b`)
+	reUSExchangeBare  = regexp.MustCompile(`(?:NASDAQ|NYSE|AMEX)\s*[:：]\s*([A-Z]{1,5})\b`)
+	reUSParenBare     = regexp.MustCompile(`[(\[（]\s*([A-Z]{2,5})\s*[)\]）]`)
+	reCNBare          = regexp.MustCompile(`(?:^|[^0-9A-Z])((?:60|00|30|51|15)\d{4}|688\d{3})(?:$|[^0-9A-Z])`)
+	reHKBareZero      = regexp.MustCompile(`(?:^|[^0-9A-Z])(0\d{4})(?:$|[^0-9A-Z])`)
+	reHKParen         = regexp.MustCompile(`[(\[（]\s*(\d{4,5})\s*[)\]）]`)
+	bareTickerStopSet = map[string]bool{
+		"FED": true, "GDP": true, "CPI": true, "PPI": true, "IPO": true,
+		"CEO": true, "CFO": true, "CTO": true, "SEC": true, "ETF": true,
+		"USD": true, "RMB": true, "CNY": true, "HKD": true, "EUR": true,
+		"JPY": true, "USA": true, "FOMC": true, "OPEC": true, "EPS": true,
+		"YOY": true, "QOQ": true, "NAV": true, "AUM": true, "OTC": true,
+		"API": true, "SDK": true, "ESG": true, "IMF": true, "WTO": true,
+		"ECB": true, "BOJ": true, "PBOC": true, "GAAP": true, "EBIT": true,
+		"PCE": true, "PMI": true, "NFP": true, "SPX": true, "VIX": true,
+		"UTC": true, "GMT": true, "EST": true, "PST": true, "HKT": true,
+	}
 )
+
+// KnownSymbolEntry maps human-readable Chinese/English names or aliases to a canonical ticker.
+type KnownSymbolEntry struct {
+	Canonical string
+	Market    market.Market
+	Code      string
+	Aliases   []string
+}
+
+// PriceFallbackFunc returns a best-effort live/latest price when memory 1m bars are absent.
+type PriceFallbackFunc func(ctx context.Context, canon string) float64
+
+// DefaultKnownSymbols returns alias mappings for the built-in four-market core universe.
+func DefaultKnownSymbols() []KnownSymbolEntry {
+	return []KnownSymbolEntry{
+		{Canonical: "CN:600519.SH", Market: market.MarketCN, Code: "600519.SH", Aliases: []string{"贵州茅台", "茅台"}},
+		{Canonical: "CN:300750.SZ", Market: market.MarketCN, Code: "300750.SZ", Aliases: []string{"宁德时代"}},
+		{Canonical: "CN:510300.SH", Market: market.MarketCN, Code: "510300.SH", Aliases: []string{"沪深300ETF", "沪深300"}},
+		{Canonical: "HK:00700.HK", Market: market.MarketHK, Code: "00700.HK", Aliases: []string{"腾讯控股", "腾讯"}},
+		{Canonical: "HK:09988.HK", Market: market.MarketHK, Code: "09988.HK", Aliases: []string{"阿里巴巴"}},
+		{Canonical: "HK:03690.HK", Market: market.MarketHK, Code: "03690.HK", Aliases: []string{"美团"}},
+		{Canonical: "US:AAPL.US", Market: market.MarketUS, Code: "AAPL.US", Aliases: []string{"APPLE", "苹果"}},
+		{Canonical: "US:NVDA.US", Market: market.MarketUS, Code: "NVDA.US", Aliases: []string{"NVIDIA", "英伟达"}},
+		{Canonical: "US:SPY.US", Market: market.MarketUS, Code: "SPY.US", Aliases: []string{"标普500ETF"}},
+		{Canonical: "CRYPTO:BTC/USDT", Market: market.MarketCrypto, Code: "BTC/USDT", Aliases: []string{"BITCOIN", "比特币"}},
+		{Canonical: "CRYPTO:ETH/USDT", Market: market.MarketCrypto, Code: "ETH/USDT", Aliases: []string{"ETHEREUM", "以太坊"}},
+		{Canonical: "CRYPTO:SOL/USDT", Market: market.MarketCrypto, Code: "SOL/USDT", Aliases: []string{"SOLANA"}},
+	}
+}
 
 // BenchmarkSymbol returns the default index/benchmark ticker used for Forward alpha scoring.
 func BenchmarkSymbol(mkt market.Market) string {
@@ -37,35 +84,141 @@ func BenchmarkSymbol(mkt market.Market) string {
 	}
 }
 
-// ExtractPrimarySymbol parses the first explicit canonical ticker mentioned in an event.
+// ExtractPrimarySymbol parses the first ticker mentioned in an event using default core aliases.
 func ExtractPrimarySymbol(ev *model.IntelEvent) (string, market.Market, bool) {
+	return ExtractPrimarySymbolWithKnown(ev, DefaultKnownSymbols())
+}
+
+// ExtractPrimarySymbolWithKnown parses explicit suffixed tickers, delimited bare tickers,
+// bare A-share/HK numeric codes, and known Chinese/English aliases in priority order.
+func ExtractPrimarySymbolWithKnown(ev *model.IntelEvent, known []KnownSymbolEntry) (string, market.Market, bool) {
 	if ev == nil {
 		return "", "", false
 	}
-	text := strings.ToUpper(ev.RawTitle + " " + ev.ZhTitle + " " + ev.Summary)
+	rawText := ev.RawTitle + " " + ev.ZhTitle + " " + ev.Summary
+	text := strings.ToUpper(rawText)
+
+	// 1. Explicit suffixed tickers (highest precision).
 	if m := reCryptoTicker.FindStringSubmatch(text); len(m) > 1 {
-		sym := "CRYPTO:" + m[1] + "/USDT"
-		return sym, market.MarketCrypto, true
+		return "CRYPTO:" + m[1] + "/USDT", market.MarketCrypto, true
 	}
 	if m := reCNTicker.FindStringSubmatch(text); len(m) > 2 {
-		sym := "CN:" + m[1] + "." + m[2]
-		return sym, market.MarketCN, true
+		return "CN:" + m[1] + "." + m[2], market.MarketCN, true
 	}
 	if m := reHKTicker.FindStringSubmatch(text); len(m) > 1 {
-		code := m[1]
-		for len(code) < 5 {
-			code = "0" + code
-		}
-		return "HK:" + code + ".HK", market.MarketHK, true
+		return "HK:" + padHKCode(m[1]) + ".HK", market.MarketHK, true
 	}
 	if m := reUSTicker.FindStringSubmatch(text); len(m) > 1 {
 		return "US:" + m[1] + ".US", market.MarketUS, true
 	}
+
+	// 2. Context-delimited bare US tickers ($AAPL, (NVDA), NASDAQ:NVDA).
+	for _, re := range []*regexp.Regexp{reUSDollarBare, reUSExchangeBare, reUSParenBare} {
+		for _, m := range re.FindAllStringSubmatch(text, -1) {
+			if len(m) < 2 {
+				continue
+			}
+			cand := m[1]
+			if len(cand) < 2 || bareTickerStopSet[cand] {
+				continue
+			}
+			return "US:" + cand + ".US", market.MarketUS, true
+		}
+	}
+
+	// 3. Bare numeric CN / HK codes.
+	if m := reCNBare.FindStringSubmatch(text); len(m) > 1 {
+		code := m[1]
+		suffix := ".SZ"
+		if strings.HasPrefix(code, "60") || strings.HasPrefix(code, "688") || strings.HasPrefix(code, "51") {
+			suffix = ".SH"
+		}
+		return "CN:" + code + suffix, market.MarketCN, true
+	}
+	if m := reHKBareZero.FindStringSubmatch(text); len(m) > 1 {
+		return "HK:" + padHKCode(m[1]) + ".HK", market.MarketHK, true
+	}
+	if m := reHKParen.FindStringSubmatch(text); len(m) > 1 {
+		return "HK:" + padHKCode(m[1]) + ".HK", market.MarketHK, true
+	}
+
+	// 4. Known Chinese/English aliases (ASCII aliases match on word boundaries).
+	for _, ent := range known {
+		if ent.Canonical == "" {
+			continue
+		}
+		for _, alias := range ent.Aliases {
+			a := strings.TrimSpace(alias)
+			if a == "" {
+				continue
+			}
+			if isASCIIString(a) {
+				au := strings.ToUpper(a)
+				if len(au) < 2 || bareTickerStopSet[au] {
+					continue
+				}
+				if matchASCIIWord(text, au) {
+					return ent.Canonical, ent.Market, true
+				}
+			} else if strings.Contains(rawText, a) {
+				return ent.Canonical, ent.Market, true
+			}
+		}
+	}
 	return "", "", false
 }
 
-// FreezeEventSignal persists high-score finance events into q_frozen_signals for forward alpha tracking.
+func padHKCode(code string) string {
+	for len(code) < 5 {
+		code = "0" + code
+	}
+	return code
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 128 {
+			return false
+		}
+	}
+	return true
+}
+
+func matchASCIIWord(haystack, needle string) bool {
+	idx := 0
+	for {
+		pos := strings.Index(haystack[idx:], needle)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(needle)
+		leftOK := start == 0 || !isAlphaNum(haystack[start-1])
+		rightOK := end == len(haystack) || !isAlphaNum(haystack[end])
+		if leftOK && rightOK {
+			return true
+		}
+		idx = start + 1
+	}
+}
+
+func isAlphaNum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+// FreezeEventSignal persists high-score finance events into q_frozen_signals using defaults.
 func FreezeEventSignal(ctx context.Context, gw *Gateway, ev *model.IntelEvent) bool {
+	return FreezeEventSignalWithOptions(ctx, gw, ev, DefaultKnownSymbols(), nil)
+}
+
+// FreezeEventSignalWithOptions persists high-score finance events using custom known aliases and price fallback.
+func FreezeEventSignalWithOptions(
+	ctx context.Context,
+	gw *Gateway,
+	ev *model.IntelEvent,
+	known []KnownSymbolEntry,
+	priceFallback PriceFallbackFunc,
+) bool {
 	if gw == nil || gw.ledger == nil || ev == nil {
 		return false
 	}
@@ -76,8 +229,15 @@ func FreezeEventSignal(ctx context.Context, gw *Gateway, ev *model.IntelEvent) b
 	if src == "quant-reconciler" || src == "quant-eod" {
 		return false
 	}
-	canon, mkt, ok := ExtractPrimarySymbol(ev)
+	canon, mkt, ok := ExtractPrimarySymbolWithKnown(ev, known)
 	if !ok {
+		diag.Record(diag.Entry{
+			Level:  diag.LevelWarn,
+			Source: diag.SourceServer,
+			Module: "sched",
+			Code:   "FORWARD_SKIP",
+			Detail: fmt.Sprintf("no symbol extracted from high-score finance event (%s): %s", ev.SourceName, firstNonEmptyTitle(ev)),
+		})
 		return false
 	}
 	refPrice := 0.0
@@ -90,10 +250,23 @@ func FreezeEventSignal(ctx context.Context, gw *Gateway, ev *model.IntelEvent) b
 			}
 		}
 	}
+	if refPrice <= 0 && priceFallback != nil {
+		if fb := priceFallback(ctx, canon); fb > 0 {
+			refPrice = fb
+		}
+	}
 	if createdAt <= 0 {
 		createdAt = time.Now().Unix()
 	}
 	if refPrice <= 0 {
+		diag.Record(diag.Entry{
+			Level:  diag.LevelWarn,
+			Source: diag.SourceServer,
+			Module: "sched",
+			Code:   "FORWARD_SKIP",
+			Symbol: canon,
+			Detail: fmt.Sprintf("missing reference price for %s (%s)", canon, firstNonEmptyTitle(ev)),
+		})
 		return false
 	}
 	sigID := fmt.Sprintf("ev-%s", strings.TrimSpace(ev.EventCode))
@@ -107,10 +280,7 @@ func FreezeEventSignal(ctx context.Context, gw *Gateway, ev *model.IntelEvent) b
 	if conf < 0 {
 		conf = 0
 	}
-	bullCase := strings.TrimSpace(ev.ZhTitle)
-	if bullCase == "" {
-		bullCase = strings.TrimSpace(ev.RawTitle)
-	}
+	bullCase := firstNonEmptyTitle(ev)
 	_, created, err := gw.ledger.SaveFrozenSignal(ctx, ledger.FrozenSignal{
 		SignalID:         sigID,
 		EventCode:        ev.EventCode,
@@ -125,9 +295,24 @@ func FreezeEventSignal(ctx context.Context, gw *Gateway, ev *model.IntelEvent) b
 	})
 	if err != nil {
 		log.Printf("[quant-sched] freeze signal failed for %s: %v", canon, err)
+		diag.Record(diag.Entry{
+			Level:  diag.LevelError,
+			Source: diag.SourceServer,
+			Module: "sched",
+			Code:   "FORWARD_SKIP",
+			Symbol: canon,
+			Detail: fmt.Sprintf("save frozen signal failed: %v", err),
+		})
 		return false
 	}
 	return created
+}
+
+func firstNonEmptyTitle(ev *model.IntelEvent) string {
+	if s := strings.TrimSpace(ev.ZhTitle); s != "" {
+		return s
+	}
+	return strings.TrimSpace(ev.RawTitle)
 }
 
 // DailyCloseLoader returns the closest daily bar close at or after targetDate (and a baseline close).
@@ -236,14 +421,26 @@ func RunEODPass(ctx context.Context, gw *Gateway, now time.Time, forceAll bool, 
 		}
 		var totalFees float64
 		var consecSL int
-		if filled, ferr := gw.ledger.ListOrderIntentsByStatuses(ctx, acc.AccountID, []string{"FILLED"}, 100); ferr == nil {
+		if filled, ferr := gw.ledger.ListRecentOrderIntentsByStatuses(ctx, acc.AccountID, []string{"FILLED"}, 300); ferr != nil {
+			diag.Record(diag.Entry{
+				Level:     diag.LevelError,
+				Source:    diag.SourceServer,
+				Module:    "sched",
+				Code:      "EOD_FAIL",
+				AccountID: acc.AccountID,
+				Detail:    fmt.Sprintf("list recent fills failed: %v", ferr),
+			})
+		} else {
 			for _, fi := range filled {
 				fiDay := time.Unix(fi.UpdatedAt, 0).In(loc).Format("2006-01-02")
 				if fiDay == dayKey {
 					notional := fi.FilledQty * fi.AvgFillPrice
-					totalFees += ledger.EstimateTradeFee(fi.Market, fi.Side, notional)
+					fee := ledger.EstimateTradeFee(fi.Market, fi.Side, notional)
+					fx := gw.FXRate(market.DefaultCurrency(fi.Market), acc.BaseCurrency)
+					totalFees += fee * fx
 				}
 			}
+			// Results are newest-first so count trailing consecutive SELL emergency exits.
 			for _, fi := range filled {
 				if fi.Side == "SELL" && fi.IsEmergencyExit {
 					consecSL++
@@ -261,6 +458,14 @@ func RunEODPass(ctx context.Context, gw *Gateway, now time.Time, forceAll bool, 
 			ConsecutiveStopLosses: consecSL,
 		})
 		if err != nil {
+			diag.Record(diag.Entry{
+				Level:     diag.LevelError,
+				Source:    diag.SourceServer,
+				Module:    "sched",
+				Code:      "EOD_FAIL",
+				AccountID: acc.AccountID,
+				Detail:    fmt.Sprintf("compute EOD settlement failed: %v", err),
+			})
 			continue
 		}
 		done++
@@ -331,6 +536,14 @@ func RunDynamicRiskPass(ctx context.Context, gw *Gateway, loadDaily DailyCloseLo
 			}
 		}
 		if len(bars) < 5 {
+			diag.Record(diag.Entry{
+				Level:  diag.LevelWarn,
+				Source: diag.SourceServer,
+				Module: "sched",
+				Code:   "REGIME_NO_BARS",
+				Symbol: bench,
+				Detail: fmt.Sprintf("insufficient bars (%d) for dynamic regime update on %s", len(bars), mkt),
+			})
 			continue
 		}
 		adx := market.ComputeADX(bars, 14)

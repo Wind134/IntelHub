@@ -1,3 +1,58 @@
+import 'models.dart';
+
+/// Default built-in human-readable names for the core four-market symbol universe.
+const Map<String, String> kQuantPresetSymbolNames = <String, String>{
+  'CN:600519.SH': '贵州茅台',
+  'CN:300750.SZ': '宁德时代',
+  'CN:510300.SH': '沪深300ETF',
+  'HK:00700.HK': '腾讯控股',
+  'HK:09988.HK': '阿里巴巴-W',
+  'HK:03690.HK': '美团-W',
+  'US:AAPL.US': 'Apple',
+  'US:NVDA.US': 'NVIDIA',
+  'US:SPY.US': 'SPDR S&P 500 ETF',
+  'CRYPTO:BTC/USDT': 'Bitcoin',
+  'CRYPTO:ETH/USDT': 'Ethereum',
+  'CRYPTO:SOL/USDT': 'Solana',
+};
+
+/// Normalizes a watchlist item into a canonical quant ticker (e.g. `CN:600519.SH`, `HK:00700.HK`).
+String canonicalizeWatchSymbol(String market, String symbol) {
+  final m = market.trim().toUpperCase();
+  final sym = symbol.trim().toUpperCase();
+  if (sym.isEmpty) return '';
+  switch (m) {
+    case 'CN':
+      if (sym.endsWith('.SH') || sym.endsWith('.SZ') || sym.endsWith('.BJ')) {
+        return 'CN:$sym';
+      }
+      final suffix = (sym.startsWith('5') || sym.startsWith('6'))
+          ? '.SH'
+          : ((sym.startsWith('4') || sym.startsWith('8') || sym.startsWith('9')) ? '.BJ' : '.SZ');
+      return 'CN:$sym$suffix';
+    case 'HK':
+      final code = sym.endsWith('.HK') ? sym.substring(0, sym.length - 3) : sym;
+      return 'HK:${code.padLeft(5, '0')}.HK';
+    case 'CRYPTO':
+      return 'CRYPTO:${sym.replaceAll('-', '/')}';
+    default:
+      return sym.endsWith('.US') ? 'US:$sym' : 'US:$sym.US';
+  }
+}
+
+/// Builds a canonical-ticker -> display-name map merging built-in presets with user watchlist entries.
+Map<String, String> buildQuantSymbolNameMap(List<StockWatchItem> items) {
+  final names = <String, String>{...kQuantPresetSymbolNames};
+  for (final it in items) {
+    final canon = canonicalizeWatchSymbol(it.market, it.symbol);
+    final displayName = it.name.trim();
+    if (canon.isNotEmpty && displayName.isNotEmpty) {
+      names[canon.toUpperCase()] = displayName;
+    }
+  }
+  return names;
+}
+
 /// Formats a canonical quant ticker (e.g. `US:AAPL.US`) into `Apple (AAPL)` when a real name is known.
 String formatQuantSymbolLabel(
   String sym,

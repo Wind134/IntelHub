@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"intel-hub/internal/diag"
 	"intel-hub/internal/market"
 )
 
@@ -851,12 +852,17 @@ func (f *BarFeeder) FetchCryptoBars(ctx context.Context, canonSym string, limit 
 	if body, err := f.doGET(ctx, okxURL); err == nil {
 		if bars, perr := ParseOKXCandles(canonSym, body); perr == nil && len(bars) > 0 {
 			return bars, true, nil
+		} else if perr != nil {
+			diag.Record(diag.Entry{Level: diag.LevelWarn, Source: diag.SourceServer, Module: "feeder", Code: "FEEDER_SOURCE_FAIL", Symbol: canonSym, Detail: fmt.Sprintf("okx parse failed: %v; fallback binance", perr)})
 		}
+	} else {
+		diag.Record(diag.Entry{Level: diag.LevelWarn, Source: diag.SourceServer, Module: "feeder", Code: "FEEDER_SOURCE_FAIL", Symbol: canonSym, Detail: fmt.Sprintf("okx fetch failed: %v; fallback binance", err)})
 	}
 	bnPair := parts[0] + parts[1]
 	bnURL := fmt.Sprintf("%s/api/v3/klines?symbol=%s&interval=1m&limit=%d", f.binanceBaseURL, url.QueryEscape(bnPair), limit)
 	body, err := f.doGET(ctx, bnURL)
 	if err != nil {
+		diag.Record(diag.Entry{Level: diag.LevelWarn, Source: diag.SourceServer, Module: "feeder", Code: "FEEDER_SOURCE_FAIL", Symbol: canonSym, Detail: fmt.Sprintf("binance fetch failed: %v", err)})
 		return nil, false, err
 	}
 	bars, err := ParseBinanceKlines(canonSym, body, time.Now().UnixMilli())
@@ -946,11 +952,23 @@ func (f *BarFeeder) FetchStockBars(ctx context.Context, canonSym string) ([]mark
 		}
 	}
 	if len(bars) > 0 {
+		if primaryErr != nil {
+			diag.Record(diag.Entry{
+				Level:  diag.LevelWarn,
+				Source: diag.SourceServer,
+				Module: "feeder",
+				Code:   "FEEDER_SOURCE_FAIL",
+				Symbol: canon,
+				Detail: fmt.Sprintf("primary stock source failed (served by fallback): %v", primaryErr),
+			})
+		}
 		return bars, nil
 	}
 	if primaryErr != nil {
+		diag.Record(diag.Entry{Level: diag.LevelWarn, Source: diag.SourceServer, Module: "feeder", Code: "FEEDER_SOURCE_FAIL", Symbol: canon, Detail: fmt.Sprintf("stock bars fetch failed: %v", primaryErr)})
 		return nil, primaryErr
 	}
+	diag.Record(diag.Entry{Level: diag.LevelWarn, Source: diag.SourceServer, Module: "feeder", Code: "FEEDER_SOURCE_FAIL", Symbol: canon, Detail: fmt.Sprintf("no stock bars returned for %s", canon)})
 	return nil, fmt.Errorf("no bars returned for %s", canon)
 }
 

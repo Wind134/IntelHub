@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"intel-hub/internal/diag"
 	"intel-hub/internal/ledger"
 	"intel-hub/internal/market"
 )
@@ -231,6 +232,28 @@ func (g *Gateway) persistRiskState(key string, val any) {
 	if err := g.ledger.SetRiskState(context.Background(), key, string(b)); err != nil {
 		log.Printf("[quant-gw] persist risk state %s failed: %v", key, err)
 	}
+}
+
+// ShouldAutoExecute decides whether an order intent may bypass manual approval (fail-closed on errors/REAL).
+func (g *Gateway) ShouldAutoExecute(ctx context.Context, accountID string, intent ledger.OrderIntent) bool {
+	if g == nil || g.ledger == nil {
+		return false
+	}
+	pol := g.LoadPolicy(ctx)
+	if intent.IsEmergencyExit && pol.AutoExecuteEmergencyStop {
+		return true
+	}
+	if strings.EqualFold(intent.ExpectedTrdEnv, "REAL") {
+		return !pol.RealRequireApproval
+	}
+	acc, err := g.ledger.GetAccount(ctx, accountID)
+	if err != nil || acc == nil {
+		return false
+	}
+	if strings.EqualFold(acc.TrdEnv, "REAL") {
+		return !pol.RealRequireApproval
+	}
+	return pol.PaperAutoExecute
 }
 
 func (g *Gateway) SetClock(fn func() time.Time) {
@@ -1014,6 +1037,18 @@ func (g *Gateway) ApproveIntent(ctx context.Context, intentID string, currentPri
 		_ = g.syncSingleOrderIntent(ctx, acc.AccountID, *intent, ad, now)
 	} else {
 		// Shadow execution update for simulated accounts without an external sidecar
+		brk := strings.ToLower(strings.TrimSpace(acc.Broker))
+		if brk != "shadow" && brk != "okx_shadow" {
+			diag.Record(diag.Entry{
+				Level:     diag.LevelWarn,
+				Source:    diag.SourceServer,
+				Module:    "gateway",
+				Code:      "ADAPTER_FALLBACK_SHADOW",
+				Symbol:    intent.Symbol,
+				AccountID: acc.AccountID,
+				Detail:    fmt.Sprintf("broker %q has no registered adapter; falling back to local shadow fill", acc.Broker),
+			})
+		}
 		if ferr := g.applyFillDelta(ctx, acc.AccountID, intent, intent.Qty, currentPrice, -1, now); ferr != nil {
 			_, _ = g.ledger.UpdateOrderIntentStatus(ctx, intentID, "APPROVED", "REJECTED", ferr.Error(), 0)
 			_, _ = g.ledger.AppendAudit(ctx, "intent_shadow_fill_failed", actor, map[string]any{"intent_id": intentID, "error": ferr.Error()})

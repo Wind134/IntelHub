@@ -378,8 +378,14 @@ func (m *ConnectorManager) applyLocked(cfg ConnectorConfig) {
 		}
 		if cfg.Enabled && strings.TrimSpace(cfg.BaseURL) != "" {
 			m.svc.ConfigureSidecar(cfg.BaseURL, cfg.Username, cfg.Password)
+			if m.gw != nil {
+				m.gw.RegisterAdapter("freqtrade", NewFreqtradeBrokerAdapter(m.svc))
+			}
 		} else {
 			m.svc.ConfigureSidecar("", "", "")
+			if m.gw != nil {
+				m.gw.UnregisterAdapter("freqtrade")
+			}
 		}
 	}
 }

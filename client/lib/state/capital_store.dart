@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
 import '../core/capital_models.dart';
+import '../core/diag_reporter.dart';
 import '../core/quant_models.dart';
 
 enum CapitalMarketTab {
@@ -219,7 +220,8 @@ class CapitalStore extends ChangeNotifier {
       final detail = await api.fetchCapitalCNETFDetail(trimmed);
       if (_disposed || selectedCNCode != trimmed) return;
       cnDetail = detail;
-    } catch (_) {
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'CN_DETAIL_ERR', symbol: trimmed, detail: '$e');
     } finally {
       if (!_disposed && selectedCNCode == trimmed) {
         loadingCNDetail = false;
@@ -239,7 +241,8 @@ class CapitalStore extends ChangeNotifier {
       final detail = await api.fetchCapitalHKStockDetail(trimmed);
       if (_disposed || selectedHKCode != trimmed) return;
       hkDetail = detail;
-    } catch (_) {
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'HK_DETAIL_ERR', symbol: trimmed, detail: '$e');
     } finally {
       if (!_disposed && selectedHKCode == trimmed) {
         loadingHKDetail = false;
@@ -281,7 +284,8 @@ class CapitalStore extends ChangeNotifier {
       if (selectedUSReportDate.isEmpty && detail.reportDates.isNotEmpty) {
         selectedUSReportDate = detail.reportDates.first;
       }
-    } catch (_) {
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'US_INST_ERR', symbol: trimmed, detail: '$e');
     } finally {
       if (!_disposed && selectedUSCIK == trimmed) {
         loadingUSInstDetail = false;
@@ -301,7 +305,8 @@ class CapitalStore extends ChangeNotifier {
       final detail = await api.fetchCapitalCryptoDetail(sym);
       if (_disposed || selectedCryptoSymbol != sym) return;
       cryptoDetail = detail;
-    } catch (_) {
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'CRYPTO_DETAIL_ERR', symbol: sym, detail: '$e');
     } finally {
       if (!_disposed && selectedCryptoSymbol == sym) {
         loadingCryptoDetail = false;
@@ -313,11 +318,26 @@ class CapitalStore extends ChangeNotifier {
   Future<void> _syncQuantPlatformExtras() async {
     try {
       final results = await Future.wait([
-        api.fetchQuantPlatform().then<QuantPlatformSnapshot?>((v) => v).catchError((_) => quantPlatform),
-        api.fetchQuantSignals(horizon: signalHorizonDays).then<QuantSignalsPayload?>((v) => v).catchError((_) => quantSignals),
-        api.fetchQuantEod().catchError((_) => quantEodReports),
-        api.fetchQuantStrategies().then<QuantStrategiesPayload?>((v) => v).catchError((_) => quantStrategies),
-        api.fetchQuantConnectors().catchError((_) => quantConnectors),
+        api.fetchQuantPlatform().then<QuantPlatformSnapshot?>((v) => v).catchError((Object e) {
+          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_PLATFORM_ERR', detail: '$e');
+          return quantPlatform;
+        }),
+        api.fetchQuantSignals(horizon: signalHorizonDays).then<QuantSignalsPayload?>((v) => v).catchError((Object e) {
+          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_SIGNALS_ERR', detail: '$e');
+          return quantSignals;
+        }),
+        api.fetchQuantEod().catchError((Object e) {
+          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_EOD_ERR', detail: '$e');
+          return quantEodReports;
+        }),
+        api.fetchQuantStrategies().then<QuantStrategiesPayload?>((v) => v).catchError((Object e) {
+          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_STRATEGIES_ERR', detail: '$e');
+          return quantStrategies;
+        }),
+        api.fetchQuantConnectors().catchError((Object e) {
+          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_CONNECTORS_ERR', detail: '$e');
+          return quantConnectors;
+        }),
       ]);
       if (_disposed) return;
       quantPlatform = results[0] as QuantPlatformSnapshot?;
@@ -325,7 +345,9 @@ class CapitalStore extends ChangeNotifier {
       quantEodReports = results[2] as List<QuantEodReport>;
       quantStrategies = results[3] as QuantStrategiesPayload?;
       quantConnectors = results[4] as List<QuantConnectorSummary>;
-    } catch (_) {}
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_EXTRAS_ERR', detail: '$e');
+    }
   }
 
   Future<void> refreshQuantSilent() async {
@@ -337,7 +359,9 @@ class CapitalStore extends ChangeNotifier {
       lastQuantSyncAt = DateTime.now();
       await _syncQuantPlatformExtras();
       _safeNotify();
-    } catch (_) {}
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_REFRESH_ERR', detail: '$e');
+    }
   }
 
   Future<void> saveQuantRisk(QuantRiskPolicy next) async {
@@ -449,23 +473,33 @@ class CapitalStore extends ChangeNotifier {
     try {
       quantSignals = await api.fetchQuantSignals(horizon: days);
       _safeNotify();
-    } catch (_) {}
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'SIGNAL_HORIZON_ERR', detail: '$e');
+    }
   }
 
-  void setQuantMarket(String market) {
+  void setQuantMarket(String market, {String? initialSymbol}) {
     final m = market.trim().toUpperCase();
     if (!const {'ALL', 'CN', 'HK', 'US', 'CRYPTO'}.contains(m)) return;
-    if (selectedQuantMarket == m) return;
+    final targetInit = initialSymbol?.trim().toUpperCase() ?? '';
+    if (selectedQuantMarket == m) {
+      if (targetInit.isNotEmpty) {
+        unawaited(loadSymbolQuote(targetInit));
+      }
+      return;
+    }
     selectedQuantMarket = m;
-    final defaultSym = switch (m) {
-      'CN' => 'CN:600519.SH',
-      'HK' => 'HK:00700.HK',
-      'US' => 'US:AAPL.US',
-      'CRYPTO' => 'CRYPTO:BTC/USDT',
-      _ => selectedQuoteSymbol,
-    };
+    final defaultSym = targetInit.isNotEmpty
+        ? targetInit
+        : switch (m) {
+            'CN' => 'CN:600519.SH',
+            'HK' => 'HK:00700.HK',
+            'US' => 'US:AAPL.US',
+            'CRYPTO' => 'CRYPTO:BTC/USDT',
+            _ => selectedQuoteSymbol,
+          };
     _safeNotify();
-    if (m != 'ALL') {
+    if (m != 'ALL' || targetInit.isNotEmpty) {
       unawaited(loadSymbolQuote(defaultSym));
     }
   }
@@ -476,6 +510,9 @@ class CapitalStore extends ChangeNotifier {
     final tf = (timeframe ?? selectedBarTimeframe).trim().toLowerCase();
     final epoch = ++_quoteLoadEpoch;
     final symbolChanged = selectedQuoteSymbol != sym;
+    final needResonance = symbolChanged ||
+        lastResonance == null ||
+        lastResonance!.symbol.toUpperCase() != sym;
     selectedQuoteSymbol = sym;
     selectedBarTimeframe = tf;
     if (symbolChanged || selectedSymbolBarsSymbol != sym) {
@@ -490,24 +527,27 @@ class CapitalStore extends ChangeNotifier {
       if (!_disposed && epoch == _quoteLoadEpoch && selectedQuoteSymbol == sym && selectedBarTimeframe == tf) {
         selectedSymbolBars = bars;
         selectedSymbolBarsSymbol = sym;
+        loadingSymbolBars = false;
+        _safeNotify();
       }
-      if (!_disposed && epoch == _quoteLoadEpoch && api.baseUrl.trim().isNotEmpty) {
-        try {
-          final rep = await api.fetchQuantResonance(sym);
-          if (!_disposed && epoch == _quoteLoadEpoch && selectedQuoteSymbol == sym) {
-            lastResonance = rep;
-          }
-        } catch (_) {}
-      }
-    } catch (_) {
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'BARS_LOAD_ERR', symbol: sym, detail: '$e');
       if (!_disposed && epoch == _quoteLoadEpoch && selectedQuoteSymbol == sym) {
         selectedSymbolBars = [];
         selectedSymbolBarsSymbol = '';
-      }
-    } finally {
-      if (!_disposed && epoch == _quoteLoadEpoch) {
         loadingSymbolBars = false;
         _safeNotify();
+      }
+    }
+    if (needResonance && !_disposed && epoch == _quoteLoadEpoch && api.baseUrl.trim().isNotEmpty) {
+      try {
+        final rep = await api.fetchQuantResonance(sym);
+        if (!_disposed && epoch == _quoteLoadEpoch && selectedQuoteSymbol == sym) {
+          lastResonance = rep;
+          _safeNotify();
+        }
+      } catch (e) {
+        DiagReporter.instance.recordWarn(module: 'capital_store', code: 'RESONANCE_ERR', symbol: sym, detail: '$e');
       }
     }
   }
@@ -637,7 +677,8 @@ class CapitalStore extends ChangeNotifier {
       final list = await api.fetchCapitalUSStock(sym);
       if (_disposed || selectedUSSymbol != sym) return;
       usStockHoldings = list;
-    } catch (_) {
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'US_STOCK_ERR', symbol: sym, detail: '$e');
     } finally {
       if (!_disposed && selectedUSSymbol == sym) {
         loadingUSStock = false;
@@ -713,7 +754,9 @@ class CapitalStore extends ChangeNotifier {
           await _loadMarketData(activeTab);
           _safeNotify();
         }
-      } catch (_) {}
+      } catch (e) {
+        DiagReporter.instance.recordWarn(module: 'capital_store', code: 'SYNC_POLL_ERR', detail: '$e');
+      }
     });
   }
 
