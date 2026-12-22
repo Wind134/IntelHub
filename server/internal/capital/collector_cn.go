@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,11 +22,14 @@ var shanghaiTZ = time.FixedZone("Asia/Shanghai", 8*3600)
 
 // CNCollector 负责 A 股国家队核心 ETF 的双源/三源份额校验、历史回填与两阶段放量监控。
 type CNCollector struct {
-	repo       *Repo
-	ts         *TushareClient
-	http       *http.Client
-	onProgress ProgressFunc
-	onAlert    AlertSink
+	repo               *Repo
+	ts                 *TushareClient
+	http               *http.Client
+	onProgress         ProgressFunc
+	onAlert            AlertSink
+	bucketBackfillMu   sync.Mutex
+	bucketBackfillDate string
+	tencentBaseURL     string
 }
 
 func (c *CNCollector) report(cur, total int, stage string) {
@@ -61,31 +65,384 @@ func isLikelySplitOrCorrupt(prevSh, curSh, prevNAV, curNAV float64) bool {
 	return false
 }
 
-// ComputeVolRatio20 两阶段量比计算：盘中按 m/240 进度折算，盘后按全天计算。
-func ComputeVolRatio20(turnover float64, prevTurnovers []float64, elapsedMinutes int) float64 {
-	if turnover <= 0 || len(prevTurnovers) == 0 {
+type cnCurvePoint struct {
+	min  int
+	frac float64
+}
+
+// A 股标准 U 型盘中累积成交占比锚点（早盘集合竞价/开盘显著放量，午间平缓，尾盘翘尾）。
+var cnIntradayUCurve = []cnCurvePoint{
+	{0, 0.000},
+	{5, 0.085},
+	{10, 0.130},
+	{15, 0.170},
+	{30, 0.255},
+	{60, 0.375},
+	{90, 0.470},
+	{120, 0.555},
+	{150, 0.650},
+	{180, 0.745},
+	{210, 0.850},
+	{225, 0.915},
+	{240, 1.000},
+}
+
+// ExpectedCNIntradayCumulativeFraction returns the expected cumulative fraction of daily turnover at elapsedMinutes.
+func ExpectedCNIntradayCumulativeFraction(elapsedMinutes int) float64 {
+	if elapsedMinutes <= 0 {
 		return 0
 	}
+	if elapsedMinutes >= 240 {
+		return 1.0
+	}
+	for i := 1; i < len(cnIntradayUCurve); i++ {
+		prev := cnIntradayUCurve[i-1]
+		cur := cnIntradayUCurve[i]
+		if elapsedMinutes <= cur.min {
+			span := float64(cur.min - prev.min)
+			if span <= 0 {
+				return cur.frac
+			}
+			ratio := float64(elapsedMinutes-prev.min) / span
+			return prev.frac + (cur.frac-prev.frac)*ratio
+		}
+	}
+	return 1.0
+}
+
+func medianPositive(vals []float64) float64 {
+	pos := make([]float64, 0, len(vals))
+	for _, v := range vals {
+		if v > 0 {
+			pos = append(pos, v)
+		}
+	}
+	n := len(pos)
+	if n == 0 {
+		return 0
+	}
+	sort.Float64s(pos)
+	if n%2 == 1 {
+		return pos[n/2]
+	}
+	return (pos[n/2-1] + pos[n/2]) / 2.0
+}
+
+func avgPositive(vals []float64) float64 {
 	sum := 0.0
 	cnt := 0
-	for _, t := range prevTurnovers {
-		if t > 0 {
-			sum += t
+	for _, v := range vals {
+		if v > 0 {
+			sum += v
 			cnt++
 		}
 	}
 	if cnt == 0 {
 		return 0
 	}
-	ma := sum / float64(cnt)
+	return sum / float64(cnt)
+}
+
+// ElapsedToBucketMin maps elapsed trading minutes (1..240) to the ceiling 5-minute bucket (5, 10, ..., 240).
+func ElapsedToBucketMin(elapsedMin int) int {
+	if elapsedMin <= 5 {
+		return 5
+	}
+	if elapsedMin >= 240 {
+		return 240
+	}
+	return ((elapsedMin + 4) / 5) * 5
+}
+
+// ComputeVolRatio20 两阶段量比计算：盘中按 A 股 U 型累积曲线折算，盘后按全天计算。
+func ComputeVolRatio20(turnover float64, prevTurnovers []float64, elapsedMinutes int) float64 {
+	if turnover <= 0 || len(prevTurnovers) == 0 {
+		return 0
+	}
+	ma := avgPositive(prevTurnovers)
+	if ma <= 0 {
+		return 0
+	}
 	if elapsedMinutes <= 0 || elapsedMinutes >= 240 {
 		return turnover / ma
 	}
-	expected := ma * (float64(elapsedMinutes) / 240.0)
+	expected := ma * ExpectedCNIntradayCumulativeFraction(elapsedMinutes)
 	if expected <= 0 {
 		return 0
 	}
 	return turnover / expected
+}
+
+// ComputeSameTimeVolRatio prefers median cumulative turnover from identical 5m buckets across >=5 prior days,
+// linearly interpolating between adjacent 5m buckets, and falls back to the U-curve ratio otherwise.
+func ComputeSameTimeVolRatio(
+	turnover float64,
+	elapsedMinutes int,
+	prevDailyTurnovers []float64,
+	loHist, hiHist []CNIntradayBucket,
+) (volRatio float64, sampleDays int, mode string) {
+	if turnover <= 0 {
+		return 0, 0, "none"
+	}
+	if elapsedMinutes <= 0 || elapsedMinutes >= 240 {
+		return ComputeVolRatio20(turnover, prevDailyTurnovers, 240), len(prevDailyTurnovers), "eod_daily"
+	}
+	lo := (elapsedMinutes / 5) * 5
+	hi := lo
+	if elapsedMinutes%5 != 0 {
+		hi = lo + 5
+	}
+	if hi > 240 {
+		hi = 240
+	}
+	hiVals := make([]float64, 0, len(hiHist))
+	for _, b := range hiHist {
+		if b.CumTurnoverRMB > 0 {
+			hiVals = append(hiVals, b.CumTurnoverRMB)
+		}
+	}
+	loVals := make([]float64, 0, len(loHist))
+	if lo > 0 {
+		for _, b := range loHist {
+			if b.CumTurnoverRMB > 0 {
+				loVals = append(loVals, b.CumTurnoverRMB)
+			}
+		}
+	}
+	if len(hiVals) >= 5 && (lo == 0 || len(loVals) >= 5) {
+		baseHi := medianPositive(hiVals)
+		baseLo := 0.0
+		days := len(hiVals)
+		if lo > 0 {
+			baseLo = medianPositive(loVals)
+			if len(loVals) < days {
+				days = len(loVals)
+			}
+		}
+		var expected float64
+		if hi == lo {
+			expected = baseHi
+		} else {
+			frac := float64(elapsedMinutes-lo) / float64(hi-lo)
+			expected = baseLo + (baseHi-baseLo)*frac
+		}
+		if expected > 0 {
+			return turnover / expected, days, "same_time_hist"
+		}
+	}
+	return ComputeVolRatio20(turnover, prevDailyTurnovers, elapsedMinutes), len(prevDailyTurnovers), "u_curve_fallback"
+}
+
+// Compute5mBurstRatio compares a 5m bucket's incremental turnover against >=5 prior days' median for the same bucket.
+func Compute5mBurstRatio(barTurnover float64, histBuckets []CNIntradayBucket) (ratio, baseline float64, sampleDays int) {
+	if barTurnover <= 0 || len(histBuckets) == 0 {
+		return 0, 0, 0
+	}
+	vals := make([]float64, 0, len(histBuckets))
+	for _, b := range histBuckets {
+		if b.BarTurnoverRMB > 0 {
+			vals = append(vals, b.BarTurnoverRMB)
+		}
+	}
+	if len(vals) < 5 {
+		return 0, 0, len(vals)
+	}
+	med := medianPositive(vals)
+	if med <= 0 {
+		return 0, 0, len(vals)
+	}
+	return barTurnover / med, med, len(vals)
+}
+
+func hhmmToCNBucketMin(hhmm string) int {
+	if len(hhmm) != 4 {
+		return 0
+	}
+	hh, err1 := strconv.Atoi(hhmm[:2])
+	mm, err2 := strconv.Atoi(hhmm[2:])
+	if err1 != nil || err2 != nil {
+		return 0
+	}
+	total := hh*60 + mm
+	// 上午 09:35(575)..11:30(690) -> 5..120
+	if total >= 575 && total <= 690 {
+		return total - 570
+	}
+	// 下午 13:05(785)..15:00(900) -> 125..240
+	if total >= 785 && total <= 900 {
+		return 120 + (total - 780)
+	}
+	return 0
+}
+
+// ParseTencentM5ToBuckets converts Tencent m5 kline rows into cumulative/per-bar 5-minute buckets.
+// Incomplete leading days (missing bucket_min == 5) are skipped to keep cumulative baselines exact.
+func ParseTencentM5ToBuckets(code, txKey string, body []byte) ([]CNIntradayBucket, error) {
+	var payload struct {
+		Data map[string]struct {
+			M5 [][]json.RawMessage `json:"m5"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	entry, ok := payload.Data[txKey]
+	if !ok || len(entry.M5) == 0 {
+		return nil, nil
+	}
+	type rawBar struct {
+		bucketMin int
+		barTurn   float64
+	}
+	byDate := make(map[string][]rawBar)
+	for _, r := range entry.M5 {
+		if len(r) < 6 {
+			continue
+		}
+		var tsStr string
+		if err := json.Unmarshal(r[0], &tsStr); err != nil || len(tsStr) < 12 {
+			continue
+		}
+		bMin := hhmmToCNBucketMin(tsStr[8:12])
+		if bMin <= 0 || bMin > 240 || bMin%5 != 0 {
+			continue
+		}
+		parseNum := func(raw json.RawMessage) float64 {
+			var s string
+			if json.Unmarshal(raw, &s) == nil {
+				v, _ := strconv.ParseFloat(strings.TrimSpace(s), 64)
+				return v
+			}
+			var f float64
+			_ = json.Unmarshal(raw, &f)
+			return f
+		}
+		closePx := parseNum(r[2])
+		highPx := parseNum(r[3])
+		lowPx := parseNum(r[4])
+		volLots := parseNum(r[5])
+		if volLots <= 0 || closePx <= 0 {
+			continue
+		}
+		typPx := (closePx + highPx + lowPx) / 3.0
+		if typPx <= 0 {
+			typPx = closePx
+		}
+		dateStr := tsStr[0:4] + "-" + tsStr[4:6] + "-" + tsStr[6:8]
+		byDate[dateStr] = append(byDate[dateStr], rawBar{
+			bucketMin: bMin,
+			barTurn:   volLots * 100.0 * typPx,
+		})
+	}
+	dates := make([]string, 0, len(byDate))
+	for d := range byDate {
+		dates = append(dates, d)
+	}
+	sort.Strings(dates)
+	nowUnix := time.Now().Unix()
+	var out []CNIntradayBucket
+	for _, d := range dates {
+		bars := byDate[d]
+		sort.Slice(bars, func(i, j int) bool { return bars[i].bucketMin < bars[j].bucketMin })
+		// Skip incomplete leading day so cumulative turnover baseline is never understated.
+		if len(bars) == 0 || bars[0].bucketMin > 5 {
+			continue
+		}
+		cum := 0.0
+		seen := make(map[int]bool, len(bars))
+		for _, rb := range bars {
+			if seen[rb.bucketMin] {
+				continue
+			}
+			seen[rb.bucketMin] = true
+			cum += rb.barTurn
+			out = append(out, CNIntradayBucket{
+				Code:           code,
+				TradeDate:      d,
+				BucketMin:      rb.bucketMin,
+				CumTurnoverRMB: cum,
+				BarTurnoverRMB: rb.barTurn,
+				UpdatedAt:      nowUnix,
+			})
+		}
+	}
+	return out, nil
+}
+
+// BackfillIntradayBucketsFromTencent seeds ~12 complete trading days of 5m buckets once per day per collector.
+func (c *CNCollector) BackfillIntradayBucketsFromTencent(ctx context.Context, watches []WatchItem) int {
+	todayBJ := time.Now().In(shanghaiTZ).Format("2006-01-02")
+	c.bucketBackfillMu.Lock()
+	if c.bucketBackfillDate == todayBJ {
+		c.bucketBackfillMu.Unlock()
+		return 0
+	}
+	c.bucketBackfillDate = todayBJ
+	c.bucketBackfillMu.Unlock()
+
+	baseURL := strings.TrimRight(strings.TrimSpace(c.tencentBaseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://ifzq.gtimg.cn"
+	}
+	totalDays := 0
+	filledSyms := 0
+	for _, w := range watches {
+		if ctx.Err() != nil {
+			break
+		}
+		if cnt, err := c.repo.CountCNIntradayBucketDays(ctx, w.Code); err == nil && cnt >= 10 {
+			continue
+		}
+		prefix := "sz"
+		if strings.EqualFold(w.Exchange, "SH") || strings.HasPrefix(w.Code, "5") || strings.HasPrefix(w.Code, "6") {
+			prefix = "sh"
+		}
+		txKey := prefix + w.Code
+		endpoint := fmt.Sprintf("%s/appstock/app/kline/mkline?param=%s,m5,,640", baseURL, txKey)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			continue
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+		_ = resp.Body.Close()
+		if rerr != nil || resp.StatusCode != http.StatusOK {
+			continue
+		}
+		buckets, perr := ParseTencentM5ToBuckets(w.Code, txKey, body)
+		if perr != nil || len(buckets) == 0 {
+			continue
+		}
+		// Never let historical backfill overwrite today's live intraday buckets with partial snapshots.
+		filtered := make([]CNIntradayBucket, 0, len(buckets))
+		daySet := make(map[string]bool)
+		for _, b := range buckets {
+			if b.TradeDate < todayBJ {
+				filtered = append(filtered, b)
+				daySet[b.TradeDate] = true
+			}
+		}
+		if len(filtered) == 0 {
+			continue
+		}
+		if err := c.repo.UpsertCNIntradayBucketsBatch(ctx, filtered); err == nil {
+			filledSyms++
+			totalDays += len(daySet)
+		}
+		select {
+		case <-ctx.Done():
+			return filledSyms
+		case <-time.After(120 * time.Millisecond):
+		}
+	}
+	if filledSyms > 0 {
+		log.Printf("[capital:cn] backfilled Tencent m5 intraday buckets: %d ETFs (%d symbol-days)", filledSyms, totalDays)
+	}
+	return filledSyms
 }
 
 // ClassifyVolumeSignal 阶段一盘中预警 + 阶段二盘后份额定性。
@@ -170,9 +527,21 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 
 	todayBJ := time.Now().In(shanghaiTZ).Format("2006-01-02")
 
-	// 盘中轻量模式：仅使用上述 1 次批量请求更新实时价、实时成交额与折算量比，不碰交易所/净值/Tushare，不污染前日精确份额
+	// 盘中轻量模式：仅使用上述 1 次批量请求更新实时价、实时成交额、5m分桶轨迹与真实历史同期量比
 	if intradayOnly {
+		c.BackfillIntradayBucketsFromTencent(ctx, watches)
+		bucketMin := ElapsedToBucketMin(elapsedMin)
+		loMin := (elapsedMin / 5) * 5
+		hiMin := loMin
+		if elapsedMin%5 != 0 {
+			hiMin = loMin + 5
+		}
+		if hiMin > 240 {
+			hiMin = 240
+		}
+		nowUnix := time.Now().Unix()
 		var updates []CNETFDaily
+		var bucketUpdates []CNIntradayBucket
 		for _, w := range watches {
 			em, ok := emMap[w.Code]
 			if !ok || em.TurnoverRMB <= 0 {
@@ -202,12 +571,53 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 			if len(prevTurnovers) > 20 {
 				prevTurnovers = prevTurnovers[len(prevTurnovers)-20:]
 			}
-			// 开盘前 5 分钟（09:30-09:34）集合竞价成交天然偏高，仅刷新价格成交额，不触发放量假警报
+			avgDailyTurnover := avgPositive(prevTurnovers)
+
+			dayBuckets, _ := c.repo.GetCNIntradayDayBuckets(ctx, w.Code, todayBJ)
+			prevBucketCum := 0.0
+			for bm, b := range dayBuckets {
+				if bm < bucketMin && b.CumTurnoverRMB > prevBucketCum {
+					prevBucketCum = b.CumTurnoverRMB
+				}
+			}
+			curBarTurn := em.TurnoverRMB - prevBucketCum
+			if curBarTurn < 0 {
+				curBarTurn = 0
+			}
+			curBucket := CNIntradayBucket{
+				Code:           w.Code,
+				TradeDate:      todayBJ,
+				BucketMin:      bucketMin,
+				CumTurnoverRMB: em.TurnoverRMB,
+				BarTurnoverRMB: curBarTurn,
+				UpdatedAt:      nowUnix,
+			}
+			bucketUpdates = append(bucketUpdates, curBucket)
+
+			var loHist, hiHist []CNIntradayBucket
+			if loMin > 0 {
+				loHist, _ = c.repo.GetCNIntradayBucketHistory(ctx, w.Code, loMin, todayBJ, 20)
+			}
+			if hiMin == loMin && len(loHist) > 0 {
+				hiHist = loHist
+			} else {
+				hiHist, _ = c.repo.GetCNIntradayBucketHistory(ctx, w.Code, hiMin, todayBJ, 20)
+			}
+
+			// 开盘前 15 分钟（09:30-09:44）集合竞价与开盘换手天然偏高，仅记录分桶和面板数值，不触发放量假警报
 			volRatio := 0.0
+			sampleDays := 0
+			ratioMode := "warmup"
 			sig := "normal"
 			if elapsedMin >= 5 {
-				volRatio = ComputeVolRatio20(em.TurnoverRMB, prevTurnovers, elapsedMin)
-				sig = ClassifyVolumeSignal(volRatio, 0, true)
+				volRatio, sampleDays, ratioMode = ComputeSameTimeVolRatio(em.TurnoverRMB, elapsedMin, prevTurnovers, loHist, hiHist)
+				if elapsedMin >= 15 {
+					sig = ClassifyVolumeSignal(volRatio, 0, true)
+				}
+			}
+			note := "盘中U型曲线折算量比（历史分桶积累中，份额待收盘清算）"
+			if ratioMode == "same_time_hist" {
+				note = fmt.Sprintf("盘中历史同期量比（对比近%d日同时段中位数，份额待收盘清算）", sampleDays)
 			}
 			row := CNETFDaily{
 				Code:          w.Code,
@@ -222,11 +632,29 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 				VolumeSignal:  sig,
 				IsIntraday:    true,
 				VerifyStatus:  "SINGLE_SOURCE",
-				SourceNote:    "盘中实时成交量比观测（份额净申赎待收盘后官方清算）",
+				SourceNote:    note,
 				PrimaryShares: prevShares,
 			}
 			updates = append(updates, row)
-			c.maybeEmitIntradayAlert(ctx, w, row)
+			if elapsedMin >= 15 {
+				c.maybeEmitIntradayAlert(ctx, w, row, avgDailyTurnover, ratioMode, sampleDays)
+				// Evaluate 5m burst on the latest completed bucket when just entering a new bucket, else current bucket.
+				evalBucket := curBucket
+				if prevB, hasPrev := dayBuckets[bucketMin-5]; hasPrev && (elapsedMin%5 == 1 || curBarTurn < prevB.BarTurnoverRMB*0.5) && prevB.BarTurnoverRMB >= 3e8 {
+					evalBucket = prevB
+				}
+				evalHist := hiHist
+				if evalBucket.BucketMin != hiMin {
+					evalHist, _ = c.repo.GetCNIntradayBucketHistory(ctx, w.Code, evalBucket.BucketMin, todayBJ, 20)
+				}
+				burstRatio, burstBase, burstDays := Compute5mBurstRatio(evalBucket.BarTurnoverRMB, evalHist)
+				if burstDays >= 5 {
+					c.maybeEmit5mBurstAlert(ctx, w, row, evalBucket, burstRatio, burstBase, burstDays)
+				}
+			}
+		}
+		if len(bucketUpdates) > 0 {
+			_ = c.repo.UpsertCNIntradayBucketsBatch(ctx, bucketUpdates)
 		}
 		if len(updates) > 0 {
 			_ = c.repo.UpsertCNETFDailyBatch(ctx, updates)
@@ -423,6 +851,8 @@ func (c *CNCollector) SyncAll(ctx context.Context, intradayOnly bool) error {
 		}
 		c.report(85, 100, "更新最新定期报告机构持仓占比...")
 		c.syncInstitutionalHolders(ctx, watches)
+		c.BackfillIntradayBucketsFromTencent(ctx, watches)
+		_ = c.repo.PruneOldCNIntradayBuckets(ctx, 35)
 	}
 
 	srcLabel := "上交所官方 + 东财精确总份额 + 腾讯CDN双源核验"

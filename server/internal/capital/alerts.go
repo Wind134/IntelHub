@@ -34,19 +34,22 @@ func (c *CNCollector) markAlertSent(ctx context.Context, key string) {
 	_ = c.repo.st.SetSetting(ctx, key, "1")
 }
 
-// maybeEmitIntradayAlert 盘中核心宽基放量预警（>=2.5x 首次推，>=5.0x 极端再补推 1 次，成交额 < 5亿过滤）。
-func (c *CNCollector) maybeEmitIntradayAlert(ctx context.Context, w WatchItem, row CNETFDaily) {
+// maybeEmitIntradayAlert 盘中核心宽基同期放量预警（>=2.5x 首次推，>=5.0x 极端再补推 1 次，叠加成交额与日均占比底线防小额误报）。
+func (c *CNCollector) maybeEmitIntradayAlert(ctx context.Context, w WatchItem, row CNETFDaily, avgDailyTurnover float64, ratioMode string, sampleDays int) {
 	if c.onAlert == nil || !IsCoreBroadIndexETF(w.Category) {
 		return
 	}
 	if !row.IsIntraday || row.VolumeSignal != "intraday_surge" || row.VolRatio20 < 2.5 || row.TurnoverRMB < 5e8 {
 		return
 	}
+	if avgDailyTurnover > 0 && row.TurnoverRMB < avgDailyTurnover*0.20 {
+		return
+	}
 
 	level := 1
 	score := 9
 	tag := "异常放量"
-	if row.VolRatio20 >= 5.0 {
+	if row.VolRatio20 >= 5.0 && row.TurnoverRMB >= 10e8 && (avgDailyTurnover <= 0 || row.TurnoverRMB >= avgDailyTurnover*0.35) {
 		level = 2
 		score = 10
 		tag = "极端放量"
@@ -62,12 +65,16 @@ func (c *CNCollector) maybeEmitIntradayAlert(ctx context.Context, w WatchItem, r
 	}
 	c.markAlertSent(ctx, dedupKey)
 
+	basisLabel := "A股 U 型分时曲线折算"
+	if ratioMode == "same_time_hist" && sampleDays > 0 {
+		basisLabel = fmt.Sprintf("近 %d 日历史同时段中位数对比", sampleDays)
+	}
 	toYi := row.TurnoverRMB / 1e8
-	title := fmt.Sprintf("【A股宽基盘中%s】%s(%s) 折算量比 %.1fx", tag, w.Name, w.Code, row.VolRatio20)
-	summary := fmt.Sprintf("当前成交额 ¥%.2f亿（折算量比 %.2fx），现价 ¥%.3f，疑似大资金盘中显著放量进场，具体净申赎待 19:30 交易所官方份额定性。", toYi, row.VolRatio20, row.ClosePrice)
+	title := fmt.Sprintf("【A股宽基盘中%s】%s(%s) 同期量比 %.1fx", tag, w.Name, w.Code, row.VolRatio20)
+	summary := fmt.Sprintf("当前成交额 ¥%.2f亿（同期量比 %.2fx，口径：%s），现价 ¥%.3f，疑似大资金盘中显著放量进场，具体净申赎待 19:30 交易所官方份额定性。", toYi, row.VolRatio20, basisLabel, row.ClosePrice)
 	impactText := fmt.Sprintf(
-		"• 标的：%s（%s.%s · %s）\n• 实时折算量比：%.2fx（阈值 ≥ 2.5x）\n• 当前成交额：¥%.2f 亿元\n• 最新价格：¥%.4f\n• 说明：盘中放量为阶段一实时观测信号，19:30 盘后将叠加官方份额变动定性是否为真实净申购。",
-		w.Name, w.Code, w.Exchange, w.Category, row.VolRatio20, toYi, row.ClosePrice,
+		"• 标的：%s（%s.%s · %s）\n• 实时同期量比：%.2fx（阈值 ≥ 2.5x · %s）\n• 当前成交额：¥%.2f 亿元\n• 最新价格：¥%.4f\n• 说明：盘中放量为阶段一实时观测信号，19:30 盘后将叠加官方份额变动定性是否为真实净申购。",
+		w.Name, w.Code, w.Exchange, w.Category, row.VolRatio20, basisLabel, toYi, row.ClosePrice,
 	)
 
 	ev := &model.IntelEvent{
@@ -83,10 +90,62 @@ func (c *CNCollector) maybeEmitIntradayAlert(ctx context.Context, w WatchItem, r
 		Tier:               model.TierFromScore(score),
 		PushStatus:         "pushed",
 		VerificationStatus: "confirmed",
-		VerificationNote:   "盘中实时成交额按 m/240 折算量比触发",
+		VerificationNote:   basisLabel,
 		PublishedAt:        time.Now().Unix(),
 	}
 	log.Printf("[capital:alert] emitting intraday alert: %s", title)
+	c.onAlert(ctx, ev)
+}
+
+// maybeEmit5mBurstAlert 盘中核心宽基 5 分钟瞬时突发放量预警（抓取盘中突然大资金扫货）。
+func (c *CNCollector) maybeEmit5mBurstAlert(ctx context.Context, w WatchItem, row CNETFDaily, bucket CNIntradayBucket, burstRatio, baseline float64, sampleDays int) {
+	if c.onAlert == nil || !IsCoreBroadIndexETF(w.Category) || sampleDays < 5 {
+		return
+	}
+	if bucket.BarTurnoverRMB < 3e8 || burstRatio < 4.0 {
+		return
+	}
+	level := 1
+	score := 9
+	if bucket.BarTurnoverRMB >= 8e8 && burstRatio >= 8.0 {
+		level = 2
+		score = 10
+	}
+	dedupKey := fmt.Sprintf("cap_alert:%s:%s:burst%d", row.TradeDate, w.Code, level)
+	if c.alertSent(ctx, dedupKey) {
+		return
+	}
+	if level == 2 {
+		c.markAlertSent(ctx, fmt.Sprintf("cap_alert:%s:%s:burst1", row.TradeDate, w.Code))
+	}
+	c.markAlertSent(ctx, dedupKey)
+
+	barYi := bucket.BarTurnoverRMB / 1e8
+	baseYi := baseline / 1e8
+	totYi := row.TurnoverRMB / 1e8
+	title := fmt.Sprintf("【A股宽基5分钟突发放量】%s(%s) 5m新增 ¥%.1f亿 (%.1fx)", w.Name, w.Code, barYi, burstRatio)
+	summary := fmt.Sprintf("近 5 分钟成交额新增 ¥%.2f亿，为近 %d 日同时段 5m 中位数（¥%.2f亿）的 %.1f 倍；当日累计 ¥%.2f亿，现价 ¥%.3f。", barYi, sampleDays, baseYi, burstRatio, totYi, row.ClosePrice)
+	impactText := fmt.Sprintf(
+		"• 标的：%s（%s.%s · %s）\n• 5 分钟新增成交额：¥%.2f 亿元\n• 历史同时段 5m 中位数：¥%.2f 亿元（近 %d 个交易日）\n• 瞬时放量倍数：%.1fx\n• 当日累计成交额：¥%.2f 亿元\n• 最新价格：¥%.4f",
+		w.Name, w.Code, w.Exchange, w.Category, barYi, baseYi, sampleDays, burstRatio, totYi, row.ClosePrice,
+	)
+	ev := &model.IntelEvent{
+		EventCode:          fmt.Sprintf("CAP-CN-%s-%s-B%d", strings.ReplaceAll(row.TradeDate, "-", ""), w.Code, level),
+		SourceName:         "三地资金流向看板 · A股盘中监控",
+		Category:           "finance",
+		RawTitle:           title,
+		ZhTitle:            title,
+		Summary:            summary,
+		ImpactAnalysis:     impactText,
+		Entities:           []string{w.Name, w.Code, w.Category, "国家队ETF"},
+		Score:              score,
+		Tier:               model.TierFromScore(score),
+		PushStatus:         "pushed",
+		VerificationStatus: "confirmed",
+		VerificationNote:   fmt.Sprintf("对比近 %d 日历史同一 5 分钟分桶中位数触发", sampleDays),
+		PublishedAt:        time.Now().Unix(),
+	}
+	log.Printf("[capital:alert] emitting 5m burst alert: %s", title)
 	c.onAlert(ctx, ev)
 }
 
