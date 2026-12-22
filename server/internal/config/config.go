@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,6 +24,45 @@ type Config struct {
 	Mail       MailConfig       `yaml:"mail"`
 	Feeds      []FeedConfig     `yaml:"feeds"`
 	HA         HAConfig         `yaml:"ha"`
+	Edge       EdgeConfig       `yaml:"edge"`
+}
+
+// EdgeConfig configures the lightweight regional edge-worker daemon.
+type EdgeConfig struct {
+	HubURL       string `yaml:"hub_url"`
+	APIToken     string `yaml:"api_token"`
+	StateDBPath  string `yaml:"state_db_path"`
+	EnableCNETF  *bool  `yaml:"enable_cn_etf"`
+	EnableFeeds  *bool  `yaml:"enable_feeds"`
+	HeartbeatSec int    `yaml:"heartbeat_sec"`
+}
+
+// IsCNETFEnabled reports whether the edge-worker should collect CN ETF capital data (defaults to true).
+func (c EdgeConfig) IsCNETFEnabled() bool {
+	return c.EnableCNETF == nil || *c.EnableCNETF
+}
+
+// IsFeedsEnabled reports whether the edge-worker should collect regional feeds (defaults to true).
+func (c EdgeConfig) IsFeedsEnabled() bool {
+	return c.EnableFeeds == nil || *c.EnableFeeds
+}
+
+func applyEdgeDefaults(cfg *Config) {
+	if cfg.Edge.EnableCNETF == nil {
+		cfg.Edge.EnableCNETF = boolPtr(true)
+	}
+	if cfg.Edge.EnableFeeds == nil {
+		cfg.Edge.EnableFeeds = boolPtr(true)
+	}
+	if strings.TrimSpace(cfg.Edge.StateDBPath) == "" {
+		cfg.Edge.StateDBPath = "~/.hermes/intel/edge_worker.db"
+	}
+	if cfg.Edge.HeartbeatSec <= 0 {
+		cfg.Edge.HeartbeatSec = 120
+	}
+	if strings.TrimSpace(cfg.Edge.APIToken) == "" {
+		cfg.Edge.APIToken = strings.TrimSpace(cfg.Server.APIToken)
+	}
 }
 
 type MailConfig struct {
@@ -343,6 +383,7 @@ type FeedConfig struct {
 	Label         string   `yaml:"label"`
 	Type          string   `yaml:"type"` // rss | status_atom | sec_atom | wscn_lives | cls_telegraph | cisa_kev | usgs_quake | nasdaq_halt | sec_efts_8k | hkex_filings | cninfo_filings | polymarket_mover | hn_velocity | hf_models
 	Tier          string   `yaml:"tier,omitempty"` // primary | secondary
+	Region        string   `yaml:"region,omitempty"`
 	Category      string   `yaml:"category"`
 	URL           string   `yaml:"url"`
 	IntervalSec   int      `yaml:"interval_sec"`
@@ -360,6 +401,39 @@ type FeedConfig struct {
 // IsPrimary reports whether this feed is marked as a firsthand primary source.
 func (f FeedConfig) IsPrimary() bool {
 	return strings.EqualFold(strings.TrimSpace(f.Tier), "primary")
+}
+
+var cnFeedHosts = []string{
+	"cninfo.com.cn", "awtmt.com", "wallstreetcn.com", "36kr.com", "huxiu.com",
+	"tmtpost.com", "ithome.com", "geekpark.net", "ifanr.com", "qbitai.com",
+	"leiphone.com", "oschina.net", "solidot.org", "infoq.cn", "cls.cn",
+}
+
+// EffectiveRegion resolves the feed's regional affinity ("cn", explicit code, or "global").
+func (f FeedConfig) EffectiveRegion() string {
+	if r := strings.ToLower(strings.TrimSpace(f.Region)); r != "" {
+		return r
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Type)) {
+	case "cninfo_filings", "cls_telegraph", "wscn_lives":
+		return "cn"
+	}
+	if rawURL := strings.TrimSpace(f.URL); rawURL != "" {
+		if u, err := url.Parse(rawURL); err == nil {
+			host := strings.ToLower(u.Hostname())
+			if host != "" {
+				if strings.HasSuffix(host, ".cn") {
+					return "cn"
+				}
+				for _, d := range cnFeedHosts {
+					if host == d || strings.HasSuffix(host, "."+d) {
+						return "cn"
+					}
+				}
+			}
+		}
+	}
+	return "global"
 }
 
 // DefaultConfig returns sensible production defaults for the primary server.
@@ -445,9 +519,11 @@ func Load(path string, envFiles ...string) (*Config, error) {
 
 	applyEnvOverrides(cfg)
 	applyHADefaults(cfg)
+	applyEdgeDefaults(cfg)
 	applySemanticDedupDefaults(cfg)
 	cfg.Server.DBPath = expandPath(cfg.Server.DBPath)
 	cfg.Server.BackupDir = expandPath(cfg.Server.BackupDir)
+	cfg.Edge.StateDBPath = expandPath(cfg.Edge.StateDBPath)
 	cfg.Notify.FCMServiceAccountPath = expandPath(cfg.Notify.FCMServiceAccountPath)
 	cfg.HA.StandbyLitestreamDir = expandPath(cfg.HA.StandbyLitestreamDir)
 	cfg.HA.StandbyDBPath = expandPath(cfg.HA.StandbyDBPath)
@@ -644,6 +720,15 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := envStr("INTEL_HA_SYNC_OUT"); v != "" {
 		cfg.HA.SyncRemoteOut = v
+	}
+	if v := envStr("INTEL_HUB_URL"); v != "" {
+		cfg.Edge.HubURL = v
+	}
+	if v := envStr("INTEL_HUB_API_TOKEN"); v != "" {
+		cfg.Edge.APIToken = v
+	}
+	if v := envStr("INTEL_EDGE_STATE_DB"); v != "" {
+		cfg.Edge.StateDBPath = v
 	}
 }
 

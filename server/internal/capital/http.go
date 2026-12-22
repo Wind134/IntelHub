@@ -32,6 +32,12 @@ type WebServer struct {
 	engine           *Engine
 	limiter          *authguard.LoginLimiter
 	onSessionRevoked func(userID int64, rawToken string)
+	onCNEdgeIngest   func(sourceRegion string)
+}
+
+// SetOnCNEdgeIngest registers a callback invoked after a successful CN edge ingest request.
+func (s *WebServer) SetOnCNEdgeIngest(fn func(sourceRegion string)) {
+	s.onCNEdgeIngest = fn
 }
 
 func NewWebServer(cfg *config.Config, st *store.Store, engine *Engine) *WebServer {
@@ -78,6 +84,7 @@ func (s *WebServer) RegisterAPIRoutes(
 	mux.HandleFunc("GET "+p+"/overview", readWrap(s.handleOverview))
 	mux.HandleFunc("GET "+p+"/cn/etfs", readWrap(s.handleCNETFs))
 	mux.HandleFunc("GET "+p+"/cn/etfs/{code}", readWrap(s.handleCNETFDetail))
+	mux.HandleFunc("POST "+p+"/cn/ingest", writeJSONWrap(s.handleCNIngest))
 	mux.HandleFunc("GET "+p+"/us/overview", readWrap(s.handleUSOverview))
 	mux.HandleFunc("GET "+p+"/us/institutions/{cik}", readWrap(s.handleUSInstitution))
 	mux.HandleFunc("GET "+p+"/us/stocks/{symbol}", readWrap(s.handleUSStock))
@@ -690,6 +697,40 @@ func (s *WebServer) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		"ok":       true,
 		"started":  req.Market,
 		"progress": s.engine.SnapshotProgress(),
+	})
+}
+
+func (s *WebServer) handleCNIngest(w http.ResponseWriter, r *http.Request) {
+	if s.engine == nil || s.engine.Repo == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "capital engine unavailable"})
+		return
+	}
+	var payload CNIngestPayload
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+		return
+	}
+	if len(payload.DailyRows) > 200 || len(payload.Buckets) > 200 || len(payload.Holders) > 200 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "batch exceeds max 200 rows per slice"})
+		return
+	}
+	accDaily, accBuckets, accHolders, err := s.engine.IngestCNPayload(r.Context(), payload)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if s.onCNEdgeIngest != nil {
+		src := strings.ToLower(strings.TrimSpace(payload.SourceRegion))
+		if src == "" {
+			src = "cn"
+		}
+		s.onCNEdgeIngest(src)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"accepted_daily":   accDaily,
+		"accepted_buckets": accBuckets,
+		"accepted_holders": accHolders,
 	})
 }
 

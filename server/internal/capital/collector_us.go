@@ -183,9 +183,49 @@ type raw13FRow struct {
 	ShareType  string // SH / PRN（面值债券不计入股数）
 }
 
+// latin1Reader transcodes ISO-8859-1 bytes to valid UTF-8 so XML decoders accept legacy SEC encodings.
+type latin1Reader struct{ r io.Reader }
+
+func (l latin1Reader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	buf := make([]byte, len(p)/2+1)
+	n, err := l.r.Read(buf)
+	out := 0
+	for i := 0; i < n; i++ {
+		b := buf[i]
+		if b < 0x80 {
+			if out >= len(p) {
+				break
+			}
+			p[out] = b
+			out++
+		} else {
+			if out+2 > len(p) {
+				break
+			}
+			p[out] = 0xC0 | (b >> 6)
+			p[out+1] = 0x80 | (b & 0x3F)
+			out += 2
+		}
+	}
+	return out, err
+}
+
 // Parse13FInfoTableXML 命名空间无关解析 SEC 13F-HR XML，严格隔离 CALL/PUT 期权并聚合相同 CUSIP。
 func Parse13FInfoTableXML(raw []byte) ([]raw13FRow, error) {
 	dec := xml.NewDecoder(strings.NewReader(string(raw)))
+	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
+		switch strings.ToLower(strings.TrimSpace(charset)) {
+		case "us-ascii", "ascii", "utf-8", "utf8":
+			return input, nil
+		case "iso-8859-1", "latin1", "latin-1":
+			return latin1Reader{r: input}, nil
+		default:
+			return nil, fmt.Errorf("unsupported xml charset: %s", charset)
+		}
+	}
 	var rows []raw13FRow
 	var cur *raw13FRow
 	var tagStack []string

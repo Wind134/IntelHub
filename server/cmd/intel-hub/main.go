@@ -73,6 +73,8 @@ func main() {
 		runBackfillEmbeddings(args)
 	case "dedup-eval":
 		runDedupEval(args)
+	case "edge-worker":
+		runEdgeWorker(args)
 	default:
 		printUsage()
 		os.Exit(1)
@@ -104,7 +106,8 @@ Usage:
   intel-hub budget                              查看当月低成本 API 账单与 $3 熔断进度
   intel-hub test-push [--score 9]               生成一条测试突发事件，验证 WS/FCM/飞书通知
   intel-hub backfill-embeddings [--days 3] [--limit 500] 批量补齐历史事件语义向量
-  intel-hub dedup-eval [--db path] [--days 7] [--judge]  在历史数据上只读回放评测语义去重阈值`)
+  intel-hub dedup-eval [--db path] [--days 7] [--judge]  在历史数据上只读回放评测语义去重阈值
+  intel-hub edge-worker [--config path] [--hub-url url] [--region cn] 启动区域边缘采集进程（上报至主节点）`)
 }
 
 func loadConfigAndStore(cfgPath string) (*config.Config, *store.Store) {
@@ -269,8 +272,12 @@ func runServe(args []string) {
 				cfg.Filters.SemanticDedup.NormalizedUpdateNotifyMode())
 		}
 		// Start collectors only on primary active node
+		srv.SetRawItemIngestor(engine.ProcessBatch)
 		feedPoller = collector.NewFeedPoller(cfg.Feeds, st, engine.ProcessBatch)
 		feedPoller.SetSECUserAgent(cfg.Server.SECUserAgent)
+		feedPoller.SetRegionMode(cfg.NormalizedRegion(), false, func(region string) bool {
+			return srv.IsEdgeRegionActive(region, 10*time.Minute)
+		})
 		feedPoller.Start(ctx)
 
 		twCollector = collector.NewTwitterAPICollector(cfg.TwitterAPI, cfg.Budget, st, engine.ProcessBatch)
@@ -309,6 +316,7 @@ func runServe(args []string) {
 			log.Fatalf("capital migrate failed: %v", err)
 		}
 		capEngine = capital.NewEngine(capRepo, cfg.Server.TushareToken, cfg.Server.SECUserAgent)
+		capEngine.SetRegion(cfg.NormalizedRegion())
 		capEngine.SetAlertSink(func(ctx context.Context, ev *model.IntelEvent) {
 			saved, err := st.InsertEvent(ctx, ev)
 			if err != nil || saved == nil {

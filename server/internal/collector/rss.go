@@ -45,7 +45,42 @@ type FeedPoller struct {
 	stockWatchUS map[string]bool
 	stockWatchHK map[string]bool
 	stockWatchCN map[string]bool
-	wg           sync.WaitGroup
+	regionMu       sync.RWMutex
+	localRegion    string
+	onlyLocal      bool
+	isRemoteActive func(region string) bool
+	skipLogMu      sync.Mutex
+	lastSkipLog    map[string]time.Time
+	wg             sync.WaitGroup
+}
+
+// SetRegionMode configures regional feed ownership and optional smart-skip when a remote edge is active.
+func (p *FeedPoller) SetRegionMode(localRegion string, onlyLocal bool, isRemoteActive func(region string) bool) {
+	p.regionMu.Lock()
+	p.localRegion = strings.ToLower(strings.TrimSpace(localRegion))
+	p.onlyLocal = onlyLocal
+	p.isRemoteActive = isRemoteActive
+	p.regionMu.Unlock()
+}
+
+func (p *FeedPoller) shouldSkipFeed(feed config.FeedConfig) (skip bool, reason string) {
+	p.regionMu.RLock()
+	local := p.localRegion
+	onlyLocal := p.onlyLocal
+	checkRemote := p.isRemoteActive
+	p.regionMu.RUnlock()
+
+	fr := feed.EffectiveRegion()
+	if onlyLocal {
+		if local == "" || fr != local {
+			return true, fmt.Sprintf("region=%s != local=%s", fr, local)
+		}
+		return false, ""
+	}
+	if fr != "" && fr != "global" && fr != local && checkRemote != nil && checkRemote(fr) {
+		return true, fmt.Sprintf("edge region=%s is active", fr)
+	}
+	return false, ""
 }
 
 // Wait blocks until all polling goroutines spawned by FeedPoller exit.
@@ -62,6 +97,7 @@ func NewFeedPoller(feeds []config.FeedConfig, st *store.Store, handler Handler) 
 		parser:       gofeed.NewParser(),
 		secUserAgent: defaultSECUserAgent,
 		polymarket:   newPolymarketTracker(),
+		lastSkipLog:  make(map[string]time.Time),
 	}
 }
 
@@ -105,12 +141,22 @@ func feedSourceTier(feed config.FeedConfig) string {
 
 // Start launches an independent goroutine per enabled feed with staggered startup.
 func (p *FeedPoller) Start(ctx context.Context) {
-	for i, f := range p.feeds {
+	p.regionMu.RLock()
+	local := p.localRegion
+	onlyLocal := p.onlyLocal
+	p.regionMu.RUnlock()
+
+	launched := 0
+	for _, f := range p.feeds {
 		if !f.Enabled || (strings.TrimSpace(f.URL) == "" && !hasDefaultFeedURL(f.Type)) {
 			continue
 		}
+		if onlyLocal && (local == "" || f.EffectiveRegion() != local) {
+			continue
+		}
 		feed := f
-		delay := time.Duration(i*700) * time.Millisecond
+		delay := time.Duration(launched*700) * time.Millisecond
+		launched++
 		p.wg.Add(1)
 		go func(fd config.FeedConfig, d time.Duration) {
 			defer p.wg.Done()
@@ -146,6 +192,20 @@ func (p *FeedPoller) runOne(ctx context.Context, feed config.FeedConfig, initial
 }
 
 func (p *FeedPoller) pollOnce(ctx context.Context, feed config.FeedConfig) {
+	if skip, reason := p.shouldSkipFeed(feed); skip {
+		now := time.Now()
+		p.skipLogMu.Lock()
+		last := p.lastSkipLog[feed.Name]
+		shouldLog := now.Sub(last) >= time.Hour
+		if shouldLog {
+			p.lastSkipLog[feed.Name] = now
+		}
+		p.skipLogMu.Unlock()
+		if shouldLog {
+			log.Printf("[collector:%s] skipping local fetch: %s", feed.Name, reason)
+		}
+		return
+	}
 	st, _ := p.store.GetSourceState(ctx, feed.Name)
 	isFirstRun := st == nil || st.LastSuccessAt == 0
 

@@ -1,0 +1,22 @@
+[Unit]
+Description=IntelHub Regional Edge Worker (CN ETF Capital + Regional Feeds)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.hermes/intel
+EnvironmentFile=-%h/.hermes/.env
+EnvironmentFile=-%h/.hermes/intel/.env
+EnvironmentFile=-%h/.hermes/intel/edge-collector.env
+ExecStart=%h/.local/bin/intel-hub edge-worker -config %h/.hermes/intel/config.yaml
+Restart=always
+RestartSec=10
+MemoryMax=256M
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
