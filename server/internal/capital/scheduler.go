@@ -2,11 +2,21 @@ package capital
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	_ "time/tzdata"
+)
+
+const (
+	CNEdgeIntradayFreshWindow = 5 * time.Minute
+	CNEdgeEODFreshWindow      = 30 * time.Minute
+	settingEdgeCNIntradayTS   = "cap_edge_cn_intraday_ts"
+	settingEdgeCNEODTS        = "cap_edge_cn_eod_ts"
 )
 
 var newYorkTZ = loadNewYorkTZ()
@@ -53,7 +63,243 @@ type Engine struct {
 	progress   map[string]*SyncProgress
 	ctxMu      sync.RWMutex
 	baseCtx    context.Context
+	edgeMu     sync.RWMutex
+	region     string
+	lastCNIntradayEdgeAt int64
+	lastCNEODEdgeAt      int64
+	lastIntradaySkipLog  int64
 	wg         sync.WaitGroup
+}
+
+// SetRegion records the node's configured region code (e.g. "cn", "us", "auto").
+func (e *Engine) SetRegion(region string) {
+	e.edgeMu.Lock()
+	e.region = strings.ToLower(strings.TrimSpace(region))
+	e.edgeMu.Unlock()
+}
+
+func (e *Engine) isCNRegion() bool {
+	e.edgeMu.RLock()
+	r := e.region
+	e.edgeMu.RUnlock()
+	return r == "cn"
+}
+
+func (e *Engine) loadEdgeTimestamps(ctx context.Context) {
+	if e.Repo == nil || e.Repo.st == nil {
+		return
+	}
+	var intraTS, eodTS int64
+	if raw, err := e.Repo.st.GetSetting(ctx, settingEdgeCNIntradayTS); err == nil {
+		intraTS, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	}
+	if raw, err := e.Repo.st.GetSetting(ctx, settingEdgeCNEODTS); err == nil {
+		eodTS, _ = strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	}
+	e.edgeMu.Lock()
+	if intraTS > e.lastCNIntradayEdgeAt {
+		e.lastCNIntradayEdgeAt = intraTS
+	}
+	if eodTS > e.lastCNEODEdgeAt {
+		e.lastCNEODEdgeAt = eodTS
+	}
+	e.edgeMu.Unlock()
+}
+
+// MarkCNEdgeActivity updates edge-worker freshness timestamps in memory and persists them in settings.
+func (e *Engine) MarkCNEdgeActivity(ctx context.Context, mode string, at time.Time) {
+	ts := at.Unix()
+	e.edgeMu.Lock()
+	var key string
+	switch mode {
+	case "eod":
+		if ts > e.lastCNEODEdgeAt {
+			e.lastCNEODEdgeAt = ts
+		}
+		key = settingEdgeCNEODTS
+	default:
+		if ts > e.lastCNIntradayEdgeAt {
+			e.lastCNIntradayEdgeAt = ts
+		}
+		key = settingEdgeCNIntradayTS
+	}
+	e.edgeMu.Unlock()
+	if e.Repo != nil && e.Repo.st != nil && !e.Repo.st.IsReadOnly() {
+		_ = e.Repo.st.SetSetting(ctx, key, strconv.FormatInt(ts, 10))
+	}
+}
+
+// IsCNEdgeIntradayFresh reports whether CN edge intraday data arrived within CNEdgeIntradayFreshWindow.
+func (e *Engine) IsCNEdgeIntradayFresh(now time.Time) bool {
+	e.edgeMu.RLock()
+	last := e.lastCNIntradayEdgeAt
+	e.edgeMu.RUnlock()
+	if last <= 0 {
+		return false
+	}
+	age := now.Sub(time.Unix(last, 0))
+	return age >= -time.Minute && age <= CNEdgeIntradayFreshWindow
+}
+
+// IsCNEdgeEODFresh reports whether CN edge EOD data arrived within CNEdgeEODFreshWindow.
+func (e *Engine) IsCNEdgeEODFresh(now time.Time) bool {
+	e.edgeMu.RLock()
+	last := e.lastCNEODEdgeAt
+	e.edgeMu.RUnlock()
+	if last <= 0 {
+		return false
+	}
+	age := now.Sub(time.Unix(last, 0))
+	return age >= -time.Minute && age <= CNEdgeEODFreshWindow
+}
+
+// IngestCNPayload stores batched CN ETF data from an edge-worker, guards settled rows, and runs alerts.
+func (e *Engine) IngestCNPayload(ctx context.Context, p CNIngestPayload) (int, int, int, error) {
+	if e.Repo == nil {
+		return 0, 0, 0, fmt.Errorf("capital repo unavailable")
+	}
+	mode := strings.ToLower(strings.TrimSpace(p.Mode))
+	if mode == "" {
+		mode = "intraday"
+	}
+	if mode != "intraday" && mode != "eod" {
+		return 0, 0, 0, fmt.Errorf("invalid mode %q (want intraday or eod)", p.Mode)
+	}
+
+	var validBuckets []CNIntradayBucket
+	for _, b := range p.Buckets {
+		b.Code = strings.TrimSpace(b.Code)
+		b.TradeDate = strings.TrimSpace(b.TradeDate)
+		if b.Code == "" || b.TradeDate == "" || b.BucketMin <= 0 || b.BucketMin > 240 {
+			continue
+		}
+		validBuckets = append(validBuckets, b)
+	}
+	if len(validBuckets) > 0 {
+		if err := e.Repo.UpsertCNIntradayBucketsBatch(ctx, validBuckets); err != nil {
+			return 0, 0, 0, err
+		}
+	}
+
+	var validDaily []CNETFDaily
+	for _, d := range p.DailyRows {
+		d.Code = strings.TrimSpace(d.Code)
+		d.TradeDate = strings.TrimSpace(d.TradeDate)
+		if d.Code == "" || d.TradeDate == "" {
+			continue
+		}
+		if mode == "intraday" {
+			d.IsIntraday = true
+		}
+		validDaily = append(validDaily, d)
+	}
+	if len(validDaily) > 0 {
+		preserveSettled := mode == "intraday"
+		if err := e.Repo.upsertCNETFDailyBatch(ctx, validDaily, preserveSettled); err != nil {
+			return 0, len(validBuckets), 0, err
+		}
+	}
+
+	acceptedHolders := 0
+	if mode == "eod" && len(p.Holders) > 0 {
+		var validHolders []CNETFHolder
+		for _, h := range p.Holders {
+			h.Code = strings.TrimSpace(h.Code)
+			h.ReportDate = strings.TrimSpace(h.ReportDate)
+			h.HolderName = strings.TrimSpace(h.HolderName)
+			if h.Code == "" || h.ReportDate == "" || h.HolderName == "" {
+				continue
+			}
+			validHolders = append(validHolders, h)
+		}
+		if len(validHolders) > 0 {
+			if err := e.Repo.UpsertCNETFHoldersBatch(ctx, validHolders); err != nil {
+				return len(validDaily), len(validBuckets), 0, err
+			}
+			acceptedHolders = len(validHolders)
+		}
+	}
+
+	now := time.Now()
+	e.MarkCNEdgeActivity(ctx, mode, now)
+
+	if mode == "intraday" && len(validDaily) > 0 && e.CN != nil && e.CN.onAlert != nil {
+		e.evalIntradayEdgeAlerts(ctx, validDaily, validBuckets)
+	}
+	if mode == "eod" {
+		if p.FinalBatch || strings.TrimSpace(p.DataAsOf) != "" {
+			srcLabel := strings.TrimSpace(p.SourceLabel)
+			if srcLabel == "" {
+				srcLabel = "CN Edge · 上交所/东财/腾讯 + Tushare Pro"
+			}
+			cnt := p.ItemCount
+			if cnt <= 0 {
+				cnt = len(validDaily)
+			}
+			e.Repo.SetSyncStatus(ctx, SyncStatus{
+				Market:      "cn_etf",
+				Status:      "ok",
+				DataAsOf:    strings.TrimSpace(p.DataAsOf),
+				ItemCount:   cnt,
+				SourceLabel: srcLabel,
+			})
+		}
+		if p.FinalBatch && e.CN != nil {
+			todayBJ := now.In(shanghaiTZ).Format("2006-01-02")
+			if p.DataAsOf == "" || p.DataAsOf == todayBJ {
+				e.CN.maybeEmitEODSummaryAlert(ctx, todayBJ)
+			}
+		}
+	}
+	return len(validDaily), len(validBuckets), acceptedHolders, nil
+}
+
+func (e *Engine) evalIntradayEdgeAlerts(ctx context.Context, rows []CNETFDaily, buckets []CNIntradayBucket) {
+	watches, err := e.Repo.ListWatchlist(ctx, "cn_etf")
+	if err != nil {
+		return
+	}
+	wmap := make(map[string]WatchItem, len(watches))
+	for _, w := range watches {
+		wmap[w.Code] = w
+	}
+	bmap := make(map[string]CNIntradayBucket, len(buckets))
+	for _, b := range buckets {
+		key := b.Code + "|" + b.TradeDate
+		if cur, ok := bmap[key]; !ok || b.BucketMin >= cur.BucketMin {
+			bmap[key] = b
+		}
+	}
+	for _, row := range rows {
+		w, ok := wmap[row.Code]
+		if !ok || !IsCoreBroadIndexETF(w.Category) {
+			continue
+		}
+		existing, _ := e.Repo.GetCNETFSeries(ctx, w.Code, 25)
+		var prevTurnovers []float64
+		for _, ex := range existing {
+			if ex.TradeDate < row.TradeDate && ex.TurnoverRMB > 0 {
+				prevTurnovers = append(prevTurnovers, ex.TurnoverRMB)
+			}
+		}
+		if len(prevTurnovers) > 20 {
+			prevTurnovers = prevTurnovers[len(prevTurnovers)-20:]
+		}
+		avgDaily := avgPositive(prevTurnovers)
+		ratioMode := "u_curve_fallback"
+		sampleDays := len(prevTurnovers)
+		if strings.Contains(row.SourceNote, "历史同期") {
+			ratioMode = "same_time_hist"
+		}
+		e.CN.maybeEmitIntradayAlert(ctx, w, row, avgDaily, ratioMode, sampleDays)
+		if b, hasB := bmap[row.Code+"|"+row.TradeDate]; hasB && b.BarTurnoverRMB >= 3e8 {
+			hist, _ := e.Repo.GetCNIntradayBucketHistory(ctx, w.Code, b.BucketMin, row.TradeDate, 20)
+			burstRatio, burstBase, burstDays := Compute5mBurstRatio(b.BarTurnoverRMB, hist)
+			if burstDays >= 5 {
+				e.CN.maybeEmit5mBurstAlert(ctx, w, row, b, burstRatio, burstBase, burstDays)
+			}
+		}
+	}
 }
 
 // Wait blocks until scheduled and manually triggered background sync tasks exit.
@@ -189,6 +435,7 @@ func (e *Engine) Start(ctx context.Context) {
 	e.ctxMu.Lock()
 	e.baseCtx = ctx
 	e.ctxMu.Unlock()
+	e.loadEdgeTimestamps(ctx)
 
 	// 启动后延迟 8 秒后台执行一次首次冷启动回填（若表为空）
 	e.wg.Add(1)
@@ -206,7 +453,7 @@ func (e *Engine) Start(ctx context.Context) {
 				has[s.Market] = true
 			}
 		}
-		if !has["cn_etf"] {
+		if !has["cn_etf"] && (e.isCNRegion() || !e.IsCNEdgeEODFresh(time.Now())) {
 			_ = e.TriggerSync(ctx, "cn")
 		}
 		if !has["us_13f"] {
@@ -241,9 +488,16 @@ func (e *Engine) Start(ctx context.Context) {
 				nowBJ := now.In(shanghaiTZ)
 				todayBJ := nowBJ.Format("2006-01-02")
 
-				// 1. A股（北京时间，周一至周五）：盘中 09:30-11:30 & 13:00-15:00 每 1 分钟轻量量比观测（仅 1 次批量请求，失败自动退避 5 分钟）
+				// 1. A股（北京时间，周一至周五）：盘中 09:30-11:30 & 13:00-15:00 每 1 分钟轻量量比观测（非 cn 节点且边缘活跃时跳过）
 				if _, intraday := ElapsedCNTradingMinutes(now); intraday {
-					if now.After(intradayCooldownUntil) && e.syncMu.TryLock() {
+					if !e.isCNRegion() && e.IsCNEdgeIntradayFresh(now) {
+						e.edgeMu.Lock()
+						if now.Unix()-e.lastIntradaySkipLog >= 3600 {
+							e.lastIntradaySkipLog = now.Unix()
+							log.Printf("[capital:cn] skipping local intraday fetch: CN edge-worker is fresh")
+						}
+						e.edgeMu.Unlock()
+					} else if now.After(intradayCooldownUntil) && e.syncMu.TryLock() {
 						err := e.CN.SyncAll(ctx, true)
 						e.finishProgress("cn_etf", err)
 						e.syncMu.Unlock()
@@ -262,7 +516,11 @@ func (e *Engine) Start(ctx context.Context) {
 				isCNEvening := isWeekday(nowBJ) && ((nowBJ.Hour() == 19 && nowBJ.Minute() >= 30) || (nowBJ.Hour() == 21 && nowBJ.Minute() >= 30))
 				if (isCNMorning || isCNEvening) && lastCNSlot != fmtSlot(todayBJ, nowBJ.Hour()) {
 					lastCNSlot = fmtSlot(todayBJ, nowBJ.Hour())
-					_ = e.TriggerSync(ctx, "cn")
+					if !e.isCNRegion() && e.IsCNEdgeEODFresh(now) {
+						log.Printf("[capital:cn] skipping local EOD sync (%s): CN edge-worker is fresh", lastCNSlot)
+					} else {
+						_ = e.TriggerSync(ctx, "cn")
+					}
 				}
 				if isWeekday(nowBJ) {
 					// 2. 港股（北京时间，周一至周五）：盘后 20:30 同步南向+CCASS T+2 快照

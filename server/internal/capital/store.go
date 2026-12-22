@@ -581,6 +581,12 @@ func (r *Repo) ListSyncStatuses(ctx context.Context) ([]SyncStatus, error) {
 }
 
 func (r *Repo) UpsertCNETFDailyBatch(ctx context.Context, rows []CNETFDaily) error {
+	return r.upsertCNETFDailyBatch(ctx, rows, false)
+}
+
+// upsertCNETFDailyBatch writes CN ETF daily rows; when preserveSettled is true,
+// existing settled rows (is_intraday = 0) are never overwritten by intraday pushes.
+func (r *Repo) upsertCNETFDailyBatch(ctx context.Context, rows []CNETFDaily, preserveSettled bool) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -589,6 +595,12 @@ func (r *Repo) UpsertCNETFDailyBatch(ctx context.Context, rows []CNETFDaily) err
 	tx, err := r.st.WriteDB().BeginTx(ctx, nil)
 	if err != nil {
 		return err
+	}
+	whereClause := ""
+	if preserveSettled {
+		whereClause = ` WHERE cap_cn_etf_daily.is_intraday = 1`
+	} else {
+		whereClause = ` WHERE excluded.is_intraday = 0 OR cap_cn_etf_daily.is_intraday = 1`
 	}
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO cap_cn_etf_daily (
@@ -610,8 +622,7 @@ func (r *Repo) UpsertCNETFDailyBatch(ctx context.Context, rows []CNETFDaily) err
 			source_note = excluded.source_note,
 			primary_shares = excluded.primary_shares,
 			backup_shares = excluded.backup_shares,
-			updated_at = excluded.updated_at
-	`)
+			updated_at = excluded.updated_at`+whereClause)
 	if err != nil {
 		_ = tx.Rollback()
 		return err
@@ -626,20 +637,35 @@ func (r *Repo) UpsertCNETFDailyBatch(ctx context.Context, rows []CNETFDaily) err
 		if ts == 0 {
 			ts = now
 		}
-		_, _ = stmt.ExecContext(ctx,
+		if _, err := stmt.ExecContext(ctx,
 			d.Code, d.TradeDate, d.TotalShares, d.ShareDelta, d.NAV, d.ClosePrice, d.TurnoverRMB,
 			d.NetFlowRMB, d.VolRatio20, d.VolumeSignal, intra, d.VerifyStatus, d.SourceNote,
 			d.PrimaryShares, d.BackupShares, ts,
-		)
+		); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	_ = stmt.Close()
 	return tx.Commit()
 }
 
 func (r *Repo) UpsertCNETFHolder(ctx context.Context, h CNETFHolder) error {
+	return r.UpsertCNETFHoldersBatch(ctx, []CNETFHolder{h})
+}
+
+func (r *Repo) UpsertCNETFHoldersBatch(ctx context.Context, holders []CNETFHolder) error {
+	if len(holders) == 0 {
+		return nil
+	}
 	r.st.LockWrite()
 	defer r.st.UnlockWrite()
-	_, err := r.st.WriteDB().ExecContext(ctx, `
+	tx, err := r.st.WriteDB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO cap_cn_etf_holders (code, report_date, report_type, holder_name, shares_held, hold_ratio_pct, filing_value_yi, source_url, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(code, report_date, holder_name) DO UPDATE SET
@@ -649,8 +675,112 @@ func (r *Repo) UpsertCNETFHolder(ctx context.Context, h CNETFHolder) error {
 			filing_value_yi = excluded.filing_value_yi,
 			source_url = CASE WHEN excluded.source_url != '' THEN excluded.source_url ELSE cap_cn_etf_holders.source_url END,
 			updated_at = excluded.updated_at
-	`, h.Code, h.ReportDate, h.ReportType, h.HolderName, h.SharesHeld, h.HoldRatioPct, h.FilingValueYi, h.SourceURL, time.Now().Unix())
-	return err
+	`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	now := time.Now().Unix()
+	for _, h := range holders {
+		if strings.TrimSpace(h.Code) == "" || strings.TrimSpace(h.ReportDate) == "" || strings.TrimSpace(h.HolderName) == "" {
+			continue
+		}
+		ts := h.UpdatedAt
+		if ts <= 0 {
+			ts = now
+		}
+		if _, err := stmt.ExecContext(ctx, h.Code, h.ReportDate, h.ReportType, h.HolderName, h.SharesHeld, h.HoldRatioPct, h.FilingValueYi, h.SourceURL, ts); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	_ = stmt.Close()
+	return tx.Commit()
+}
+
+// ExportRecentCNETFData reads recent daily rows, 5m intraday buckets, and institutional holders for edge push.
+func (r *Repo) ExportRecentCNETFData(ctx context.Context, dailyDays, bucketDays int) ([]CNETFDaily, []CNIntradayBucket, []CNETFHolder, error) {
+	nowBJ := time.Now().In(shanghaiTZ)
+	var daily []CNETFDaily
+	if dailyDays > 0 {
+		cutoff := nowBJ.AddDate(0, 0, -dailyDays).Format("2006-01-02")
+		rows, err := r.st.ReadDB().QueryContext(ctx, `
+			SELECT code, trade_date, total_shares, share_delta, nav, close_price, turnover_rmb,
+			       net_flow_rmb, vol_ratio_20, volume_signal, is_intraday, verify_status, source_note,
+			       primary_shares, backup_shares, updated_at
+			FROM cap_cn_etf_daily
+			WHERE trade_date >= ?
+			ORDER BY trade_date ASC, code ASC
+		`, cutoff)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for rows.Next() {
+			var d CNETFDaily
+			var intra int
+			if err := rows.Scan(
+				&d.Code, &d.TradeDate, &d.TotalShares, &d.ShareDelta, &d.NAV, &d.ClosePrice, &d.TurnoverRMB,
+				&d.NetFlowRMB, &d.VolRatio20, &d.VolumeSignal, &intra, &d.VerifyStatus, &d.SourceNote,
+				&d.PrimaryShares, &d.BackupShares, &d.UpdatedAt,
+			); err != nil {
+				rows.Close()
+				return nil, nil, nil, err
+			}
+			d.IsIntraday = intra == 1
+			daily = append(daily, d)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	var buckets []CNIntradayBucket
+	if bucketDays > 0 {
+		cutoff := nowBJ.AddDate(0, 0, -bucketDays).Format("2006-01-02")
+		rows, err := r.st.ReadDB().QueryContext(ctx, `
+			SELECT code, trade_date, bucket_min, cum_turnover_rmb, bar_turnover_rmb, updated_at
+			FROM cap_cn_etf_intraday_buckets
+			WHERE trade_date >= ?
+			ORDER BY trade_date ASC, code ASC, bucket_min ASC
+		`, cutoff)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		for rows.Next() {
+			var b CNIntradayBucket
+			if err := rows.Scan(&b.Code, &b.TradeDate, &b.BucketMin, &b.CumTurnoverRMB, &b.BarTurnoverRMB, &b.UpdatedAt); err != nil {
+				rows.Close()
+				return nil, nil, nil, err
+			}
+			buckets = append(buckets, b)
+		}
+		if err := rows.Close(); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+
+	var holders []CNETFHolder
+	rows, err := r.st.ReadDB().QueryContext(ctx, `
+		SELECT code, report_date, report_type, holder_name, shares_held, hold_ratio_pct, filing_value_yi, source_url, updated_at
+		FROM cap_cn_etf_holders
+		ORDER BY code ASC, report_date DESC
+	`)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	for rows.Next() {
+		var h CNETFHolder
+		if err := rows.Scan(&h.Code, &h.ReportDate, &h.ReportType, &h.HolderName, &h.SharesHeld, &h.HoldRatioPct, &h.FilingValueYi, &h.SourceURL, &h.UpdatedAt); err != nil {
+			rows.Close()
+			return nil, nil, nil, err
+		}
+		holders = append(holders, h)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, nil, err
+	}
+	return daily, buckets, holders, nil
 }
 
 func (r *Repo) GetCNETFSeries(ctx context.Context, code string, limit int) ([]CNETFDaily, error) {

@@ -269,3 +269,16 @@ type CryptoSymbolDetailPayload struct {
 	Item    CryptoMarketSnapshot `json:"item"`
 	History []CryptoHistoryPoint `json:"history"`
 }
+
+// CNIngestPayload carries batched A-share ETF data pushed by a CN edge-worker.
+type CNIngestPayload struct {
+	SourceRegion string             `json:"source_region"`
+	Mode         string             `json:"mode"` // intraday | eod
+	DataAsOf     string             `json:"data_as_of,omitempty"`
+	SourceLabel  string             `json:"source_label,omitempty"`
+	ItemCount    int                `json:"item_count,omitempty"`
+	FinalBatch   bool               `json:"final_batch,omitempty"`
+	DailyRows    []CNETFDaily       `json:"daily_rows,omitempty"`
+	Buckets      []CNIntradayBucket `json:"buckets,omitempty"`
+	Holders      []CNETFHolder      `json:"holders,omitempty"`
+}

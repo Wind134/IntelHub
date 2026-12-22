@@ -79,7 +79,44 @@ type Server struct {
 	watchlistBackfillOn  atomic.Bool
 	diagLimiterMu        sync.Mutex
 	diagLimiter          map[string]diagRateWindow
+	edgeHeartbeatsMu     sync.RWMutex
+	edgeHeartbeats       map[string]time.Time
+	rawItemIngestor      func(ctx context.Context, items []model.RawItem)
 	wg                   sync.WaitGroup
+}
+
+// MarkEdgeHeartbeat records the latest push/heartbeat timestamp for a remote collector region.
+func (s *Server) MarkEdgeHeartbeat(region string) {
+	r := strings.ToLower(strings.TrimSpace(region))
+	if r == "" {
+		return
+	}
+	s.edgeHeartbeatsMu.Lock()
+	if s.edgeHeartbeats == nil {
+		s.edgeHeartbeats = make(map[string]time.Time)
+	}
+	s.edgeHeartbeats[r] = time.Now()
+	s.edgeHeartbeatsMu.Unlock()
+}
+
+// IsEdgeRegionActive reports whether the given edge region sent a heartbeat or data within maxAge.
+func (s *Server) IsEdgeRegionActive(region string, maxAge time.Duration) bool {
+	r := strings.ToLower(strings.TrimSpace(region))
+	if r == "" || maxAge <= 0 {
+		return false
+	}
+	s.edgeHeartbeatsMu.RLock()
+	last, ok := s.edgeHeartbeats[r]
+	s.edgeHeartbeatsMu.RUnlock()
+	if !ok || last.IsZero() {
+		return false
+	}
+	return time.Since(last) <= maxAge
+}
+
+// SetRawItemIngestor registers the pipeline batch processor invoked by POST /api/v1/ingest/raw-events.
+func (s *Server) SetRawItemIngestor(fn func(ctx context.Context, items []model.RawItem)) {
+	s.rawItemIngestor = fn
 }
 
 type diagRateWindow struct {
@@ -736,11 +773,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/watchlist/stocks", s.auth(s.handleListStockWatchlist))
 	mux.HandleFunc("POST /api/v1/watchlist/stocks", s.auth(s.handleAddStockWatchItem))
 	mux.HandleFunc("DELETE /api/v1/watchlist/stocks/{market}/{symbol...}", s.auth(s.handleDeleteStockWatchItem))
+	mux.HandleFunc("POST /api/v1/ingest/raw-events", s.auth(s.handleIngestRawEvents))
 	mux.HandleFunc("POST /api/v1/stream/ticket", s.auth(s.handleCreateStreamTicket))
 	mux.HandleFunc("GET /api/v1/stream", s.authStream(s.handleStream))
 
 	if s.capEngine != nil {
 		capWeb := capital.NewWebServer(s.cfg, s.store, s.capEngine)
+		capWeb.SetOnCNEdgeIngest(s.MarkEdgeHeartbeat)
 		capWeb.RegisterAPIRoutes(mux, "/api/v1/capital", s.auth, s.auth, s.auth)
 	}
 	if s.quantSvc != nil {
@@ -776,6 +815,53 @@ func (s *Server) Handler() http.Handler {
 	}
 
 	return withAPISecurityHeaders(withDiagObservability(withMaxBody(s.withCORS(ha.WithStandbyReadOnlyMiddleware(s.cfg, s.store.IsReadOnly(), mux)), 1<<20)))
+}
+
+type edgeRawEventsRequest struct {
+	SourceRegion string          `json:"source_region"`
+	Items        []model.RawItem `json:"items"`
+}
+
+func (s *Server) handleIngestRawEvents(w http.ResponseWriter, r *http.Request) {
+	var req edgeRawEventsRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
+		return
+	}
+	if len(req.Items) > 100 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "items batch exceeds max 100"})
+		return
+	}
+	region := strings.ToLower(strings.TrimSpace(req.SourceRegion))
+	if region == "" {
+		region = "cn"
+	}
+	s.MarkEdgeHeartbeat(region)
+
+	accepted := 0
+	if len(req.Items) > 0 && s.rawItemIngestor != nil {
+		items := make([]model.RawItem, 0, len(req.Items))
+		for _, it := range req.Items {
+			if strings.TrimSpace(it.SourceName) == "" || (strings.TrimSpace(it.Title) == "" && strings.TrimSpace(it.Summary) == "") {
+				continue
+			}
+			items = append(items, it)
+		}
+		if len(items) > 0 {
+			accepted = len(items)
+			ingestor := s.rawItemIngestor
+			s.trackGo(func() {
+				pctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				ingestor(pctx, items)
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"region":   region,
+		"accepted": accepted,
+	})
 }
 
 type diagStatusWriter struct {
