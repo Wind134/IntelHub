@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS cap_cn_etf_daily (
 );
 CREATE INDEX IF NOT EXISTS idx_cap_cn_daily_date ON cap_cn_etf_daily(trade_date DESC);
 
+CREATE TABLE IF NOT EXISTS cap_cn_etf_intraday_buckets (
+    code             TEXT NOT NULL,
+    trade_date       TEXT NOT NULL,
+    bucket_min       INTEGER NOT NULL,
+    cum_turnover_rmb REAL NOT NULL DEFAULT 0,
+    bar_turnover_rmb REAL NOT NULL DEFAULT 0,
+    updated_at       INTEGER NOT NULL,
+    PRIMARY KEY(code, trade_date, bucket_min)
+);
+CREATE INDEX IF NOT EXISTS idx_cap_cn_buckets_code_min ON cap_cn_etf_intraday_buckets(code, bucket_min, trade_date DESC);
+
 CREATE TABLE IF NOT EXISTS cap_cn_etf_holders (
     code            TEXT NOT NULL,
     report_date     TEXT NOT NULL,
@@ -1596,4 +1607,108 @@ func (r *Repo) LoadCryptoStablecoins(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	return raw, err
+}
+
+func (r *Repo) UpsertCNIntradayBucketsBatch(ctx context.Context, rows []CNIntradayBucket) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	tx, err := r.st.WriteDB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO cap_cn_etf_intraday_buckets(code, trade_date, bucket_min, cum_turnover_rmb, bar_turnover_rmb, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?)
+		ON CONFLICT(code, trade_date, bucket_min) DO UPDATE SET
+			cum_turnover_rmb = CASE WHEN excluded.cum_turnover_rmb > cum_turnover_rmb THEN excluded.cum_turnover_rmb ELSE cum_turnover_rmb END,
+			bar_turnover_rmb = CASE WHEN excluded.bar_turnover_rmb > bar_turnover_rmb THEN excluded.bar_turnover_rmb ELSE bar_turnover_rmb END,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer stmt.Close()
+	now := time.Now().Unix()
+	for _, b := range rows {
+		ts := b.UpdatedAt
+		if ts <= 0 {
+			ts = now
+		}
+		if _, err := stmt.ExecContext(ctx, b.Code, b.TradeDate, b.BucketMin, b.CumTurnoverRMB, b.BarTurnoverRMB, ts); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *Repo) GetCNIntradayBucketHistory(ctx context.Context, code string, bucketMin int, beforeDate string, limit int) ([]CNIntradayBucket, error) {
+	if limit <= 0 || limit > 60 {
+		limit = 20
+	}
+	rows, err := r.st.ReadDB().QueryContext(ctx, `
+		SELECT code, trade_date, bucket_min, cum_turnover_rmb, bar_turnover_rmb, updated_at
+		FROM cap_cn_etf_intraday_buckets
+		WHERE code = ? AND bucket_min = ? AND trade_date < ?
+		ORDER BY trade_date DESC
+		LIMIT ?
+	`, code, bucketMin, beforeDate, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CNIntradayBucket
+	for rows.Next() {
+		var b CNIntradayBucket
+		if err := rows.Scan(&b.Code, &b.TradeDate, &b.BucketMin, &b.CumTurnoverRMB, &b.BarTurnoverRMB, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (r *Repo) GetCNIntradayDayBuckets(ctx context.Context, code, tradeDate string) (map[int]CNIntradayBucket, error) {
+	rows, err := r.st.ReadDB().QueryContext(ctx, `
+		SELECT code, trade_date, bucket_min, cum_turnover_rmb, bar_turnover_rmb, updated_at
+		FROM cap_cn_etf_intraday_buckets
+		WHERE code = ? AND trade_date = ?
+		ORDER BY bucket_min ASC
+	`, code, tradeDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int]CNIntradayBucket)
+	for rows.Next() {
+		var b CNIntradayBucket
+		if err := rows.Scan(&b.Code, &b.TradeDate, &b.BucketMin, &b.CumTurnoverRMB, &b.BarTurnoverRMB, &b.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out[b.BucketMin] = b
+	}
+	return out, rows.Err()
+}
+
+func (r *Repo) CountCNIntradayBucketDays(ctx context.Context, code string) (int, error) {
+	var cnt int
+	err := r.st.ReadDB().QueryRowContext(ctx, `
+		SELECT COUNT(DISTINCT trade_date) FROM cap_cn_etf_intraday_buckets WHERE code = ?
+	`, code).Scan(&cnt)
+	return cnt, err
+}
+
+func (r *Repo) PruneOldCNIntradayBuckets(ctx context.Context, keepCalendarDays int) error {
+	if keepCalendarDays <= 0 {
+		keepCalendarDays = 35
+	}
+	cutoff := time.Now().In(shanghaiTZ).AddDate(0, 0, -keepCalendarDays).Format("2006-01-02")
+	r.st.LockWrite()
+	defer r.st.UnlockWrite()
+	_, err := r.st.WriteDB().ExecContext(ctx, `DELETE FROM cap_cn_etf_intraday_buckets WHERE trade_date < ?`, cutoff)
+	return err
 }

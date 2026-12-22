@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"intel-hub/internal/model"
 	"intel-hub/internal/store"
 )
 
@@ -21,12 +22,14 @@ func TestCNTwoStageVolRatioAndSignal(t *testing.T) {
 	for i := range prev {
 		prev[i] = 100.0
 	}
-	// 盘中开盘 60 分钟（占全天 1/4），若成交额已达 75，实时量比应为 75 / (100 * 0.25) = 3.0
+	// 盘中开盘 60 分钟按 A 股 U 型累积曲线占比 0.375，若成交额已达 75，实时量比应为 75 / (100 * 0.375) = 2.0
 	vr := ComputeVolRatio20(75.0, prev, 60)
-	if math.Abs(vr-3.0) > 1e-6 {
-		t.Fatalf("expected intraday vol ratio 3.0, got %.4f", vr)
+	if math.Abs(vr-2.0) > 1e-6 {
+		t.Fatalf("expected U-curve intraday vol ratio 2.0, got %.4f", vr)
 	}
-	if sig := ClassifyVolumeSignal(vr, 0, true); sig != "intraday_surge" {
+	// 若成交额达 112.5，量比 = 3.0 -> intraday_surge
+	vrSurge := ComputeVolRatio20(112.5, prev, 60)
+	if sig := ClassifyVolumeSignal(vrSurge, 0, true); sig != "intraday_surge" {
 		t.Fatalf("expected intraday_surge, got %s", sig)
 	}
 	// 盘后定性：量比 >= 2.5 且净申购 > 0 -> confirmed_inflow；净申购 <= 0 -> high_turnover
@@ -35,6 +38,116 @@ func TestCNTwoStageVolRatioAndSignal(t *testing.T) {
 	}
 	if sig := ClassifyVolumeSignal(2.8, -1.2, false); sig != "high_turnover" {
 		t.Fatalf("expected high_turnover, got %s", sig)
+	}
+}
+
+func TestCNIntradaySameTimeVolRatioAndBurst(t *testing.T) {
+	// 1. Real 510500 morning case: 20d avg = 47.82 yi, 09:35 turnover = 5.47 yi must NOT false-alarm.
+	prevDaily := []float64{47.82e8, 47.82e8, 47.82e8, 47.82e8, 47.82e8}
+	vrMorning := ComputeVolRatio20(5.47e8, prevDaily, 5)
+	if vrMorning >= 1.5 {
+		t.Fatalf("expected U-curve 09:35 vol ratio < 1.5, got %.2f", vrMorning)
+	}
+	if sig := ClassifyVolumeSignal(vrMorning, 0, true); sig != "normal" {
+		t.Fatalf("expected normal signal for 09:35 normal open, got %s", sig)
+	}
+
+	// 2. Historical same-time median interpolation (resistant to a single 200e8 outlier day).
+	loHist := []CNIntradayBucket{
+		{BucketMin: 30, CumTurnoverRMB: 10e8},
+		{BucketMin: 30, CumTurnoverRMB: 10e8},
+		{BucketMin: 30, CumTurnoverRMB: 10e8},
+		{BucketMin: 30, CumTurnoverRMB: 10e8},
+		{BucketMin: 30, CumTurnoverRMB: 200e8}, // outlier
+	}
+	hiHist := []CNIntradayBucket{
+		{BucketMin: 35, CumTurnoverRMB: 12e8},
+		{BucketMin: 35, CumTurnoverRMB: 12e8},
+		{BucketMin: 35, CumTurnoverRMB: 12e8},
+		{BucketMin: 35, CumTurnoverRMB: 12e8},
+		{BucketMin: 35, CumTurnoverRMB: 240e8}, // outlier
+	}
+	// At elapsedMin=32.5 -> 32 (frac = 0.4): expected = 10e8 + (12e8 - 10e8)*0.4 = 10.8e8
+	vrHist, days, mode := ComputeSameTimeVolRatio(21.6e8, 32, prevDaily, loHist, hiHist)
+	if mode != "same_time_hist" || days != 5 || math.Abs(vrHist-2.0) > 1e-6 {
+		t.Fatalf("unexpected same-time hist ratio: vr=%.4f days=%d mode=%s", vrHist, days, mode)
+	}
+
+	// 3. ParseTencentM5ToBuckets skips incomplete leading day and computes lot*100*typicalPx.
+	raw := []byte(`{"code":0,"data":{"sh510300":{"m5":[
+		["202612181455","4.00","4.00","4.00","4.00","100000",{}],
+		["202612181500","4.00","4.00","4.00","4.00","100000",{}],
+		["202612210935","4.00","4.00","4.00","4.00","250000",{}],
+		["202612210940","4.00","4.00","4.00","4.00","150000",{}],
+		["202612211305","4.00","4.00","4.00","4.00","100000",{}]
+	]}}}`)
+	parsed, err := ParseTencentM5ToBuckets("510300", "sh510300", raw)
+	if err != nil {
+		t.Fatalf("ParseTencentM5ToBuckets failed: %v", err)
+	}
+	if len(parsed) != 3 {
+		t.Fatalf("expected 3 buckets (incomplete 2026-12-18 skipped), got %d: %+v", len(parsed), parsed)
+	}
+	if parsed[0].TradeDate != "2026-12-21" || parsed[0].BucketMin != 5 || math.Abs(parsed[0].BarTurnoverRMB-1e8) > 1 {
+		t.Fatalf("unexpected first bucket: %+v", parsed[0])
+	}
+	if parsed[2].BucketMin != 125 || math.Abs(parsed[2].CumTurnoverRMB-2e8) > 1 {
+		t.Fatalf("unexpected afternoon bucket: %+v", parsed[2])
+	}
+
+	// 4. SQLite bucket persistence, history query, pruning & 5m burst alert.
+	st, err := store.Open(filepath.Join(t.TempDir(), "buckets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repo := NewRepo(st)
+	if err := repo.Migrate(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	today := time.Now().In(shanghaiTZ).Format("2006-01-02")
+	oldDate := time.Now().In(shanghaiTZ).AddDate(0, 0, -45).Format("2006-01-02")
+	seed := make([]CNIntradayBucket, 0, 6)
+	for i := 1; i <= 5; i++ {
+		d := time.Now().In(shanghaiTZ).AddDate(0, 0, -i).Format("2006-01-02")
+		seed = append(seed, CNIntradayBucket{Code: "510300", TradeDate: d, BucketMin: 180, CumTurnoverRMB: 40e8, BarTurnoverRMB: 1.0e8})
+	}
+	seed = append(seed, CNIntradayBucket{Code: "510300", TradeDate: oldDate, BucketMin: 180, CumTurnoverRMB: 40e8, BarTurnoverRMB: 1.0e8})
+	if err := repo.UpsertCNIntradayBucketsBatch(ctx, seed); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.PruneOldCNIntradayBuckets(ctx, 35); err != nil {
+		t.Fatal(err)
+	}
+	hist, err := repo.GetCNIntradayBucketHistory(ctx, "510300", 180, today, 20)
+	if err != nil || len(hist) != 5 {
+		t.Fatalf("expected 5 retained buckets after prune, got %d (err=%v)", len(hist), err)
+	}
+
+	col := NewCNCollector(repo, "")
+	var emitted []*model.IntelEvent
+	col.onAlert = func(_ context.Context, ev *model.IntelEvent) {
+		emitted = append(emitted, ev)
+	}
+	burstRatio, burstBase, burstDays := Compute5mBurstRatio(5.0e8, hist)
+	if burstDays != 5 || math.Abs(burstRatio-5.0) > 1e-6 || math.Abs(burstBase-1.0e8) > 1 {
+		t.Fatalf("unexpected burst calc: ratio=%.2f base=%.0f days=%d", burstRatio, burstBase, burstDays)
+	}
+	w := WatchItem{Code: "510300", Name: "沪深300ETF华泰柏瑞", Category: "沪深300", Exchange: "SH"}
+	row := CNETFDaily{Code: "510300", TradeDate: today, ClosePrice: 4.03, TurnoverRMB: 55e8, VolRatio20: 1.5, VolumeSignal: "normal", IsIntraday: true}
+	col.maybeEmit5mBurstAlert(ctx, w, row, CNIntradayBucket{BucketMin: 180, BarTurnoverRMB: 5.0e8}, burstRatio, burstBase, burstDays)
+	col.maybeEmit5mBurstAlert(ctx, w, row, CNIntradayBucket{BucketMin: 180, BarTurnoverRMB: 5.0e8}, burstRatio, burstBase, burstDays)
+	if len(emitted) != 1 || !strings.Contains(emitted[0].ZhTitle, "5分钟突发放量") {
+		t.Fatalf("expected exactly 1 deduplicated 5m burst alert, got %d", len(emitted))
+	}
+
+	// Small intraday turnover (<20% of avg daily) must NOT emit cumulative intraday alert even if volRatio >= 2.5.
+	emitted = nil
+	smallRow := CNETFDaily{Code: "510300", TradeDate: today, ClosePrice: 4.03, TurnoverRMB: 6e8, VolRatio20: 3.0, VolumeSignal: "intraday_surge", IsIntraday: true}
+	col.maybeEmitIntradayAlert(ctx, w, smallRow, 50e8, "same_time_hist", 10)
+	if len(emitted) != 0 {
+		t.Fatalf("expected small turnover below 20%% avg daily floor to be suppressed, got %d alerts", len(emitted))
 	}
 }
 

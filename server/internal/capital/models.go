@@ -36,6 +36,16 @@ type CNETFDaily struct {
 	UpdatedAt       int64   `json:"updated_at"`
 }
 
+// CNIntradayBucket stores cumulative and per-bar turnover for a 5-minute A-share trading bucket (5..240).
+type CNIntradayBucket struct {
+	Code           string  `json:"code"`
+	TradeDate      string  `json:"trade_date"`
+	BucketMin      int     `json:"bucket_min"`
+	CumTurnoverRMB float64 `json:"cum_turnover_rmb"`
+	BarTurnoverRMB float64 `json:"bar_turnover_rmb"`
+	UpdatedAt      int64   `json:"updated_at"`
+}
+
 type CNETFHolder struct {
 	Code          string  `json:"code"`
 	ReportDate    string  `json:"report_date"`    // 2026-09-30 / 2026-06-30
