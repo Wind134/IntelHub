@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -75,5 +76,16 @@ func TestHandleIngestRawEvents(t *testing.T) {
 	defer mu.Unlock()
 	if len(got) != 1 || got[0].SourceName != "36kr" {
 		t.Fatalf("unexpected ingested items: %+v", got)
+	}
+
+	// 4. Payload larger than 1MB returns HTTP 413 cleanly.
+	hugeBody := `{"source_region":"cn","items":[{"source_name":"huxiu","title":"big","summary":"` + strings.Repeat("a", (1<<20)+1024) + `"}]}`
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/ingest/raw-events", bytes.NewBufferString(hugeBody))
+	req.Header.Set("Authorization", "Bearer secret-edge-token")
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for >1MB payload, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

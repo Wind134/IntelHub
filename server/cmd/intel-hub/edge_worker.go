@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"intel-hub/internal/capital"
 	"intel-hub/internal/collector"
@@ -25,8 +26,10 @@ import (
 )
 
 const (
-	edgeRawEventBatchSize = 100
-	edgeCNBatchSize       = 200
+	edgeRawEventBatchSize      = 100
+	edgeRawEventMaxBytes       = 512 * 1024
+	edgeRawItemMaxSummaryBytes = 32 * 1024
+	edgeCNBatchSize            = 200
 )
 
 var edgeShanghaiTZ = time.FixedZone("Asia/Shanghai", 8*3600)
@@ -105,6 +108,53 @@ func (c *edgeClient) getJSON(ctx context.Context, path string, out any) error {
 	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
 }
 
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func splitRawEventBatches(items []model.RawItem, maxItems, maxBytes int) [][]model.RawItem {
+	if len(items) == 0 {
+		return nil
+	}
+	if maxItems <= 0 {
+		maxItems = edgeRawEventBatchSize
+	}
+	if maxBytes <= 0 {
+		maxBytes = edgeRawEventMaxBytes
+	}
+	var batches [][]model.RawItem
+	var cur []model.RawItem
+	curBytes := 64 // JSON envelope overhead
+	for _, it := range items {
+		if len(it.Summary) > edgeRawItemMaxSummaryBytes {
+			it.Summary = truncateUTF8(it.Summary, edgeRawItemMaxSummaryBytes)
+		}
+		raw, err := json.Marshal(it)
+		itemSize := len(raw) + 2
+		if err != nil {
+			itemSize = len(it.Title) + len(it.Summary) + 256
+		}
+		if len(cur) > 0 && (len(cur) >= maxItems || curBytes+itemSize > maxBytes) {
+			batches = append(batches, cur)
+			cur = nil
+			curBytes = 64
+		}
+		cur = append(cur, it)
+		curBytes += itemSize
+	}
+	if len(cur) > 0 {
+		batches = append(batches, cur)
+	}
+	return batches
+}
+
 func (c *edgeClient) pushRawEvents(ctx context.Context, items []model.RawItem) error {
 	if len(items) == 0 {
 		return c.postJSON(ctx, "/api/v1/ingest/raw-events", map[string]any{
@@ -112,14 +162,10 @@ func (c *edgeClient) pushRawEvents(ctx context.Context, items []model.RawItem) e
 			"items":         []model.RawItem{},
 		})
 	}
-	for start := 0; start < len(items); start += edgeRawEventBatchSize {
-		end := start + edgeRawEventBatchSize
-		if end > len(items) {
-			end = len(items)
-		}
+	for _, batch := range splitRawEventBatches(items, edgeRawEventBatchSize, edgeRawEventMaxBytes) {
 		err := c.postJSON(ctx, "/api/v1/ingest/raw-events", map[string]any{
 			"source_region": c.region,
-			"items":         items[start:end],
+			"items":         batch,
 		})
 		if err != nil {
 			return err
@@ -291,7 +337,7 @@ func runEdgeWorker(args []string) {
 			pushCtx, cancel := context.WithTimeout(pctx, 30*time.Second)
 			defer cancel()
 			if err := client.pushRawEvents(pushCtx, items); err != nil {
-				log.Printf("[edge-worker:feeds] push %d items failed: %v", len(items), err)
+				log.Printf("[edge-worker:feeds] push %d items from %s failed: %v", len(items), items[0].SourceName, err)
 				return
 			}
 			log.Printf("[edge-worker:feeds] pushed %d items from %s", len(items), items[0].SourceName)

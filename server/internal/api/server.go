@@ -825,6 +825,11 @@ type edgeRawEventsRequest struct {
 func (s *Server) handleIngestRawEvents(w http.ResponseWriter, r *http.Request) {
 	var req edgeRawEventsRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json payload"})
 		return
 	}
