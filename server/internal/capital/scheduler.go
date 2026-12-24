@@ -511,10 +511,8 @@ func (e *Engine) Start(ctx context.Context) {
 						}
 					}
 				}
-				// A股晨间 08:45 复核深交所/Tushare 隔夜终值（含周六核验周五终值）+ 工作日盘后 19:30 / 21:30 三源核验
-				isCNMorning := (isWeekday(nowBJ) || nowBJ.Weekday() == time.Saturday) && nowBJ.Hour() == 8 && nowBJ.Minute() >= 45
-				isCNEvening := isWeekday(nowBJ) && ((nowBJ.Hour() == 19 && nowBJ.Minute() >= 30) || (nowBJ.Hour() == 21 && nowBJ.Minute() >= 30))
-				if (isCNMorning || isCNEvening) && lastCNSlot != fmtSlot(todayBJ, nowBJ.Hour()) {
+				// A股晨间复核与盘后核验：CN 节点准点拉取，海外主节点兜底错后 5 分钟让边缘节点先行上报。
+				if isCNEODScheduleWindow(nowBJ, e.isCNRegion()) && lastCNSlot != fmtSlot(todayBJ, nowBJ.Hour()) {
 					lastCNSlot = fmtSlot(todayBJ, nowBJ.Hour())
 					if !e.isCNRegion() && e.IsCNEdgeEODFresh(now) {
 						log.Printf("[capital:cn] skipping local EOD sync (%s): CN edge-worker is fresh", lastCNSlot)
@@ -636,6 +634,22 @@ func (e *Engine) runMarkets(ctx context.Context, markets []string) error {
 		}
 	}
 	return firstErr
+}
+
+func isCNEODScheduleWindow(nowBJ time.Time, isCN bool) bool {
+	wd := nowBJ.Weekday()
+	morningMin := 45
+	eveningMin := 30
+	if !isCN {
+		morningMin = 50
+		eveningMin = 35
+	}
+	isMorning := (isWeekday(nowBJ) || wd == time.Saturday) && nowBJ.Hour() == 8 && nowBJ.Minute() >= morningMin
+	isEvening := isWeekday(nowBJ) && (
+		(nowBJ.Hour() == 19 && nowBJ.Minute() >= eveningMin) ||
+		(nowBJ.Hour() == 21 && nowBJ.Minute() >= eveningMin) ||
+		(!isCN && nowBJ.Hour() == 22 && nowBJ.Minute() >= eveningMin))
+	return isMorning || isEvening
 }
 
 func fmtSlot(day string, hour int) string {

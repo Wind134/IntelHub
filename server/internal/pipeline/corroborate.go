@@ -187,22 +187,54 @@ func RecallDedupCandidates(
 		})
 	}
 
-	sort.Slice(cands, func(i, j int) bool {
-		// Prefer highest cosine when available, otherwise RRF + lexical overlap
-		if cands[i].HasCosine && cands[j].HasCosine && cands[i].CosineSim != cands[j].CosineSim {
-			return cands[i].CosineSim > cands[j].CosineSim
+	var withCos, noCos []DedupCandidate
+	for _, c := range cands {
+		if c.HasCosine {
+			withCos = append(withCos, c)
+		} else {
+			noCos = append(noCos, c)
 		}
-		if cands[i].HasCosine != cands[j].HasCosine {
-			return cands[i].HasCosine
+	}
+	sort.Slice(withCos, func(i, j int) bool {
+		if withCos[i].CosineSim != withCos[j].CosineSim {
+			return withCos[i].CosineSim > withCos[j].CosineSim
 		}
-		si := cands[i].RRFScore + cands[i].TitleSim*0.5 + cands[i].CombinedSim*0.3
-		sj := cands[j].RRFScore + cands[j].TitleSim*0.5 + cands[j].CombinedSim*0.3
+		si := withCos[i].RRFScore + withCos[i].TitleSim*0.5 + withCos[i].CombinedSim*0.3
+		sj := withCos[j].RRFScore + withCos[j].TitleSim*0.5 + withCos[j].CombinedSim*0.3
 		return si > sj
 	})
-	if len(cands) > 5 {
-		cands = cands[:5]
+	sort.Slice(noCos, func(i, j int) bool {
+		si := noCos[i].TitleSim*0.6 + noCos[i].CombinedSim*0.3 + float64(noCos[i].SharedEntities)*0.15 + noCos[i].RRFScore
+		sj := noCos[j].TitleSim*0.6 + noCos[j].CombinedSim*0.3 + float64(noCos[j].SharedEntities)*0.15 + noCos[j].RRFScore
+		return si > sj
+	})
+	// Dual-track retention: never let dense vector hits evict high-overlap events whose embeddings are missing.
+	if len(withCos) == 0 {
+		if len(noCos) > 5 {
+			noCos = noCos[:5]
+		}
+		return noCos
 	}
-	return cands
+	if len(withCos) > 5 {
+		withCos = withCos[:5]
+	}
+	out := make([]DedupCandidate, 0, len(withCos)+3)
+	out = append(out, withCos...)
+	keptNoCos := 0
+	for _, c := range noCos {
+		highOverlap := c.SharedEntities >= 2 ||
+			c.TitleSim >= 0.40 ||
+			(c.SharedEntities >= 1 && (c.CombinedSim >= 0.20 || (c.FTSRank > 0 && c.FTSRank <= 3)))
+		if !highOverlap {
+			continue
+		}
+		out = append(out, c)
+		keptNoCos++
+		if keptNoCos >= 3 {
+			break
+		}
+	}
+	return out
 }
 
 // BuildEvalCandidate constructs a scored DedupCandidate for offline replay evaluation.
@@ -290,6 +322,19 @@ func ClassifyDedupCandidates(
 
 	if len(grayList) > 0 {
 		if len(grayList) > 3 {
+			grayScore := func(c DedupCandidate) float64 {
+				if c.HasCosine {
+					return c.CosineSim
+				}
+				entBonus := float64(c.SharedEntities) * 0.12
+				if entBonus > 0.30 {
+					entBonus = 0.30
+				}
+				return c.TitleSim + entBonus + c.CombinedSim*0.2
+			}
+			sort.Slice(grayList, func(i, j int) bool {
+				return grayScore(grayList[i]) > grayScore(grayList[j])
+			})
 			grayList = grayList[:3]
 		}
 		return ActionGrayZoneJudge, &grayList[0], grayList

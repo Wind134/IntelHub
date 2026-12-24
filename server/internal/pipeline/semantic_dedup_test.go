@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -444,5 +445,138 @@ func TestAsyncFactCheckLosslessMerge(t *testing.T) {
 	}
 	if !strings.Contains(after.VerificationNote, "已写入的进展不应被覆盖") || !strings.Contains(after.VerificationNote, "检索到相关讨论") {
 		t.Fatalf("expected lossless merge of fact-check note and existing progress note, got %q", after.VerificationNote)
+	}
+}
+
+func TestRecallAndProcessMissingEmbeddingCandidateNotEvicted(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(filepath.Join(t.TempDir(), "missing_emb_dedup.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now().Unix()
+	vc := NewVectorCache("test-emb", 4, 100)
+
+	// Seed 6 unrelated events WITH dense vectors so they would previously fill [:5] and evict no-vec matches.
+	for i := 0; i < 6; i++ {
+		ev, err := st.InsertEvent(ctx, &model.IntelEvent{
+			EventCode:   fmt.Sprintf("EVT-UNREL-%d", i),
+			SourceName:  "rss-x",
+			Category:    "world",
+			RawTitle:    fmt.Sprintf("Unrelated story %d", i),
+			ZhTitle:     fmt.Sprintf("毫不相关的海外报道 %d", i),
+			Entities:    []string{fmt.Sprintf("OTHER_%d", i)},
+			Score:       7,
+			PushStatus:  "digested",
+			PublishedAt: now - int64(600+i*10),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		vc.Add(ev.ID, now-600, scorer.NormalizeL2([]float32{0.9, float32(i) * 0.05, 0, 0}))
+	}
+
+	// Seed the real duplicate candidate WITHOUT any vector (simulating transient embedding timeout).
+	target, err := st.InsertEvent(ctx, &model.IntelEvent{
+		EventCode:      "EVT-TARGET-8335",
+		SourceName:     "wscn-global",
+		Category:       "bigtech",
+		RawTitle:       "字节跳动前AI负责人吴永辉将离开公司。（The Information）",
+		ZhTitle:        "字节前AI负责人吴永辉将离职",
+		ImpactAnalysis: "字节跳动前AI负责人吴永辉将离开公司。",
+		Entities:       []string{"BYTEDANCE", "吴永辉", "SEED"},
+		Score:          7,
+		PushStatus:     "digested",
+		PublishedAt:    now - 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	enabled := true
+	sdCfg := config.SemanticDedupConfig{
+		Enabled:          &enabled,
+		WindowHours:      72,
+		HighSimThreshold: 0.88,
+		GraySimThreshold: 0.75,
+		LLMJudgeEnabled:  &enabled,
+	}
+	incomingScore := model.ScoreResult{
+		Score:           8,
+		Category:        "ai",
+		ZhTitle:         "字节AI负责人吴永辉将离职，Seed交梁汝波",
+		Impact:          "吴永辉即将离开字节跳动，Seed由梁汝波接手",
+		Entities:        []string{"BYTEDANCE", "SEED", "吴永辉", "梁汝波"},
+		PrimaryTopicKey: "ai:BYTEDANCE",
+	}
+	incomingRaw := model.RawItem{
+		SourceName:  "wscn-global",
+		ExternalID:  "wscn:3220465",
+		Title:       "知情人士：吴永辉即将因“个人原因”离开字节跳动",
+		Summary:     "两周前卸任字节跳动AI部门负责人的吴永辉即将离职。",
+		URL:         "https://wallstreetcn.com/livenews/3220465",
+		PublishedAt: now,
+	}
+	queryVec := scorer.NormalizeL2([]float32{1, 0, 0, 0})
+
+	cands := RecallDedupCandidates(ctx, st, vc, queryVec, incomingScore, incomingRaw, sdCfg)
+	foundTarget := false
+	for _, c := range cands {
+		if c.Event.ID == target.ID {
+			foundTarget = true
+			if c.HasCosine {
+				t.Fatalf("expected target candidate to have HasCosine=false")
+			}
+		}
+	}
+	if !foundTarget {
+		t.Fatalf("expected missing-embedding candidate %s to be retained alongside vector hits, got %d cands", target.EventCode, len(cands))
+	}
+
+	// Full ProcessOne end-to-end: should merge into target and upgrade score 7->8 instead of inserting a duplicate.
+	embSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data":  []map[string]any{{"index": 0, "embedding": []float32{1, 0, 0, 0}}},
+			"usage": map[string]any{"total_tokens": 10},
+		})
+	}))
+	defer embSrv.Close()
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := json.Marshal(incomingScore)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]any{"role": "assistant", "content": string(b)}}},
+			"usage":   map[string]any{"total_tokens": 20},
+		})
+	}))
+	defer llmSrv.Close()
+
+	cfg := &config.Config{
+		LLM: config.LLMConfig{Provider: "test", BaseURL: llmSrv.URL, APIKey: "k", FastModel: "fast-test"},
+		Filters: config.FilterConfig{
+			SimHashThreshold: 3,
+			CooldownMinutes:  30,
+			SemanticDedup: config.SemanticDedupConfig{
+				Enabled:             &enabled,
+				EmbeddingBaseURL:    embSrv.URL,
+				EmbeddingAPIKey:     "k",
+				EmbeddingModel:      "test-emb",
+				EmbeddingDimensions: 4,
+				WindowHours:         72,
+				HighSimThreshold:    0.88,
+				GraySimThreshold:    0.75,
+				LLMJudgeEnabled:     &enabled,
+			},
+		},
+	}
+	sink := &recordingSink{}
+	engine := NewEngine(cfg, st, scorer.NewClient(cfg.LLM), nil, sink)
+	for i := 1; i <= 6; i++ {
+		engine.vecCache.Add(int64(i), now-600, scorer.NormalizeL2([]float32{0.9, float32(i) * 0.05, 0, 0}))
+	}
+	merged := engine.ProcessOne(ctx, incomingRaw)
+	if merged == nil || merged.ID != target.ID || merged.Score != 8 {
+		t.Fatalf("expected incoming event to merge into %d (score 8), got %+v", target.ID, merged)
 	}
 }

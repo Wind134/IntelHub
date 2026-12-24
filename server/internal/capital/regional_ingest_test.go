@@ -179,3 +179,48 @@ func TestIngestCNPayloadGuardsAndAlerts(t *testing.T) {
 		t.Fatalf("expected cn_etf sync status to reflect edge push, got %+v", statuses)
 	}
 }
+
+func TestIsCNEODScheduleWindowStagger(t *testing.T) {
+	mk := func(day string, hh, mm int) time.Time {
+		t, err := time.ParseInLocation("2006-01-02 15:04", day+" "+pad2(hh)+":"+pad2(mm), shanghaiTZ)
+		if err != nil {
+			panic(err)
+		}
+		return t
+	}
+	// 2026-12-24 is Thursday
+	cases := []struct {
+		name string
+		at   time.Time
+		isCN bool
+		want bool
+	}{
+		{"cn morning 08:45", mk("2026-12-24", 8, 45), true, true},
+		{"us morning 08:45", mk("2026-12-24", 8, 45), false, false},
+		{"us morning 08:50", mk("2026-12-24", 8, 50), false, true},
+		{"cn evening 19:30", mk("2026-12-24", 19, 30), true, true},
+		{"us evening 19:30", mk("2026-12-24", 19, 30), false, false},
+		{"us evening 19:35", mk("2026-12-24", 19, 35), false, true},
+		{"cn evening 21:30", mk("2026-12-24", 21, 30), true, true},
+		{"us evening 21:30", mk("2026-12-24", 21, 30), false, false},
+		{"us evening 21:35", mk("2026-12-24", 21, 35), false, true},
+		{"cn evening 22:35", mk("2026-12-24", 22, 35), true, false},
+		{"us evening 22:35", mk("2026-12-24", 22, 35), false, true},
+		{"sat morning 08:50", mk("2026-12-26", 8, 50), false, true},
+		{"sun morning 08:50", mk("2026-12-27", 8, 50), false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isCNEODScheduleWindow(tc.at, tc.isCN); got != tc.want {
+				t.Fatalf("isCNEODScheduleWindow(%s, isCN=%v) = %v, want %v", tc.at, tc.isCN, got, tc.want)
+			}
+		})
+	}
+}
+
+func pad2(n int) string {
+	if n < 10 {
+		return "0" + string(rune('0'+n))
+	}
+	return string(rune('0'+n/10)) + string(rune('0'+n%10))
+}
