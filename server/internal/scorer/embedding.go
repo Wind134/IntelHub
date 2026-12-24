@@ -47,7 +47,7 @@ func NewEmbeddingClient(cfg config.SemanticDedupConfig) *EmbeddingClient {
 		model:      mdl,
 		dims:       cfg.EmbeddingDimensions,
 		provider:   prov,
-		httpClient: &http.Client{Timeout: 8 * time.Second},
+		httpClient: &http.Client{Timeout: 12 * time.Second},
 	}
 }
 
@@ -145,28 +145,39 @@ func (c *EmbeddingClient) EmbedBatch(ctx context.Context, texts []string) ([][]f
 	}
 
 	endpoint := c.baseURL + "/embeddings"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, 0, err
+	var raw []byte
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(400 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, 0, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		bodyBytes, status, err := c.doEmbeddingRequest(ctx, endpoint, body)
+		if err == nil && status < 300 {
+			raw = bodyBytes
+			lastErr = nil
+			break
+		}
+		if err != nil {
+			lastErr = err
+			if ctx.Err() != nil {
+				return nil, 0, ctx.Err()
+			}
+			continue
+		}
+		lastErr = fmt.Errorf("embedding http %d: %s", status, strings.TrimSpace(string(bodyBytes)))
+		// Only retry transient server/rate-limit statuses.
+		if status != http.StatusTooManyRequests && status < 500 {
+			return nil, 0, lastErr
+		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Go-http-client/1.1")
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	if err != nil {
-		return nil, 0, err
-	}
-	if resp.StatusCode >= 300 {
-		return nil, 0, fmt.Errorf("embedding http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	if lastErr != nil {
+		return nil, 0, lastErr
 	}
 
 	var parsed struct {
@@ -224,6 +235,28 @@ func (c *EmbeddingClient) EmbedBatch(ctx context.Context, texts []string) ([][]f
 		})
 	}
 	return out, tokens, nil
+}
+
+func (c *EmbeddingClient) doEmbeddingRequest(ctx context.Context, endpoint string, body []byte) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Go-http-client/1.1")
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return raw, resp.StatusCode, nil
 }
 
 // NormalizeL2 returns a unit-length copy of vec so cosine similarity reduces to a dot product.

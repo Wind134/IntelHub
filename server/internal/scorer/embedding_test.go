@@ -115,3 +115,47 @@ func TestEmbeddingBudgetGuardBlocksUpstreamCalls(t *testing.T) {
 		t.Fatalf("expected zero upstream HTTP calls when budget guard trips, got %d", hits.Load())
 	}
 }
+
+func TestEmbeddingRetryOnTransientErrorOnly(t *testing.T) {
+	var hits atomic.Int32
+	var status atomic.Int32
+	status.Store(http.StatusServiceUnavailable)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 || status.Load() == http.StatusBadRequest {
+			w.WriteHeader(int(status.Load()))
+			_, _ = w.Write([]byte("upstream error"))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data":  []map[string]any{{"index": 0, "embedding": []float32{3, 4}}},
+			"usage": map[string]any{"total_tokens": 5},
+		})
+	}))
+	defer srv.Close()
+
+	enabled := true
+	client := NewEmbeddingClient(config.SemanticDedupConfig{
+		Enabled:          &enabled,
+		EmbeddingBaseURL: srv.URL,
+		EmbeddingAPIKey:  "test-key",
+		EmbeddingModel:   "qwen3-embedding-8b",
+	})
+
+	vec, _, err := client.EmbedText(context.Background(), "retry me")
+	if err != nil || len(vec) != 2 {
+		t.Fatalf("expected retry on 503 to succeed, got vec=%v err=%v", vec, err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 attempts on transient 503, got %d", hits.Load())
+	}
+
+	hits.Store(0)
+	status.Store(http.StatusBadRequest)
+	if _, _, err := client.EmbedText(context.Background(), "bad req"); err == nil {
+		t.Fatalf("expected error on HTTP 400")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected no retry on HTTP 400, got %d attempts", hits.Load())
+	}
+}

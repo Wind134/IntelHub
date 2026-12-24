@@ -325,7 +325,7 @@ func (e *Engine) commitIngestLocked(
 				}
 			}
 			if verdict == "NEW" {
-				if recent, rerr := e.store.ListRecentEventsForDedup(ctx, 2*time.Minute, 20); rerr == nil && len(recent) > 0 {
+				if recent, rerr := e.store.ListRecentEventsForDedup(ctx, 15*time.Minute, 50); rerr == nil && len(recent) > 0 {
 					if dup := findSimilarEvent(recent, scored, raw); dup != nil {
 						evCopy := *dup
 						verdict = "DUPLICATE"
