@@ -82,6 +82,9 @@ class CapitalStore extends ChangeNotifier {
 
   bool loadedOnce = false;
   bool loading = false;
+  bool _silentRefreshing = false;
+  DateTime? lastCapitalSyncAt;
+  static const Duration _capitalAutoRefreshStaleAfter = Duration(minutes: 5);
   int _quantMutationCount = 0;
   bool get mutatingQuant => _quantMutationCount > 0;
   bool triggeringSync = false;
@@ -96,8 +99,16 @@ class CapitalStore extends ChangeNotifier {
   }
 
   Future<void> ensureLoaded() async {
-    if (loadedOnce || loading) return;
-    await refreshActive(includeOverview: true);
+    if (!loadedOnce) {
+      if (loading) return;
+      await refreshActive(includeOverview: true);
+      return;
+    }
+    final stale = lastCapitalSyncAt == null ||
+        DateTime.now().difference(lastCapitalSyncAt!) >= _capitalAutoRefreshStaleAfter;
+    if (stale) {
+      unawaited(refreshActiveSilent(includeOverview: true));
+    }
   }
 
   Future<void> setTab(CapitalMarketTab tab) async {
@@ -154,6 +165,7 @@ class CapitalStore extends ChangeNotifier {
       }
       await _loadMarketData(activeTab);
       loadedOnce = true;
+      lastCapitalSyncAt = DateTime.now();
     } catch (e) {
       if (!_disposed) error = '加载资金数据失败：$e';
     } finally {
@@ -161,6 +173,31 @@ class CapitalStore extends ChangeNotifier {
         loading = false;
         _safeNotify();
       }
+    }
+  }
+
+  /// Silently refreshes the active Capital Flow market tab without replacing UI with a spinner.
+  Future<void> refreshActiveSilent({bool includeOverview = true}) async {
+    if (_disposed || loading || _silentRefreshing) return;
+    _silentRefreshing = true;
+    try {
+      if (includeOverview) {
+        overview = await api.fetchCapitalOverview();
+        if (_disposed) return;
+        if (overview?.anySyncRunning == true) {
+          _startProgressPolling();
+        }
+      }
+      await _loadMarketData(activeTab);
+      if (!_disposed) {
+        loadedOnce = true;
+        lastCapitalSyncAt = DateTime.now();
+      }
+    } catch (_) {
+      // Keep stale data visible on background silent refresh failures.
+    } finally {
+      _silentRefreshing = false;
+      _safeNotify();
     }
   }
 
