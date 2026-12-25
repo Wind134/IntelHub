@@ -289,6 +289,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
   double uiFontScale = 1.0;
   int uiFontWeightBoost = 0; // 0 = standard, 1 = slightly bolder against AA thinness
   bool articleNoImageMode = false;
+  double aiDrawerHeight = 310.0;
 
   // Navigation & Auth
   bool bootstrapped = false;
@@ -660,6 +661,7 @@ class IntelWorkspaceStore extends ChangeNotifier {
     uiFontScale = (prefs.getDouble('ui_font_scale') ?? 1.0).clamp(0.90, 1.20);
     uiFontWeightBoost = (prefs.getInt('ui_font_weight_boost') ?? 0).clamp(0, 1);
     articleNoImageMode = prefs.getBool('article_no_image_mode') ?? false;
+    aiDrawerHeight = (prefs.getDouble('desktop_ai_drawer_height') ?? 310.0).clamp(200.0, 900.0);
     final savedTabs = prefs.getStringList('mobile_visible_nav_tabs');
     if (savedTabs != null && savedTabs.isNotEmpty) {
       final parsed = savedTabs
@@ -931,6 +933,15 @@ class IntelWorkspaceStore extends ChangeNotifier {
     _safeNotify();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('article_no_image_mode', enabled);
+  }
+
+  Future<void> setAiDrawerHeight(double height) async {
+    final clamped = double.parse(height.clamp(200.0, 900.0).toStringAsFixed(1));
+    if ((aiDrawerHeight - clamped).abs() < 0.5) return;
+    aiDrawerHeight = clamped;
+    _safeNotify();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble('desktop_ai_drawer_height', clamped);
   }
 
   DateTime? _lastSettingsTabSyncAt;

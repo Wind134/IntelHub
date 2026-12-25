@@ -430,15 +430,44 @@ class _M3EventAiSheetBody extends StatefulWidget {
 
 class _M3EventAiSheetBodyState extends State<_M3EventAiSheetBody> {
   late final TextEditingController _ctrl;
+  final DraggableScrollableController _sheetCtrl = DraggableScrollableController();
+  bool _expanded = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl = TextEditingController(text: widget.store.sessionFor(widget.event.eventCode).draft);
+    _sheetCtrl.addListener(_onSheetResize);
+  }
+
+  void _onSheetResize() {
+    if (!_sheetCtrl.isAttached) return;
+    final isExp = _sheetCtrl.size >= 0.88;
+    if (isExp != _expanded && mounted) {
+      setState(() => _expanded = isExp);
+    }
+  }
+
+  void _toggleSheetExpand() {
+    IntelHaptics.selection();
+    final target = _expanded ? 0.72 : 0.96;
+    if (_sheetCtrl.isAttached) {
+      _sheetCtrl.animateTo(
+        target,
+        duration: MotionPhysics.resolveWithContext(
+          context,
+          MotionPhysics.m3SheetMorph,
+          userReducedMotion: widget.store.reducedMotion,
+        ),
+        curve: MotionPhysics.m3Emphasized,
+      );
+    }
   }
 
   @override
   void dispose() {
+    _sheetCtrl.removeListener(_onSheetResize);
+    _sheetCtrl.dispose();
     _ctrl.dispose();
     super.dispose();
   }
@@ -466,9 +495,12 @@ class _M3EventAiSheetBodyState extends State<_M3EventAiSheetBody> {
         return Padding(
           padding: EdgeInsets.only(bottom: viewInsetsBottom),
           child: DraggableScrollableSheet(
+            controller: _sheetCtrl,
             initialChildSize: 0.72,
             minChildSize: 0.45,
             maxChildSize: 0.96,
+            snap: true,
+            snapSizes: const [0.72, 0.96],
             expand: false,
             builder: (ctx, scrollCtrl) => Container(
               decoration: BoxDecoration(
@@ -504,6 +536,15 @@ class _M3EventAiSheetBodyState extends State<_M3EventAiSheetBody> {
                                 style: TextStyle(fontSize: 11.5, color: t.textSecondary),
                               ),
                             ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: _expanded ? '还原大小' : '展开全屏',
+                          onPressed: _toggleSheetExpand,
+                          icon: Icon(
+                            _expanded ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded,
+                            size: 20,
+                            color: t.textSecondary,
                           ),
                         ),
                         IconButton(

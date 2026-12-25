@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -54,6 +55,9 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
   bool _codeCopied = false;
   bool _codeHovered = false;
   Timer? _codeCopyTimer;
+  double? _dragDrawerHeight;
+  bool _drawerExpanded = false;
+  bool _resizeHovered = false;
 
   @override
   void initState() {
@@ -166,131 +170,136 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                 ],
               ),
             )
-          : Stack(
-              children: [
-                // 1. Main scrollable detail area (above 56px bottom AI bar)
-                Positioned.fill(
-                  bottom: 56,
-                  child: FluidScrollArea(
-                    controller: _detailScrollCtrl,
-                    child: ListView(
-                      controller: _detailScrollCtrl,
-                      padding: const EdgeInsets.fromLTRB(26, 18, 26, 28),
-                      children: [
-                        _buildTopBar(ev, t),
-                        const SizedBox(height: 14),
-                        SelectableText(
-                          ev.zhTitle,
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: t.wSemiBold,
-                            fontVariations: t.varSemiBold,
-                            height: 1.38,
-                            color: t.textPrimary,
-                          ),
-                        ),
-                        if (ev.rawTitle.isNotEmpty && ev.rawTitle != ev.zhTitle) ...[
-                          const SizedBox(height: 5),
-                          SelectableText(
-                            ev.rawTitle,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontVariations: t.varRegular,
-                              height: 1.48,
-                              color: t.textSecondary,
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final availH = (constraints.maxHeight - 56).clamp(200.0, double.infinity);
+                return Stack(
+                  children: [
+                    // 1. Main scrollable detail area (above 56px bottom AI bar)
+                    Positioned.fill(
+                      bottom: 56,
+                      child: FluidScrollArea(
+                        controller: _detailScrollCtrl,
+                        child: ListView(
+                          controller: _detailScrollCtrl,
+                          padding: const EdgeInsets.fromLTRB(26, 18, 26, 28),
+                          children: [
+                            _buildTopBar(ev, t),
+                            const SizedBox(height: 14),
+                            SelectableText(
+                              ev.zhTitle,
+                              style: TextStyle(
+                                fontSize: 20,
+                                fontWeight: t.wSemiBold,
+                                fontVariations: t.varSemiBold,
+                                height: 1.38,
+                                color: t.textPrimary,
+                              ),
                             ),
-                          ),
-                        ],
-                        const SizedBox(height: 7),
-                        Text(
-                          '${ev.sourceName.isNotEmpty ? '${ev.sourceName} · ' : ''}${formatExactTime(ev.publishedAt)}',
-                          style: TextStyle(fontSize: 12, color: t.textTertiary),
-                        ),
-                        const SizedBox(height: 16),
-                        StructuredImpactCard(event: ev, isDesktop: true),
-                        const SizedBox(height: 16),
-                        ExpandableSummaryCard(
-                          event: ev,
-                          expanded: store.isSummaryExpanded(ev.id),
-                          onToggleExpanded: () => store.toggleSummaryExpanded(ev.id),
-                          reducedMotion: store.reducedMotion,
-                          isDesktop: true,
-                          store: store,
-                          onOpenExternal: ev.canonicalUrl.isEmpty ? null : () => widget.onOpenSource(ev),
-                        ),
-                        if (ev.entities.isNotEmpty) ...[
-                          const SizedBox(height: 16),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final entity in ev.entities)
-                                WinPillButton(
-                                  label: '#$entity 历史时间轴',
-                                  onTap: () {
-                                    final offset = _detailScrollCtrl.hasClients ? _detailScrollCtrl.offset : 0.0;
-                                    store.openEntityDrillDown(
-                                      entity,
-                                      parentEvent: ev,
-                                      savedScrollOffset: offset,
-                                    );
-                                  },
+                            if (ev.rawTitle.isNotEmpty && ev.rawTitle != ev.zhTitle) ...[
+                              const SizedBox(height: 5),
+                              SelectableText(
+                                ev.rawTitle,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontVariations: t.varRegular,
+                                  height: 1.48,
+                                  color: t.textSecondary,
                                 ),
+                              ),
                             ],
-                          ),
-                        ],
-                        if (store.selectedRelated.isNotEmpty) ...[
-                          const SizedBox(height: 18),
-                          Text(
-                            '关联脉络情报',
-                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.textPrimary),
-                          ),
-                          const SizedBox(height: 10),
-                          for (final rel in store.selectedRelated.take(5)) ...[
-                            _RelatedRow(
-                              event: rel,
-                              onTap: () => store.selectEvent(rel),
+                            const SizedBox(height: 7),
+                            Text(
+                              '${ev.sourceName.isNotEmpty ? '${ev.sourceName} · ' : ''}${formatExactTime(ev.publishedAt)}',
+                              style: TextStyle(fontSize: 12, color: t.textTertiary),
                             ),
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 16),
+                            StructuredImpactCard(event: ev, isDesktop: true),
+                            const SizedBox(height: 16),
+                            ExpandableSummaryCard(
+                              event: ev,
+                              expanded: store.isSummaryExpanded(ev.id),
+                              onToggleExpanded: () => store.toggleSummaryExpanded(ev.id),
+                              reducedMotion: store.reducedMotion,
+                              isDesktop: true,
+                              store: store,
+                              onOpenExternal: ev.canonicalUrl.isEmpty ? null : () => widget.onOpenSource(ev),
+                            ),
+                            if (ev.entities.isNotEmpty) ...[
+                              const SizedBox(height: 16),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final entity in ev.entities)
+                                    WinPillButton(
+                                      label: '#$entity 历史时间轴',
+                                      onTap: () {
+                                        final offset = _detailScrollCtrl.hasClients ? _detailScrollCtrl.offset : 0.0;
+                                        store.openEntityDrillDown(
+                                          entity,
+                                          parentEvent: ev,
+                                          savedScrollOffset: offset,
+                                        );
+                                      },
+                                    ),
+                                ],
+                              ),
+                            ],
+                            if (store.selectedRelated.isNotEmpty) ...[
+                              const SizedBox(height: 18),
+                              Text(
+                                '关联脉络情报',
+                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.textPrimary),
+                              ),
+                              const SizedBox(height: 10),
+                              for (final rel in store.selectedRelated.take(5)) ...[
+                                _RelatedRow(
+                                  event: rel,
+                                  onTap: () => store.selectEvent(rel),
+                                ),
+                                const SizedBox(height: 6),
+                              ],
+                            ],
                           ],
-                        ],
-                      ],
+                        ),
+                      ),
                     ),
-                  ),
-                ),
 
-                // 2. Stacked In-Pane Entity Timeline Drill-Down (leaves 56px AI bar visible)
-                if (store.drillStack.isNotEmpty)
-                  Positioned.fill(
-                    bottom: 56,
-                    child: _EntityDrillDownOverlay(
-                      entry: store.drillStack.last,
-                      reducedMotion: store.reducedMotion,
-                      onBack: _popDrillAndRestore,
-                      onSelectTimelineEvent: (target) {
-                        store.clearDrillDown();
-                        store.selectEvent(target);
-                      },
+                    // 2. Stacked In-Pane Entity Timeline Drill-Down (leaves 56px AI bar visible)
+                    if (store.drillStack.isNotEmpty)
+                      Positioned.fill(
+                        bottom: 56,
+                        child: _EntityDrillDownOverlay(
+                          entry: store.drillStack.last,
+                          reducedMotion: store.reducedMotion,
+                          onBack: _popDrillAndRestore,
+                          onSelectTimelineEvent: (target) {
+                            store.clearDrillDown();
+                            store.selectEvent(target);
+                          },
+                        ),
+                      ),
+
+                    // 3. Overlay Expandable AI Drawer (mounted only when open to avoid idle saveLayer on Windows GPU)
+                    if (widget.aiDrawerOpen)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 56,
+                        child: _buildOverlayAiDrawer(ev, store.sessionFor(ev.eventCode), t, availH),
+                      ),
+
+                    // 4. Docked 56px Bottom AI Bar ([联网] LEFT -> WinTextBox CENTER -> [追问] RIGHT)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: _buildDockedAiBar(ev, store.sessionFor(ev.eventCode), t),
                     ),
-                  ),
-
-                // 3. Overlay Expandable AI Drawer (mounted only when open to avoid idle saveLayer on Windows GPU)
-                if (widget.aiDrawerOpen)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 56,
-                    child: _buildOverlayAiDrawer(ev, store.sessionFor(ev.eventCode), t),
-                  ),
-
-                // 4. Docked 56px Bottom AI Bar ([联网] LEFT -> WinTextBox CENTER -> [追问] RIGHT)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: _buildDockedAiBar(ev, store.sessionFor(ev.eventCode), t),
-                ),
-              ],
+                  ],
+                );
+              },
             ),
       ),
     );
@@ -350,16 +359,81 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
     );
   }
 
-  Widget _buildOverlayAiDrawer(IntelEvent ev, AiEventSession session, IntelDesignTokens t) {
+  Widget _buildOverlayAiDrawer(IntelEvent ev, AiEventSession session, IntelDesignTokens t, double availH) {
+    const minH = 200.0;
+    final maxH = math.max(minH, availH * 0.85);
+    final expandedH = math.max(minH, availH * 0.82);
+    final targetHeight = _dragDrawerHeight != null
+        ? _dragDrawerHeight!.clamp(minH, maxH)
+        : (_drawerExpanded ? expandedH : widget.store.aiDrawerHeight.clamp(minH, maxH));
+    final animDur = _dragDrawerHeight != null
+        ? Duration.zero
+        : MotionPhysics.resolveWithContext(
+            context,
+            MotionPhysics.winuiAiDrawer,
+            userReducedMotion: widget.store.reducedMotion,
+          );
+
     return RepaintBoundary(
-      child: Container(
-        height: 310,
+      child: AnimatedContainer(
+        duration: animDur,
+        curve: MotionPhysics.fluentDecel,
+        height: targetHeight,
         decoration: BoxDecoration(
           color: t.layerBg,
           border: Border(top: BorderSide(color: t.borderControl)),
         ),
         child: Column(
           children: [
+            Tooltip(
+              message: '拖动调节高度，双击展开/还原',
+              waitDuration: const Duration(milliseconds: 500),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.resizeRow,
+                onEnter: (_) => setState(() => _resizeHovered = true),
+                onExit: (_) => setState(() => _resizeHovered = false),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onDoubleTap: () => setState(() {
+                    _dragDrawerHeight = null;
+                    _drawerExpanded = !_drawerExpanded;
+                  }),
+                  onVerticalDragStart: (_) => setState(() {
+                    _dragDrawerHeight = _drawerExpanded
+                        ? expandedH
+                        : widget.store.aiDrawerHeight.clamp(minH, maxH);
+                    _drawerExpanded = false;
+                  }),
+                  onVerticalDragUpdate: (details) => setState(() {
+                    final base = _dragDrawerHeight ?? widget.store.aiDrawerHeight;
+                    _dragDrawerHeight = (base - details.delta.dy).clamp(minH, maxH);
+                  }),
+                  onVerticalDragEnd: (_) {
+                    final finalH = _dragDrawerHeight;
+                    setState(() => _dragDrawerHeight = null);
+                    if (finalH != null) {
+                      unawaited(widget.store.setAiDrawerHeight(finalH));
+                    }
+                  },
+                  onVerticalDragCancel: () => setState(() => _dragDrawerHeight = null),
+                  child: SizedBox(
+                    height: 10,
+                    width: double.infinity,
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        width: 36,
+                        height: 3.5,
+                        decoration: BoxDecoration(
+                          color: (_resizeHovered || _dragDrawerHeight != null) ? t.accent : t.borderStrong,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
             Container(
               height: 38,
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -404,6 +478,17 @@ class _WinUIDetailPaneState extends State<WinUIDetailPane> {
                     Text('生成中…', style: TextStyle(fontSize: 11.5, color: t.accent)),
                   ],
                   const SizedBox(width: 6),
+                  WinButton(
+                    variant: WinButtonVariant.subtle,
+                    height: 26,
+                    icon: _drawerExpanded ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded,
+                    tooltip: _drawerExpanded ? '还原默认高度' : '放大对话视野',
+                    onPressed: () => setState(() {
+                      _dragDrawerHeight = null;
+                      _drawerExpanded = !_drawerExpanded;
+                    }),
+                  ),
+                  const SizedBox(width: 4),
                   WinButton(
                     variant: WinButtonVariant.subtle,
                     height: 26,
