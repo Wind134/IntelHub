@@ -352,8 +352,9 @@ class GaussianHMM3:
         self,
         prev_post: Sequence[float] | None,
         obs_std: Sequence[float],
+        temp: float = 1.0,
     ) -> Tuple[List[float], List[float]]:
-        """One causal forward-filter update.
+        """One causal forward-filter update with optional emission temperature softening.
 
         Returns (posterior_probs_at_t, predicted_probs_at_t_plus_1).
         """
@@ -364,8 +365,9 @@ class GaussianHMM3:
                 sum(prev_post[i] * self.trans[i][j] for i in range(self.K))
                 for j in range(self.K)
             ]
+        inv_t = 1.0 / max(float(temp), 1e-6)
         log_unnorm = [
-            math.log(max(prior[k], 1e-12)) + self._log_emit(obs_std, k)
+            math.log(max(prior[k], 1e-12)) + self._log_emit(obs_std, k) * inv_t
             for k in range(self.K)
         ]
         log_norm = _logsumexp(log_unnorm)
@@ -383,12 +385,13 @@ class GaussianHMM3:
         self,
         obs_list: Sequence[Sequence[float]],
         init_post: Sequence[float] | None = None,
+        temp: float = 1.0,
     ) -> Tuple[List[List[float]], List[List[float]]]:
         posts: List[List[float]] = []
         preds: List[List[float]] = []
         cur = list(init_post) if init_post is not None else None
         for obs in obs_list:
-            cur, nxt = self.filter_step(cur, obs)
+            cur, nxt = self.filter_step(cur, obs, temp=temp)
             posts.append(cur)
             preds.append(nxt)
         return posts, preds

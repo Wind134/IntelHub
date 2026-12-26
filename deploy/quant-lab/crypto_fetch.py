@@ -17,6 +17,16 @@ OKX_FUNDING_URL = "https://www.okx.com/api/v5/public/funding-rate-history"
 
 USER_AGENT = "IntelHub-QuantLab/1.0"
 BAR_30M_MS = 30 * 60 * 1000
+INTERVAL_MS_MAP = {
+    "30m": 30 * 60 * 1000,
+    "4h": 4 * 3600 * 1000,
+    "1d": 24 * 3600 * 1000,
+}
+OKX_BAR_MAP = {
+    "30m": "30m",
+    "4h": "4H",
+    "1d": "1D",
+}
 
 
 def _http_get_json(url: str, timeout: float = 15.0, retries: int = 2) -> Any:
@@ -44,7 +54,7 @@ def _to_okx_swap(symbol: str) -> str:
     return f"{_to_okx_spot(symbol)}-SWAP"
 
 
-def _fetch_binance_30m(symbol: str, target_bars: int, now_ms: int) -> List[Dict[str, Any]]:
+def _fetch_binance_klines(symbol: str, interval: str, target_bars: int, now_ms: int) -> List[Dict[str, Any]]:
     sym = symbol.upper().replace("/", "").replace("-", "")
     end_ms = now_ms - 1
     by_open: Dict[int, Dict[str, Any]] = {}
@@ -53,7 +63,7 @@ def _fetch_binance_30m(symbol: str, target_bars: int, now_ms: int) -> List[Dict[
     for _ in range(max_pages):
         params = urllib.parse.urlencode({
             "symbol": sym,
-            "interval": "30m",
+            "interval": interval,
             "limit": "1000",
             "endTime": str(end_ms),
         })
@@ -94,15 +104,17 @@ def _fetch_binance_30m(symbol: str, target_bars: int, now_ms: int) -> List[Dict[
     return bars[-target_bars:]
 
 
-def _fetch_okx_30m(symbol: str, target_bars: int, now_ms: int) -> List[Dict[str, Any]]:
+def _fetch_okx_klines(symbol: str, interval: str, target_bars: int, now_ms: int) -> List[Dict[str, Any]]:
     inst = _to_okx_spot(symbol)
+    bar_ms = INTERVAL_MS_MAP.get(interval, BAR_30M_MS)
+    okx_bar = OKX_BAR_MAP.get(interval, "30m")
     by_open: Dict[int, Dict[str, Any]] = {}
     after: str | None = None
     max_pages = max(4, (target_bars // 90) + 6)
 
     for page in range(max_pages):
         base = OKX_CANDLES_URL if page == 0 else OKX_HISTORY_URL
-        query: Dict[str, str] = {"instId": inst, "bar": "30m", "limit": "100"}
+        query: Dict[str, str] = {"instId": inst, "bar": okx_bar, "limit": "100"}
         if after:
             query["after"] = after
         payload = _http_get_json(f"{base}?{urllib.parse.urlencode(query)}")
@@ -113,7 +125,7 @@ def _fetch_okx_30m(symbol: str, target_bars: int, now_ms: int) -> List[Dict[str,
         oldest_open = None
         for row in rows:
             open_ms = int(row[0])
-            close_ms = open_ms + BAR_30M_MS - 1
+            close_ms = open_ms + bar_ms - 1
             if close_ms > now_ms:
                 continue
             vol = float(row[5])
@@ -139,6 +151,53 @@ def _fetch_okx_30m(symbol: str, target_bars: int, now_ms: int) -> List[Dict[str,
 
     bars = sorted(by_open.values(), key=lambda b: b["open_time_ms"])
     return bars[-target_bars:]
+
+
+def fetch_crypto_dataset(
+    symbol: str,
+    interval: str = "30m",
+    bars_count: int = 4320,
+    cache_dir: str | None = None,
+    force_refresh: bool = False,
+    include_funding: bool = True,
+) -> List[Dict[str, Any]]:
+    """Load closed crypto candles for interval in {30m, 4h, 1d}, using disk cache if available."""
+    if interval not in INTERVAL_MS_MAP:
+        raise ValueError(f"unsupported interval: {interval}")
+    norm_sym = symbol.upper().replace("/", "").replace("-", "")
+    cache_path = os.path.join(cache_dir, f"{norm_sym}_{interval}_{bars_count}.json") if cache_dir else None
+
+    if cache_path and not force_refresh and os.path.exists(cache_path):
+        with open(cache_path, "r", encoding="utf-8") as fh:
+            cached = json.load(fh)
+        if isinstance(cached, list) and len(cached) >= min(bars_count, 500):
+            return cached
+
+    now_ms = int(time.time() * 1000)
+    try:
+        bars = _fetch_binance_klines(norm_sym, interval, bars_count, now_ms)
+        if len(bars) < min(bars_count, 500):
+            raise RuntimeError(f"binance returned only {len(bars)} bars for {norm_sym} {interval}")
+    except Exception:
+        bars = _fetch_okx_klines(norm_sym, interval, bars_count, now_ms)
+
+    if not bars:
+        raise RuntimeError(f"no {interval} bars fetched for {norm_sym}")
+
+    if include_funding:
+        try:
+            funding_rows = fetch_okx_funding_history(norm_sym, int(bars[0]["open_time_ms"]))
+        except Exception:
+            funding_rows = []
+        merged = attach_funding_rates_causal(bars, funding_rows)
+    else:
+        merged = bars
+
+    if cache_path:
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8") as fh:
+            json.dump(merged, fh, ensure_ascii=False)
+    return merged
 
 
 def fetch_okx_funding_history(symbol: str, min_open_ms: int, max_pages: int = 8) -> List[Dict[str, Any]]:
@@ -193,35 +252,12 @@ def fetch_crypto_30m_dataset(
     cache_dir: str | None = None,
     force_refresh: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Load ~90d of closed 30m candles + causal funding rates, using disk cache if available."""
-    norm_sym = symbol.upper().replace("/", "").replace("-", "")
-    cache_path = os.path.join(cache_dir, f"{norm_sym}_30m_{bars_count}.json") if cache_dir else None
-
-    if cache_path and not force_refresh and os.path.exists(cache_path):
-        with open(cache_path, "r", encoding="utf-8") as fh:
-            cached = json.load(fh)
-        if isinstance(cached, list) and len(cached) >= min(bars_count, 500):
-            return cached
-
-    now_ms = int(time.time() * 1000)
-    try:
-        bars = _fetch_binance_30m(norm_sym, bars_count, now_ms)
-        if len(bars) < 500:
-            raise RuntimeError(f"binance returned only {len(bars)} bars for {norm_sym}")
-    except Exception:
-        bars = _fetch_okx_30m(norm_sym, bars_count, now_ms)
-
-    if not bars:
-        raise RuntimeError(f"no 30m bars fetched for {norm_sym}")
-
-    try:
-        funding_rows = fetch_okx_funding_history(norm_sym, int(bars[0]["open_time_ms"]))
-    except Exception:
-        funding_rows = []
-    merged = attach_funding_rates_causal(bars, funding_rows)
-
-    if cache_path:
-        os.makedirs(cache_dir, exist_ok=True)
-        with open(cache_path, "w", encoding="utf-8") as fh:
-            json.dump(merged, fh, ensure_ascii=False)
-    return merged
+    """Backward-compatible wrapper to load closed 30m candles + causal funding rates."""
+    return fetch_crypto_dataset(
+        symbol=symbol,
+        interval="30m",
+        bars_count=bars_count,
+        cache_dir=cache_dir,
+        force_refresh=force_refresh,
+        include_funding=True,
+    )
