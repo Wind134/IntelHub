@@ -30,36 +30,36 @@ class QuantMarketMeta {
 QuantMarketMeta quantMarketMetaFor(String market) => switch (market.toUpperCase()) {
       'CN' => const QuantMarketMeta(
           market: 'CN',
-          label: 'A 股量化 (CN-Edge + 影子账本)',
+          label: 'A股模拟交易',
           accountId: 'cn_shadow',
-          guardrailSummary: '硬护栏：T+1 当日禁卖 · ±10%/20% 涨跌停拦截 · 100股整手 · 单笔止损<=1% · 90s新鲜度',
+          guardrailSummary: '规则限制：当天买入次日可卖 · 涨跌停不成交 · 100 股一手 · 单笔最大亏损不超过 1%',
           presets: ['CN:600519.SH', 'CN:300750.SZ', 'CN:510300.SH'],
           defaultRefPrice: 1520.0,
           defaultStopLoss: 1495.0,
         ),
       'HK' => const QuantMarketMeta(
           market: 'HK',
-          label: '港股量化 (富途 OpenD 模拟/实盘)',
+          label: '港股模拟与交易（富途）',
           accountId: 'futu_sim',
-          guardrailSummary: '硬护栏：真实 LotSize 整手取整(单手超1%弃单) · 0.1%印花税 · 300订阅+1m冷却池 · 90s新鲜度',
+          guardrailSummary: '规则限制：按港股每手股数取整 · 自动计入印花税 · 行情正常才允许下单',
           presets: ['HK:00700.HK', 'HK:09988.HK', 'HK:03690.HK'],
           defaultRefPrice: 400.0,
           defaultStopLoss: 392.0,
         ),
       'US' => const QuantMarketMeta(
           market: 'US',
-          label: '美股量化 (富途共享购买力 + PDT 护栏)',
+          label: '美股模拟与交易（富途）',
           accountId: 'futu_sim',
-          guardrailSummary: '硬护栏：净值<\$25k限制5日<=3次T+0(预留硬止损) · 美东DST日历 · 港美股折算校验 · 90s新鲜度',
+          guardrailSummary: '规则限制：账户低于 \$25,000 时限制日内交易次数 · 按美东时间自动识别夏/冬令时',
           presets: ['US:AAPL.US', 'US:NVDA.US', 'US:SPY.US'],
           defaultRefPrice: 192.5,
           defaultStopLoss: 186.5,
         ),
       _ => const QuantMarketMeta(
           market: 'CRYPTO',
-          label: '加密货币 (OKX Paper + Freqtrade)',
+          label: '加密模拟与交易',
           accountId: 'okx_paper',
-          guardrailSummary: '硬护栏：24×7全天候 30s 新鲜度 · 10bps双边费用 · 单笔风险<=1% · 1%滑点熔断',
+          guardrailSummary: '规则限制：7×24 小时实时监测 · 自动计入手续费 · 单笔最大亏损不超过 1%',
           presets: ['CRYPTO:BTC/USDT', 'CRYPTO:ETH/USDT', 'CRYPTO:SOL/USDT'],
           defaultRefPrice: 95000.0,
           defaultStopLoss: 92000.0,
@@ -228,7 +228,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
       side: 'BUY',
       refPrice: ref,
       stopLoss: stop,
-      rationale: '${meta.market}工作台发起风控校验提案 (${_symbolCtrl.text.trim()})',
+      rationale: '${meta.market}工作台发起模拟买入 (${_symbolCtrl.text.trim()})',
     );
   }
 
@@ -273,7 +273,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                   ),
                 ),
               ),
-              CapitalBadge(text: '账户: ${widget.accountIdOverride ?? meta.accountId}'),
+              CapitalBadge(text: '使用账户：${widget.accountIdOverride ?? meta.accountId}'),
             ],
           ),
           const SizedBox(height: 6),
@@ -353,84 +353,127 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
               return Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.end,
                 children: [
                   SizedBox(
                     width: symW,
-                    child: TextField(
-                      controller: _symbolCtrl,
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (v) => widget.onSelectSymbol?.call(v),
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        labelText: '标准标的',
-                        border: OutlineInputBorder(),
-                      ),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: t.wRegular,
-                        fontVariations: t.varRegular,
-                        color: t.textPrimary,
-                      ),
-                    ),
+                    child: widget.isDesktop
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('股票/币种代码', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                              const SizedBox(height: 4),
+                              WinTextBox(
+                                controller: _symbolCtrl,
+                                height: 32,
+                                placeholder: '股票/币种代码',
+                                onChanged: (_) => setState(() {}),
+                                onSubmitted: (v) => widget.onSelectSymbol?.call(v),
+                              ),
+                            ],
+                          )
+                        : TextField(
+                            controller: _symbolCtrl,
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: (v) => widget.onSelectSymbol?.call(v),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              labelText: '股票/币种代码',
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: t.wRegular,
+                              fontVariations: t.varRegular,
+                              color: t.textPrimary,
+                            ),
+                          ),
                   ),
                   SizedBox(
                     width: numW,
-                    child: TextField(
-                      controller: _priceCtrl,
-                      onChanged: (_) => _priceEditedManually = true,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        labelText: '参考价',
-                        border: OutlineInputBorder(),
-                      ),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: t.wRegular,
-                        fontVariations: t.varRegular,
-                        color: t.textPrimary,
-                      ),
-                    ),
+                    child: widget.isDesktop
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('买入参考价', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                              const SizedBox(height: 4),
+                              WinTextBox(
+                                controller: _priceCtrl,
+                                height: 32,
+                                placeholder: '买入参考价',
+                                onChanged: (_) => _priceEditedManually = true,
+                              ),
+                            ],
+                          )
+                        : TextField(
+                            controller: _priceCtrl,
+                            onChanged: (_) => _priceEditedManually = true,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              labelText: '买入参考价',
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: t.wRegular,
+                              fontVariations: t.varRegular,
+                              color: t.textPrimary,
+                            ),
+                          ),
                   ),
                   SizedBox(
                     width: numW,
-                    child: TextField(
-                      controller: _stopCtrl,
-                      onChanged: (_) => _priceEditedManually = true,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(
-                        isDense: true,
-                        labelText: '硬止损',
-                        border: OutlineInputBorder(),
-                      ),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: t.wRegular,
-                        fontVariations: t.varRegular,
-                        color: t.textPrimary,
-                      ),
-                    ),
+                    child: widget.isDesktop
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('止损价', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                              const SizedBox(height: 4),
+                              WinTextBox(
+                                controller: _stopCtrl,
+                                height: 32,
+                                placeholder: '止损价',
+                                onChanged: (_) => _priceEditedManually = true,
+                              ),
+                            ],
+                          )
+                        : TextField(
+                            controller: _stopCtrl,
+                            onChanged: (_) => _priceEditedManually = true,
+                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              labelText: '止损价',
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: t.wRegular,
+                              fontVariations: t.varRegular,
+                              color: t.textPrimary,
+                            ),
+                          ),
                   ),
                   if (widget.isDesktop) ...[
                     WinButton(
                       variant: WinButtonVariant.standard,
-                      label: widget.loadingResonance ? '扫描中…' : '多周期共振扫描',
+                      label: widget.loadingResonance ? '检测中…' : '检测行情信号',
                       onPressed: widget.loadingResonance ? null : _scan,
                     ),
                     WinButton(
                       variant: WinButtonVariant.accent,
-                      label: '发起拟买提案',
+                      label: '模拟买入',
                       onPressed: widget.busy ? null : _propose,
                     ),
                   ] else ...[
                     OutlinedButton(
                       onPressed: widget.loadingResonance ? null : _scan,
-                      child: Text(widget.loadingResonance ? '扫描中…' : '共振扫描'),
+                      child: Text(widget.loadingResonance ? '检测中…' : '检测信号'),
                     ),
                     FilledButton(
                       onPressed: widget.busy ? null : _propose,
-                      child: const Text('发起提案'),
+                      child: const Text('模拟买入'),
                     ),
                   ],
                 ],
@@ -454,7 +497,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                   Row(
                     children: [
                       CapitalBadge(
-                        text: rep.aligned ? '共振成立 · ${rep.score}/100' : '共振未达标 · ${rep.score}/100',
+                        text: rep.aligned ? '信号达标 · ${rep.score}/100' : '暂不满足条件 · ${rep.score}/100',
                         bg: (rep.aligned ? t.green : t.amber).withValues(alpha: 0.14),
                         fg: rep.aligned ? t.green : t.amber,
                       ),
@@ -478,13 +521,13 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                     spacing: 12,
                     runSpacing: 4,
                     children: [
-                      Text('5m/30m/1d 样本: ${rep.barsCount5m}/${rep.barsCount30m}/${rep.barsCount1d}',
+                      Text('K线数据量(5分/30分/日线): ${rep.barsCount5m}/${rep.barsCount30m}/${rep.barsCount1d}',
                           style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.textSecondary)),
-                      Text('ATR: ${rep.atr.toStringAsFixed(2)}',
+                      Text('波动幅度(ATR): ${rep.atr.toStringAsFixed(2)}',
                           style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.textSecondary)),
-                      Text('ADX: ${rep.adx.toStringAsFixed(1)}',
+                      Text('趋势强度(ADX): ${rep.adx.toStringAsFixed(1)}',
                           style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.textSecondary)),
-                      Text('建议止损: ${rep.suggestedStopLoss.toStringAsFixed(2)}',
+                      Text('建议止损价: ${rep.suggestedStopLoss.toStringAsFixed(2)}',
                           style: TextStyle(fontSize: 11.5, fontWeight: t.wRegular, fontVariations: t.varRegular, color: t.danger)),
                     ],
                   ),
@@ -499,7 +542,7 @@ class _QuantMarketWorkspaceCardState extends State<QuantMarketWorkspaceCard> {
                         border: Border.all(color: t.amber.withValues(alpha: 0.35)),
                       ),
                       child: Text(
-                        rep.sampleWarning.isNotEmpty ? rep.sampleWarning : 'K 线样本不足，共振评分已降级保护',
+                        rep.sampleWarning.isNotEmpty ? rep.sampleWarning : 'K 线数据不足，信号评分暂作参考',
                         style: TextStyle(fontSize: 11, color: t.amber),
                       ),
                     ),

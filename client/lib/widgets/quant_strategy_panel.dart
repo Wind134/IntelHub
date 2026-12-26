@@ -84,11 +84,11 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
         const SizedBox(height: 12),
         Text(spec.summary, style: _regularStyle(context, size: 13.5, height: 1.55, color: t.textPrimary)),
         const SizedBox(height: 12),
-        _guideRow(context, 'EV 大盘控仓', spec.evRule),
-        _guideRow(context, 'SG 入场信号', spec.sgRule),
-        _guideRow(context, 'MM 资金护栏', spec.mmRule),
-        _guideRow(context, 'ST/TP 退场规则', spec.stTpRule),
-        _guideRow(context, '回测/验证状态', spec.validationStatus),
+        _guideRow(context, '大盘环境过滤', spec.evRule),
+        _guideRow(context, '买入条件', spec.sgRule),
+        _guideRow(context, '仓位控制', spec.mmRule),
+        _guideRow(context, '止损止盈规则', spec.stTpRule),
+        _guideRow(context, '验证状态', spec.validationStatus),
         const SizedBox(height: 10),
         Container(
           width: double.infinity,
@@ -185,6 +185,14 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
     );
   }
 
+  String _formatRegimeLabel(String regime) => switch (regime.toUpperCase()) {
+        'BULL_TREND' => '上涨趋势',
+        'NEUTRAL' => '震荡中性',
+        'WEAK_CHOP' => '弱势横盘',
+        'HIGH_VOL' => '剧烈波动',
+        _ => regime,
+      };
+
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
@@ -214,14 +222,14 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
               Expanded(
                 child: Text(
                   mkt == 'ALL'
-                      ? 'Go 内置多策略引擎 (${catalog.length} 套策略库)'
-                      : 'Go 内置引擎 · $mkt 市场 (${activeCountForMarket}/${marketScoped.length} 启用)',
+                      ? '自动交易策略（共 ${catalog.length} 套）'
+                      : '$mkt 市场策略（已启用 $activeCountForMarket/${marketScoped.length} 套）',
                   style: _semiStyle(context, size: 13.5, color: t.textPrimary),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
               CapitalBadge(
-                text: '并发 $activeCountForMarket 套',
+                text: '已启用 $activeCountForMarket 套',
                 bg: activeCountForMarket > 0 ? t.green.withValues(alpha: 0.14) : t.chipBg,
                 fg: activeCountForMarket > 0 ? t.green : t.textSecondary,
               ),
@@ -244,16 +252,16 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
                     _orthoChip(
                       context,
                       width: w,
-                      title: 'EV 大盘环境',
+                      title: '当前市场状态',
                       detail:
-                          '${activeState.regime} · 仓位上限 ${(activeState.maxExposurePct * 100).toStringAsFixed(0)}%',
+                          '${_formatRegimeLabel(activeState.regime)} · 最多投入 ${(activeState.maxExposurePct * 100).toStringAsFixed(0)}% 资金',
                     ),
                     _orthoChip(
                       context,
                       width: w,
-                      title: '拥挤度闸门',
+                      title: '过热保护',
                       detail:
-                          '>=${activeState.crowdingStopPct.toStringAsFixed(0)}% 停买 / >=${activeState.crowdingTrimPct.toStringAsFixed(0)}% 减仓',
+                          '拥挤度 ≥${activeState.crowdingStopPct.toStringAsFixed(0)}% 停买 / ≥${activeState.crowdingTrimPct.toStringAsFixed(0)}% 减仓',
                     ),
                   ],
                 );
@@ -267,11 +275,11 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
                 value: _styleFilter,
                 onChanged: (v) => setState(() => _styleFilter = v),
                 options: const [
-                  ('ALL', '全部流派'),
-                  ('趋势', '趋势动量'),
-                  ('回调', '低吸反转'),
-                  ('事件', '事件/资金'),
-                  ('区间', '区间网格'),
+                  ('ALL', '全部类型'),
+                  ('趋势', '顺势追涨'),
+                  ('回调', '低吸反弹'),
+                  ('事件', '消息/资金'),
+                  ('区间', '震荡高抛'),
                 ],
               );
               if (constraints.maxWidth >= 340) {
@@ -288,7 +296,7 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
             Text(
               marketScoped.isEmpty
                   ? '正在加载策略模板库…（完整文字说明已附于桌面文档《四市场量化策略体系与操作说明.md》）'
-                  : '当前流派筛选下暂无策略，可切换「全部流派」查看全部 ${marketScoped.length} 套并发策略。',
+                  : '当前分类下暂无策略，可切换「全部类型」查看全部 ${marketScoped.length} 套策略。',
               style: _regularStyle(context, size: 12),
             )
           else
@@ -348,7 +356,7 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
                     ),
                     const SizedBox(height: 5),
                     Text(
-                      'ST/TP: ${spec.stTpRule}',
+                      '止损止盈：${spec.stTpRule}',
                       style: _regularStyle(context, size: 11.5, height: 1.4, color: t.textTertiary),
                     ),
                     const SizedBox(height: 8),
@@ -360,12 +368,12 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
                         if (widget.isDesktop) ...[
                           WinButton(
                             variant: WinButtonVariant.subtle,
-                            label: '策略详尽说明',
+                            label: '查看原理',
                             onPressed: () => _showStrategyGuide(context, spec),
                           ),
                           WinButton(
                             variant: isActive ? WinButtonVariant.standard : WinButtonVariant.accent,
-                            label: isActive ? '暂停 ($targetMkt)' : '并发启用 ($targetMkt)',
+                            label: isActive ? '停用' : '启用',
                             onPressed: widget.busy
                                 ? null
                                 : () => widget.onToggleStrategy(targetMkt, spec.id, !isActive),
@@ -374,7 +382,7 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
                           OutlinedButton(
                             onPressed: () => _showStrategyGuide(context, spec),
                             style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
-                            child: Text('查看说明', style: _semiStyle(context, size: 12, color: t.accent)),
+                            child: Text('查看原理', style: _semiStyle(context, size: 12, color: t.accent)),
                           ),
                           FilledButton(
                             onPressed: widget.busy
@@ -385,7 +393,7 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
                               backgroundColor: isActive ? t.chipBg : t.accent,
                             ),
                             child: Text(
-                              isActive ? '暂停($targetMkt)' : '启用($targetMkt)',
+                              isActive ? '停用' : '启用',
                               style: _semiStyle(
                                 context,
                                 size: 12,
@@ -451,13 +459,13 @@ class _MarketStrategyPanelState extends State<MarketStrategyPanel> {
               ),
               const SizedBox(width: 5),
               Text(
-                runner.running ? '后台引擎运行中 (${runner.intervalSec}s/轮)' : '后台引擎待机',
+                runner.running ? '策略自动监测中（每 ${runner.intervalSec} 秒检查一次）' : '策略监测待机中',
                 style: _semiStyle(context, size: 11.5, color: fg),
               ),
             ],
           ),
-          Text('最近扫描: $clockText', style: _regularStyle(context, size: 11.5)),
-          Text('样本: $scanned 只 · 命中提案: $hits', style: _regularStyle(context, size: 11.5)),
+          Text('上次检查：$clockText', style: _regularStyle(context, size: 11.5)),
+          Text('已监测 $scanned 只标的 · 触发 $hits 次信号', style: _regularStyle(context, size: 11.5)),
           if (note.isNotEmpty)
             Text(note, style: _regularStyle(context, size: 11.0, color: t.textTertiary)),
         ],

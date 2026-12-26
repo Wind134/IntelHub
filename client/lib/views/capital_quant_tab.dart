@@ -85,10 +85,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
   Future<void> _confirmKillSwitch(QuantRiskPolicy policy) async {
     final t = context.intelTokens;
     final targetActive = !policy.killSwitchActive;
-    final title = targetActive ? '确认触发紧急熔断 (Kill-Switch)' : '解除紧急熔断';
+    final title = targetActive ? '确认一键暂停全部交易？' : '恢复交易功能';
     final body = targetActive
-        ? '激活 Kill-Switch 将立即向 Freqtrade Sidecar 发送停止开仓、全部市价平仓并停机指令，在手动解除前拒绝一切启动请求。'
-        : '解除熔断后允许手动重新启动策略或恢复 Dry-Run 模拟交易。确认解除吗？';
+        ? '暂停后将立即停止所有自动买入、尝试平掉在手仓位，在你手动恢复前不会再下任何新单。'
+        : '恢复后允许重新启动自动策略或继续进行模拟交易。确认恢复吗？';
 
     bool? confirmed;
     if (widget.isDesktop) {
@@ -113,7 +113,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           ),
           WinButton(
             variant: targetActive ? WinButtonVariant.danger : WinButtonVariant.accent,
-            label: targetActive ? '立即熔断全平' : '确认解除',
+            label: targetActive ? '一键暂停' : '确认恢复',
             onPressed: () => Navigator.of(context).pop(true),
           ),
         ],
@@ -164,7 +164,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                     FilledButton(
                       style: FilledButton.styleFrom(backgroundColor: targetActive ? t.danger : t.accent),
                       onPressed: () => Navigator.of(ctx).pop(true),
-                      child: Text(targetActive ? '立即熔断' : '确认解除'),
+                      child: Text(targetActive ? '一键暂停' : '确认恢复'),
                     ),
                   ],
                 ),
@@ -178,7 +178,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     if (confirmed != true || !mounted) return;
     try {
       await widget.capital.toggleQuantKillSwitch(targetActive);
-      widget.onShowToast(targetActive ? '已触发紧急 Kill-Switch 熔断' : '已解除 Kill-Switch 熔断');
+      widget.onShowToast(targetActive ? '已一键暂停全部交易' : '已恢复交易功能');
     } catch (e) {
       widget.onShowToast('熔断操作失败：$e');
     }
@@ -195,7 +195,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           isDesktop: true,
           onSave: (next) async {
             await widget.capital.saveQuantRisk(next);
-            widget.onShowToast('风控参数已保存');
+            widget.onShowToast('风险限制已保存');
           },
         ),
       );
@@ -210,7 +210,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         initial: policy,
         onSave: (next) async {
           await widget.capital.saveQuantRisk(next);
-          widget.onShowToast('风控参数已保存');
+          widget.onShowToast('风险上限已保存');
         },
       ),
     );
@@ -229,9 +229,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     try {
       await widget.capital.controlQuantEngine(action);
       widget.onShowToast(switch (action) {
-        'start' => '已向 Freqtrade Sidecar 发送启动指令',
-        'stop' => '已停止 Freqtrade Sidecar',
-        _ => '已重载策略配置',
+        'start' => '已启动加密自动交易引擎',
+        'stop' => '已暂停加密自动交易引擎',
+        _ => '已重新加载策略配置',
       });
     } catch (e) {
       widget.onShowToast('操作失败：$e');
@@ -242,8 +242,8 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     final t = context.intelTokens;
     bool? confirmed = active;
     if (!active) {
-      const title = '确认解除 HA-SafeMode';
-      const body = '请确认网络与主节点已恢复正常且全网无第二个 FutuOpenD 进程在运行，否则解除后可能触发双主脑裂开仓。';
+      const title = '确认解除安全保护？';
+      const body = '请确认网络与主服务已恢复正常，且没有重复连接同一个富途账户，确认后再解除暂停买入保护。';
       if (widget.isDesktop) {
         confirmed = await showWinContentDialog<bool>(
           context: context,
@@ -335,25 +335,25 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     if (confirmed != true || !mounted) return;
     try {
       await widget.capital.toggleHASafeMode(active, reason: active ? 'manual freeze' : 'verified normal');
-      widget.onShowToast(active ? '已开启 HA-SafeMode 禁开新仓' : '已解除 HA-SafeMode');
+      widget.onShowToast(active ? '已开启安全保护（暂停新买入）' : '已解除安全保护');
     } catch (e) {
-      widget.onShowToast('HA-SafeMode 切换失败：$e');
+      widget.onShowToast('切换安全保护失败：$e');
     }
   }
 
   Future<void> _handleApproveIntent(QuantOrderIntent it) async {
     try {
       await widget.capital.approveOrderIntent(it.intentId);
-      widget.onShowToast('已提交并成交/入账：${it.symbol} ${it.side} ${it.qty}');
+      widget.onShowToast('已下单并记账：${it.symbol} ${it.side} ${it.qty}');
     } catch (e) {
-      widget.onShowToast('审批拦截：$e');
+      widget.onShowToast('下单未通过检查：$e');
     }
   }
 
   Future<void> _handleRejectIntent(QuantOrderIntent it) async {
     try {
       await widget.capital.rejectOrderIntent(it.intentId, reason: '客户端手动拒绝');
-      widget.onShowToast('已拒绝意图 ${it.symbol}');
+      widget.onShowToast('已取消交易单 ${it.symbol}');
     } catch (e) {
       widget.onShowToast('拒绝失败：$e');
     }
@@ -362,9 +362,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
   Future<void> _handleReconcileNow() async {
     try {
       final n = await widget.capital.triggerReconcile();
-      widget.onShowToast(n > 0 ? '已完成 $n 个外部侧车账户对账' : '当前仅影子账本运行，无可对账外部侧车');
+      widget.onShowToast(n > 0 ? '已核对 $n 个外部券商账户余额' : '当前仅使用模拟账户，无需核对外部余额');
     } catch (e) {
-      widget.onShowToast('对账失败：$e');
+      widget.onShowToast('核对余额失败：$e');
     }
   }
 
@@ -372,10 +372,10 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     unawaited(widget.capital.loadSymbolQuote(symbol));
     try {
       final rep = await widget.capital.queryResonance(symbol);
-      widget.onShowToast('已完成 ${rep.symbol} 多周期共振扫描 (${rep.score}/100)');
+      widget.onShowToast('已完成 ${rep.symbol} 信号检测（${rep.score}/100）');
       return rep;
     } catch (e) {
-      widget.onShowToast('共振扫描失败：$e');
+      widget.onShowToast('信号检测失败：$e');
       return QuantResonanceReport(symbol: symbol, market: widget.capital.selectedQuantMarket);
     }
   }
@@ -383,7 +383,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
   Future<void> _handleToggleMarketStrategy(String market, String strategyId, bool enabled) async {
     try {
       await widget.capital.toggleMarketStrategy(market, strategyId, enabled);
-      widget.onShowToast(enabled ? '已在 $market 并发启用策略 $strategyId' : '已在 $market 暂停策略 $strategyId');
+      widget.onShowToast(enabled ? '已在 $market 启用策略 $strategyId' : '已在 $market 停用策略 $strategyId');
     } catch (e) {
       widget.onShowToast('切换策略失败：$e');
     }
@@ -413,7 +413,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         widget.onShowToast('模拟盘已自动$sideLabel $symLabel（数量 ${created.qty}）');
         return;
       }
-      widget.onShowToast('已生成 5m TTL 审批单：$symLabel 数量 ${created.qty}');
+      widget.onShowToast('已生成 5 分钟有效的待确认交易单：$symLabel 数量 ${created.qty}');
       final alreadyHandled = widget.isIntentNotified?.call(created.intentId) ?? false;
       widget.onMarkIntentNotified?.call(created.intentId);
       if (mounted && !alreadyHandled) {
@@ -426,7 +426,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         ));
       }
     } catch (e) {
-      widget.onShowToast('风控护栏拦截：$e');
+      widget.onShowToast('未通过风险检查：$e');
     }
   }
 
@@ -439,7 +439,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         qty: qty,
         refPrice: sellPrice,
         stopLoss: 0,
-        rationale: '手动平仓提案 (${pos.symbol})',
+        rationale: '手动卖出平仓 (${pos.symbol})',
       );
       final symLabel = formatQuantSymbolLabel(created.symbol, widget.symbolNames);
       if (created.status.toUpperCase() == 'FILLED') {
@@ -447,7 +447,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         widget.onShowToast('模拟盘已自动平仓 $symLabel（数量 ${created.qty}）');
         return;
       }
-      widget.onShowToast('已生成平仓审批单：$symLabel 数量 ${created.qty}');
+      widget.onShowToast('已生成卖出确认单：$symLabel 数量 ${created.qty}');
       final alreadyHandled = widget.isIntentNotified?.call(created.intentId) ?? false;
       widget.onMarkIntentNotified?.call(created.intentId);
       if (mounted && !alreadyHandled) {
@@ -460,7 +460,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         ));
       }
     } catch (e) {
-      widget.onShowToast('平仓风控拦截：$e');
+      widget.onShowToast('卖出未通过风险检查：$e');
     }
   }
 
@@ -529,7 +529,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                cap.error ?? '正在初始化量化风控引擎…',
+                cap.error ?? '正在加载量化交易数据…',
                 style: TextStyle(color: cap.error != null ? t.danger : t.textSecondary),
                 textAlign: TextAlign.center,
               ),
@@ -607,9 +607,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 .baseCurrency,
           ),
         );
-        equityLabel = pol.dryRunOnly ? '影子账本总净值 (折算USD)' : '多账户总净值 (折算USD)';
+        equityLabel = pol.dryRunOnly ? '模拟总资产（折算美元）' : '各账户总资产（折算美元）';
         equityValue = fmtUSD(totalUsd);
-        equitySub = '${platformSnap.accounts.length} 账户影子账本 · 浮盈 ${fmtUSD(totalUnrealUsd, signed: true)}';
+        equitySub = '共 ${platformSnap.accounts.length} 个模拟账户 · 当前浮盈 ${fmtUSD(totalUnrealUsd, signed: true)}';
         if (totalUnrealUsd != 0) equityColor = capitalFlowColor(totalUnrealUsd, context);
       }
     }
@@ -642,29 +642,29 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 final losses = useSidecar ? pf.lossCount : (snap?.lossTrades ?? 0);
                 final wr = useSidecar ? pf.winRatePct : (snap?.winRatePct ?? 0);
                 return CapitalKpiTile(
-                  label: '胜率 / 已平仓笔数',
-                  value: totalClosed > 0 ? '${wr.toStringAsFixed(1)}%' : '暂无已平仓',
-                  sub: '$wins 胜 / $losses 负 ($totalClosed 笔)',
+                  label: '历史胜率',
+                  value: totalClosed > 0 ? '${wr.toStringAsFixed(1)}%' : '暂无已完成交易',
+                  sub: '$wins 胜 / $losses 负 · 共 $totalClosed 笔',
                 );
               }),
             ),
             SizedBox(
               width: w,
               child: CapitalKpiTile(
-                label: '风控护栏 (单笔/最大仓位)',
-                value: '${pol.maxOpenTrades} 仓 · \$${pol.maxStakeUsd.toStringAsFixed(0)}',
-                sub: '日亏熔断 ${pol.maxDailyLossPct.toStringAsFixed(1)}% · 回撤 ${pol.maxDrawdownPct.toStringAsFixed(1)}%',
+                label: '仓位与亏损上限',
+                value: '${pol.maxOpenTrades} 只 · \$${pol.maxStakeUsd.toStringAsFixed(0)}',
+                sub: '单日最多亏 ${pol.maxDailyLossPct.toStringAsFixed(1)}% · 总回撤超 ${pol.maxDrawdownPct.toStringAsFixed(1)}% 暂停',
               ),
             ),
             SizedBox(
               width: w,
               child: CapitalKpiTile(
-                label: 'Sidecar / 一手信号候选',
-                value: data.sidecarConnected ? '在线 (${data.openTrades.length} 持仓)' : '信号雷达模式',
+                label: '实时机会监测',
+                value: data.sidecarConnected ? '自动引擎在线 (${data.openTrades.length} 持仓)' : '信号监测中',
                 valueColor: pol.killSwitchActive
                     ? t.danger
                     : (data.sidecarConnected ? t.green : t.amber),
-                sub: '${data.signals.length} 个实时多空异动标的',
+                sub: '当前发现 ${data.signals.length} 个异动标的',
               ),
             ),
           ],
@@ -848,7 +848,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
     Widget wrapMarketSwitch(Widget child) => AnimatedSwitcher(
           duration: switchDur,
           switchInCurve: switchCurve,
-          switchOutCurve: Curves.easeOut,
+          switchOutCurve: switchCurve,
           layoutBuilder: (currentChild, previousChildren) => Stack(
             alignment: Alignment.topCenter,
             children: [
@@ -1051,22 +1051,22 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             ? t.green
             : (isStopped ? t.amber : t.textTertiary));
     final String engineLabel = pol.killSwitchActive
-        ? '已熔断 (Kill-Switch)'
+        ? '已全部暂停'
         : (isRunning
-            ? 'RUNNING 运行中'
+            ? '自动运行中'
             : (hasOnlineConnector
-                ? 'ONLINE · ${onlineBrokers.join("/")}'
-                : (isStopped ? 'STOPPED 已暂停' : 'OFFLINE 未连接')));
+                ? '已连接 · ${onlineBrokers.join("/")}'
+                : (isStopped ? '已暂停' : '模拟运行中')));
 
     final activeStratLabel = data.strategyRunning.isNotEmpty ? data.strategyRunning : pol.activeStrategy;
     final tfPart = data.timeframe.isNotEmpty ? ' · ${data.timeframe}' : '';
-    final hbPart = data.lastHeartbeat.isNotEmpty ? ' · 心跳 ${data.lastHeartbeat}' : '';
+    final hbPart = data.lastHeartbeat.isNotEmpty ? ' · 上次响应 ${data.lastHeartbeat}' : '';
     final pollPart = widget.capital.lastQuantSyncAt != null ? ' · 刷新 ${_fmtSyncClock(widget.capital.lastQuantSyncAt)}' : '';
     final scCfg = data.sidecarConfig;
     final hasCriticalDryRunConflict = data.sidecarConnected && pol.dryRunOnly && scCfg != null && !scCfg.dryRun;
     final sidecarModeLabel = data.sidecarConnected && scCfg != null
-        ? (scCfg.dryRun ? 'Freqtrade 独立侧车 · 实际: 模拟盘' : 'Freqtrade 独立侧车 · 实际: 实盘！')
-        : (pol.dryRunOnly ? 'Paper 模拟盘默认模式' : '实盘模式（严密风控）');
+        ? (scCfg.dryRun ? '自动交易引擎 · 仅模拟交易' : '自动交易引擎 · 当前为实盘！')
+        : (pol.dryRunOnly ? '仅模拟交易（不动用真钱）' : '实盘交易（受限）');
     final modeBg = hasCriticalDryRunConflict
         ? t.danger.withValues(alpha: 0.14)
         : (data.sidecarConnected && scCfg != null
@@ -1148,14 +1148,14 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 variant: pol.killSwitchActive ? WinButtonVariant.standard : WinButtonVariant.danger,
                 height: 28,
                 icon: pol.killSwitchActive ? Icons.play_circle_outline_rounded : Icons.emergency_rounded,
-                label: pol.killSwitchActive ? '解除熔断' : '紧急熔断 Kill-Switch',
+                label: pol.killSwitchActive ? '恢复交易' : '一键暂停全部交易',
                 onPressed: busy ? null : () => _confirmKillSwitch(pol),
               ),
               WinButton(
                 variant: WinButtonVariant.standard,
                 height: 28,
                 icon: Icons.tune_rounded,
-                label: '风控护栏',
+                label: '风险限制',
                 onPressed: busy
                     ? null
                     : () => widget.onOpenQuantSettings != null
@@ -1166,7 +1166,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 variant: WinButtonVariant.standard,
                 height: 28,
                 icon: Icons.cable_rounded,
-                label: '通道配置',
+                label: '券商连接',
                 onPressed: busy
                     ? null
                     : () => widget.onOpenQuantSettings != null
@@ -1209,7 +1209,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    '风控期望与 Sidecar 实际生效配置存在差异：${data.policyMismatches.join('；')}（切换侧车策略需在 Freqtrade 配置中重载）',
+                    '当前设置与实际运行的加密交易引擎不一致：${data.policyMismatches.join('；')}（切换策略需在交易服务中重新加载）',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: t.wMedium,
@@ -1221,7 +1221,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                     WinButton(
                       variant: WinButtonVariant.subtle,
                       height: 24,
-                      label: '对齐侧车策略',
+                      label: '同步当前策略名',
                       onPressed: busy
                           ? null
                           : () async {
@@ -1229,9 +1229,9 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                                 await widget.capital.saveQuantRisk(
                                   pol.copyWith(activeStrategy: data.strategyRunning),
                                 );
-                                widget.onShowToast('已对齐本地期望策略至 ${data.strategyRunning}');
+                                widget.onShowToast('已同步策略名称至 ${data.strategyRunning}');
                               } catch (e) {
-                                widget.onShowToast('对齐失败：$e');
+                                widget.onShowToast('同步失败：$e');
                               }
                             },
                     ),
@@ -1254,7 +1254,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             children: [
               Expanded(
                 child: Text(
-                  '量化多空信号雷达 (OKX + Hyperliquid 实时驱动)',
+                  '加密市场异动信号',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: t.wSemiBold,
@@ -1344,7 +1344,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             children: [
               Expanded(
                 child: Text(
-                  'Freqtrade Sidecar 实时持仓与扫描池',
+                  '加密自动交易持仓与监控币种',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: t.wSemiBold,
@@ -1353,7 +1353,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                   ),
                 ),
               ),
-              if (data.whitelist.isNotEmpty) CapitalBadge(text: '${data.whitelist.length} 个永续对'),
+              if (data.whitelist.isNotEmpty) CapitalBadge(text: '${data.whitelist.length} 个监控币种'),
             ],
           ),
           const SizedBox(height: 8),
@@ -1367,16 +1367,16 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
               ),
               child: Text(
                 data.sidecarConfigured
-                    ? '已配置 Sidecar，当前未连接 (${data.sidecarError.isNotEmpty ? data.sidecarError : data.sidecarState})。请检查本机 127.0.0.1:8080 服务状态。'
-                    : 'Sidecar 尚未接入（未设置 QUANT_FREQTRADE_URL）。当前处于纯信号雷达 + 策略目录预览模式；可按仓库 deploy/freqtrade/README.md 一键启动 Dry-Run 纸上模拟交易引擎。',
+                    ? '已配置加密自动交易服务，当前暂时无法连接（${data.sidecarError.isNotEmpty ? data.sidecarError : data.sidecarState}）。请检查服务是否已启动。'
+                    : '尚未连接外部加密自动交易服务，当前仅监测异动信号并展示策略说明。需要模拟自动交易时，可在设置页「券商与交易所连接」中接入。',
                 style: TextStyle(fontSize: 12, height: 1.5, color: t.textSecondary),
               ),
             )
           else if (data.openTrades.isEmpty)
             Text(
               data.sidecarState == 'stopped'
-                  ? 'Sidecar 已暂停交易（stopped），不再扫描新开仓信号。'
-                  : 'Sidecar 运行中（每 ${data.timeframe.isNotEmpty ? data.timeframe : '1h'} 整点扫描突破信号），当前空仓严格观望中。',
+                  ? '加密自动交易已暂停，目前不再寻找新买入机会。'
+                  : '加密自动交易运行中（每 ${data.timeframe.isNotEmpty ? data.timeframe : '1小时'} 检查一次行情），当前空仓等待机会。',
               style: TextStyle(fontSize: 12.5, color: t.textSecondary),
             )
           else
@@ -1443,7 +1443,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             children: [
               Expanded(
                 child: Text(
-                  '历史模拟成交明细',
+                  '已完成交易记录',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: t.wSemiBold,
@@ -1519,7 +1519,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
             children: [
               Expanded(
                 child: Text(
-                  '后台实时运行日志 (每15秒自动刷新)',
+                  '后台运行记录（每 15 秒刷新）',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: t.wSemiBold,
@@ -1535,7 +1535,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
           const SizedBox(height: 8),
           if (data.recentLogs.isEmpty)
             Text(
-              '暂无 Sidecar 运行日志（连接 Freqtrade 后每分钟写入一次 Worker 心跳与交易扫描记录）。',
+              '暂无后台运行记录（连接自动交易服务后会自动记录运行状态）。',
               style: TextStyle(fontSize: 12, color: t.textSecondary),
             )
           else
@@ -1595,7 +1595,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'GitHub 精选量化策略库 (Paper 回测/Dry-Run 模板)',
+            '可选策略模板',
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: t.wSemiBold,
@@ -1770,25 +1770,31 @@ class _RiskEditorFormState extends State<_RiskEditorForm> {
           children: [
             Expanded(
               child: Text(
-                '强制 Dry-Run 模拟盘（关闭需谨慎）',
+                '仅模拟交易（关闭后可能动用真钱）',
                 style: TextStyle(fontSize: 13, fontWeight: t.wMedium, fontVariations: t.varMedium, color: t.textPrimary),
               ),
             ),
-            Switch.adaptive(
-              value: _dryRun,
-              activeTrackColor: t.accent,
-              onChanged: (v) => setState(() => _dryRun = v),
-            ),
+            if (widget.isDesktop)
+              WinToggleSwitch(
+                value: _dryRun,
+                onChanged: (v) => setState(() => _dryRun = v),
+              )
+            else
+              Switch.adaptive(
+                value: _dryRun,
+                activeTrackColor: t.accent,
+                onChanged: (v) => setState(() => _dryRun = v),
+              ),
           ],
         ),
         const SizedBox(height: 10),
-        _labeledInput(context, '最大同时持仓数 (1-10)', _maxTradesCtrl),
+        _labeledInput(context, '最多同时持有几只 (1-10)', _maxTradesCtrl),
         const SizedBox(height: 10),
-        _labeledInput(context, '单笔最大保证金 (USD)', _maxStakeCtrl),
+        _labeledInput(context, '单笔最多投入 (美元)', _maxStakeCtrl),
         const SizedBox(height: 10),
-        _labeledInput(context, '单日最大止损 (%)', _dailyLossCtrl),
+        _labeledInput(context, '单日最多亏损 (%)', _dailyLossCtrl),
         const SizedBox(height: 10),
-        _labeledInput(context, '账户最大回撤熔断 (%)', _drawdownCtrl),
+        _labeledInput(context, '总回撤暂停线 (%)', _drawdownCtrl),
         const SizedBox(height: 16),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
@@ -1802,7 +1808,7 @@ class _RiskEditorFormState extends State<_RiskEditorForm> {
               const SizedBox(width: 8),
               WinButton(
                 variant: WinButtonVariant.accent,
-                label: _saving ? '保存中…' : '保存风控规则',
+                label: _saving ? '保存中…' : '保存上限设置',
                 onPressed: _saving ? null : _submit,
               ),
             ] else ...[
@@ -1813,7 +1819,7 @@ class _RiskEditorFormState extends State<_RiskEditorForm> {
               const SizedBox(width: 8),
               FilledButton(
                 onPressed: _saving ? null : _submit,
-                child: Text(_saving ? '保存中…' : '保存风控规则'),
+                child: Text(_saving ? '保存中…' : '保存上限设置'),
               ),
             ],
           ],
@@ -1853,7 +1859,7 @@ class _RiskEditorDialog extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                '量化风控护栏设置',
+                '风险控制上限',
                 style: TextStyle(fontSize: 16, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
               ),
               const SizedBox(height: 12),
@@ -1895,7 +1901,7 @@ class _RiskEditorSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(
-              '量化风控护栏设置',
+              '风险控制上限',
               style: TextStyle(fontSize: 17, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary),
             ),
             const SizedBox(height: 12),
