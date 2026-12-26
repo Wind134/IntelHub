@@ -27,7 +27,7 @@ Future<void> showQuantIntentApprovalPopup({
   if (intent.status.toUpperCase() != 'PENDING') return;
   if (_activeApprovalIntentId == intent.intentId) return;
   if (_activeApprovalIntentId != null) {
-    onShowToast('新增待审批下单：${intent.symbol}，请稍后在量化页处理');
+    onShowToast('新增待确认交易单：${intent.symbol}，请稍后在量化页处理');
     return;
   }
 
@@ -165,7 +165,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
       if (!mounted) return;
       _safePop();
       widget.onShowToast(
-        '已批准并执行：${widget.intent.symbol} ${widget.intent.side} ${widget.intent.qty}',
+        '已确认下单：${widget.intent.symbol} ${widget.intent.side} ${widget.intent.qty}',
       );
     } catch (e) {
       if (!mounted) return;
@@ -185,11 +185,11 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
     try {
       await widget.capital.rejectOrderIntent(
         widget.intent.intentId,
-        reason: '客户端弹窗手动拒绝',
+        reason: '客户端弹窗手动取消',
       );
       if (!mounted) return;
       _safePop();
-      widget.onShowToast('已拒绝下单意图：${widget.intent.symbol}');
+      widget.onShowToast('已取消交易单：${widget.intent.symbol}');
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -260,7 +260,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                '待人工审批下单',
+                '确认交易单',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: t.wSemiBold,
@@ -271,7 +271,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
               ),
             ),
             CapitalBadge(
-              text: expired ? 'TTL 已过期' : '剩余 ${_formatCountdown(remSec)}',
+              text: expired ? '已超时失效' : '剩余 ${_formatCountdown(remSec)}',
               bg: (expired ? t.danger : t.amber).withValues(alpha: 0.14),
               fg: expired ? t.danger : t.amber,
             ),
@@ -289,7 +289,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
               fg: sideColor,
             ),
             CapitalBadge(
-              text: isReal ? '实盘 · REAL' : '模拟 · ${it.expectedTrdEnv}',
+              text: isReal ? '实盘' : '模拟',
               bg: (isReal ? t.danger : t.accent).withValues(alpha: 0.12),
               fg: isReal ? t.danger : t.accent,
             ),
@@ -338,7 +338,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
                     width: twoColWidth,
                     child: _metricCell(
                       t,
-                      '硬止损',
+                      '止损价',
                       it.stopLoss.toStringAsFixed(2),
                       valueColor: t.danger,
                     ),
@@ -349,7 +349,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
                 ),
                 SizedBox(
                   width: twoColWidth,
-                  child: _metricCell(t, '滑点护栏', '${it.maxSlippagePct.toStringAsFixed(1)}%'),
+                  child: _metricCell(t, '最大价差', '${it.maxSlippagePct.toStringAsFixed(1)}%'),
                 ),
               ],
             );
@@ -428,12 +428,12 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
               ),
               WinButton(
                 variant: WinButtonVariant.danger,
-                label: '拒绝',
+                label: '取消',
                 onPressed: _submitting ? null : _reject,
               ),
               WinButton(
                 variant: WinButtonVariant.accent,
-                label: _submitting ? '提交中…' : (expired ? '已过期' : '立即批准下单'),
+                label: _submitting ? '提交中…' : (expired ? '已超时失效' : '确认下单'),
                 onPressed: (_submitting || expired) ? null : _approve,
               ),
             ],
@@ -449,7 +449,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
                     side: BorderSide(color: t.danger.withValues(alpha: 0.45)),
                     padding: const EdgeInsets.symmetric(vertical: 12),
                   ),
-                  child: const Text('拒绝'),
+                  child: const Text('取消'),
                 ),
               ),
               const SizedBox(width: 10),
@@ -467,7 +467,7 @@ class _QuantApprovalPopupBodyState extends State<_QuantApprovalPopupBody> {
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                         )
-                      : Text(expired ? '已过期' : '立即批准下单'),
+                      : Text(expired ? '已超时失效' : '确认下单'),
                 ),
               ),
             ],

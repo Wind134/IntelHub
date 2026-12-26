@@ -12,7 +12,7 @@ import '../state/workspace_store.dart';
 import 'quant_connectors_dialog.dart';
 import 'symbol_lookup_input_card.dart';
 
-/// Unified Quant Trading Settings section embedded into SettingsView (desktop 2-col / mobile 1-col).
+/// Unified Quant settings section matching SettingsView controls, copy, and motion standards.
 class QuantSettingsSection extends StatefulWidget {
   const QuantSettingsSection({
     super.key,
@@ -96,28 +96,99 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
 
   Future<void> _confirmToggleDryRun(QuantRiskPolicy pol, bool nextDryRun) async {
     if (nextDryRun) {
-      await _updatePolicy(pol.copyWith(dryRunOnly: true), '已开启仅模拟盘总锁 (Dry-Run Only)');
+      await _updatePolicy(pol.copyWith(dryRunOnly: true), '已开启仅模拟交易（禁止真钱下单）');
       return;
     }
-    final ok = await showIntelDialog<bool>(
-      context: context,
-      isDesktop: widget.isDesktop,
-      barrierColor: Colors.black.withValues(alpha: 0.36),
-      builder: (ctx) => AlertDialog(
-        title: const Text('关闭仅模拟盘总锁？'),
-        content: const Text('关闭后若接入了实盘通道，系统将允许提交实盘意图（仍受单笔风控与实盘人工审批锁保护）。请确认已核验账户与风控参数。'),
+    final t = context.intelTokens;
+    const title = '关闭仅模拟交易保护？';
+    const body = '关闭后，如果已连接实盘券商账户，系统将允许提交真实买卖订单（仍受单笔金额限制和手动确认保护）。请先确认账户与风险上限设置无误。';
+    bool? ok;
+    if (widget.isDesktop) {
+      ok = await showWinContentDialog<bool>(
+        context: context,
+        title: title,
+        maxWidth: 430,
+        content: Text(
+          body,
+          style: TextStyle(fontSize: 13.5, height: 1.5, color: t.textSecondary),
+        ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认关闭')),
+          WinButton(
+            variant: WinButtonVariant.subtle,
+            label: '取消',
+            onPressed: () => Navigator.of(context).pop(false),
+          ),
+          WinButton(
+            variant: WinButtonVariant.danger,
+            label: '确认关闭',
+            onPressed: () => Navigator.of(context).pop(true),
+          ),
         ],
-      ),
-    );
+      );
+    } else {
+      ok = await showIntelBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        builder: (ctx) => Container(
+          decoration: BoxDecoration(
+            color: t.layerBg,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(t.sheetRadius)),
+            border: Border(top: BorderSide(color: t.borderSubtle)),
+          ),
+          padding: EdgeInsets.fromLTRB(
+            20,
+            12,
+            20,
+            MediaQuery.paddingOf(ctx).bottom + 18,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 14),
+                  decoration: BoxDecoration(color: t.borderStrong, borderRadius: BorderRadius.circular(999)),
+                ),
+              ),
+              Text(title, style: TextStyle(fontSize: 16.5, fontWeight: t.wSemiBold, fontVariations: t.varSemiBold, color: t.textPrimary)),
+              const SizedBox(height: 10),
+              Text(body, style: TextStyle(fontSize: 13.5, height: 1.5, color: t.textSecondary)),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.of(ctx).pop(false),
+                      child: const Text('取消'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(backgroundColor: t.danger),
+                      onPressed: () => Navigator.of(ctx).pop(true),
+                      child: const Text('确认关闭'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (ok == true && mounted) {
-      await _updatePolicy(pol.copyWith(dryRunOnly: false), '已关闭仅模拟盘总锁，请谨慎操作');
+      await _updatePolicy(pol.copyWith(dryRunOnly: false), '已关闭仅模拟交易保护，请谨慎操作');
     }
   }
 
-  Future<void> _saveGuardrails(QuantRiskPolicy pol) async {
+  Future<void> _saveRiskLimits(QuantRiskPolicy pol) async {
     final next = pol.copyWith(
       maxOpenTrades: int.tryParse(_maxTradesCtrl.text.trim()) ?? pol.maxOpenTrades,
       maxStakeUsd: double.tryParse(_maxStakeCtrl.text.trim()) ?? pol.maxStakeUsd,
@@ -125,7 +196,22 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
       maxDrawdownPct: double.tryParse(_maxDrawdownCtrl.text.trim()) ?? pol.maxDrawdownPct,
       activeStrategy: _strategyCtrl.text.trim().isNotEmpty ? _strategyCtrl.text.trim() : pol.activeStrategy,
     );
-    await _updatePolicy(next, '全局风控护栏参数已保存');
+    await _updatePolicy(next, '风险控制上限已保存');
+  }
+
+  Widget _sectionHeading(IntelDesignTokens t, String title) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        title,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: t.wSemiBold,
+          fontVariations: t.varSemiBold,
+          color: t.textPrimary,
+        ),
+      ),
+    );
   }
 
   Widget _card(IntelDesignTokens t, {required String title, required IconData icon, required Widget child}) {
@@ -133,7 +219,7 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: t.cardBg,
-        borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 14),
+        borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 16),
         border: Border.all(color: t.borderSubtle),
       ),
       child: Material(
@@ -166,6 +252,78 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
     );
   }
 
+  Widget _toggleRow({
+    required IconData icon,
+    required String title,
+    required String description,
+    required bool value,
+    required ValueChanged<bool>? onChanged,
+  }) {
+    if (widget.isDesktop) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: WinSettingsRowCard(
+          icon: icon,
+          title: title,
+          description: description,
+          trailing: IgnorePointer(
+            ignoring: onChanged == null,
+            child: Opacity(
+              opacity: onChanged == null ? 0.5 : 1.0,
+              child: WinToggleSwitch(
+                value: value,
+                reducedMotion: widget.store.reducedMotion,
+                onChanged: (v) {
+                  if (onChanged != null) onChanged(v);
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return SwitchListTile.adaptive(
+      contentPadding: EdgeInsets.zero,
+      title: Text(title, style: const TextStyle(fontSize: 13.5)),
+      subtitle: Text(description, style: const TextStyle(fontSize: 12)),
+      value: value,
+      onChanged: onChanged == null
+          ? null
+          : (v) {
+              IntelHaptics.selection();
+              onChanged(v);
+            },
+    );
+  }
+
+  Widget _labeledInput(IntelDesignTokens t, String label, TextEditingController ctrl, {double width = 150}) {
+    if (widget.isDesktop) {
+      return SizedBox(
+        width: width,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+            const SizedBox(height: 4),
+            WinTextBox(controller: ctrl, height: 32, placeholder: label),
+          ],
+        ),
+      );
+    }
+    return SizedBox(
+      width: width,
+      child: TextField(
+        controller: ctrl,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(
+          isDense: true,
+          labelText: label,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.intelTokens;
@@ -183,137 +341,126 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
           watchByMkt.putIfAbsent(it.market.toUpperCase(), () => []).add(it);
         }
 
-        final execCard = _card(
-          t,
-          title: '交易执行模式',
-          icon: Icons.bolt_rounded,
-          child: Column(
-            children: [
-              if (!polReady)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          widget.capital.error ?? '正在加载服务端风控策略，加载完成前暂禁修改',
-                          style: TextStyle(fontSize: 11.5, color: t.textSecondary),
-                        ),
-                      ),
-                    ],
+        final execRows = [
+          if (!polReady)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.capital.error ?? '正在读取当前交易设置，完成后即可修改',
+                      style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                    ),
                   ),
-                ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('模拟盘自动执行', style: TextStyle(fontSize: 13)),
-                subtitle: const Text('模拟盘/Paper 策略信号直接自动成交，不弹人工审批', style: TextStyle(fontSize: 11.5)),
-                value: pol.paperAutoExecute,
-                onChanged: controlsDisabled
-                    ? null
-                    : (v) => _updatePolicy(
-                          pol.copyWith(paperAutoExecute: v),
-                          v ? '已开启模拟盘自动执行' : '已切换模拟盘为人工审批',
-                        ),
+                ],
               ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('硬止损自动执行', style: TextStyle(fontSize: 13)),
-                subtitle: const Text('触及硬止损自动平仓，防止 TTL 过期扛单死锁', style: TextStyle(fontSize: 11.5)),
-                value: pol.autoExecuteEmergencyStop,
-                onChanged: controlsDisabled
-                    ? null
-                    : (v) => _updatePolicy(
-                          pol.copyWith(autoExecuteEmergencyStop: v),
-                          v ? '已开启硬止损自动执行' : '已关闭硬止损自动执行',
-                        ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('实盘人工审批确认', style: TextStyle(fontSize: 13)),
-                subtitle: const Text('实盘 (REAL) 普通开平仓必须走 5 分钟 TTL 人工审批', style: TextStyle(fontSize: 11.5)),
-                value: pol.realRequireApproval,
-                onChanged: controlsDisabled
-                    ? null
-                    : (v) => _updatePolicy(
-                          pol.copyWith(realRequireApproval: v),
-                          v ? '已开启实盘人工审批保护' : '已关闭实盘人工审批',
-                        ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('仅模拟盘总锁 (Dry-Run Only)', style: TextStyle(fontSize: 13)),
-                subtitle: const Text('开启时全局禁止任何实盘下单', style: TextStyle(fontSize: 11.5)),
-                value: pol.dryRunOnly,
-                onChanged: controlsDisabled ? null : (v) => _confirmToggleDryRun(pol, v),
-              ),
-            ],
+            ),
+          _toggleRow(
+            icon: Icons.bolt_rounded,
+            title: '模拟盘自动下单',
+            description: '模拟账户触发信号后直接记账成交，不用每次手动确认',
+            value: pol.paperAutoExecute,
+            onChanged: controlsDisabled
+                ? null
+                : (v) => _updatePolicy(
+                      pol.copyWith(paperAutoExecute: v),
+                      v ? '已开启模拟盘自动下单' : '已改为模拟盘需手动确认',
+                    ),
           ),
-        );
+          _toggleRow(
+            icon: Icons.shield_outlined,
+            title: '触发止损时自动卖出',
+            description: '价格跌破止损线时立即自动卖出，避免来不及确认扩大亏损',
+            value: pol.autoExecuteEmergencyStop,
+            onChanged: controlsDisabled
+                ? null
+                : (v) => _updatePolicy(
+                      pol.copyWith(autoExecuteEmergencyStop: v),
+                      v ? '已开启止损自动卖出' : '已关闭止损自动卖出',
+                    ),
+          ),
+          _toggleRow(
+            icon: Icons.fact_check_outlined,
+            title: '实盘下单前需手动确认',
+            description: '真钱账户的买卖单必须经你确认（5 分钟内有效）才会提交',
+            value: pol.realRequireApproval,
+            onChanged: controlsDisabled
+                ? null
+                : (v) => _updatePolicy(
+                      pol.copyWith(realRequireApproval: v),
+                      v ? '已开启实盘手动确认保护' : '已关闭实盘手动确认保护',
+                    ),
+          ),
+          _toggleRow(
+            icon: Icons.lock_outline_rounded,
+            title: '仅模拟交易（禁止真钱下单）',
+            description: '开启后所有市场都只能模拟记账，绝不会动用真实资金',
+            value: pol.dryRunOnly,
+            onChanged: controlsDisabled ? null : (v) => _confirmToggleDryRun(pol, v),
+          ),
+        ];
+
+        final execCard = widget.isDesktop
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _sectionHeading(t, '下单方式'),
+                  ...execRows,
+                ],
+              )
+            : _card(
+                t,
+                title: '下单方式',
+                icon: Icons.bolt_rounded,
+                child: Column(children: execRows),
+              );
 
         final riskCard = _card(
           t,
-          title: '全局风控护栏参数',
+          title: '风险控制上限',
           icon: Icons.shield_outlined,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Wrap(
-                spacing: 8,
-                runSpacing: 8,
+                spacing: 10,
+                runSpacing: 10,
                 children: [
-                  SizedBox(
-                    width: 140,
-                    child: TextField(
-                      controller: _maxTradesCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(isDense: true, labelText: '最大同时持仓', border: OutlineInputBorder()),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 140,
-                    child: TextField(
-                      controller: _maxStakeCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(isDense: true, labelText: '单笔最大仓位(USD)', border: OutlineInputBorder()),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 140,
-                    child: TextField(
-                      controller: _maxDailyLossCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(isDense: true, labelText: '单日最大亏损(%)', border: OutlineInputBorder()),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 140,
-                    child: TextField(
-                      controller: _maxDrawdownCtrl,
-                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                      decoration: const InputDecoration(isDense: true, labelText: '最大回撤熔断(%)', border: OutlineInputBorder()),
-                    ),
-                  ),
+                  _labeledInput(t, '最多同时持有几只', _maxTradesCtrl, width: widget.isDesktop ? 148 : 140),
+                  _labeledInput(t, '单笔最多投入(美元)', _maxStakeCtrl, width: widget.isDesktop ? 148 : 140),
+                  _labeledInput(t, '单日最多亏损(%)', _maxDailyLossCtrl, width: widget.isDesktop ? 148 : 140),
+                  _labeledInput(t, '总回撤暂停线(%)', _maxDrawdownCtrl, width: widget.isDesktop ? 148 : 140),
                 ],
               ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _strategyCtrl,
-                decoration: const InputDecoration(isDense: true, labelText: 'Freqtrade 目标策略名', border: OutlineInputBorder()),
-              ),
               const SizedBox(height: 10),
+              if (widget.isDesktop) ...[
+                Text('默认加密策略名称', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                const SizedBox(height: 4),
+                WinTextBox(controller: _strategyCtrl, height: 32, placeholder: '默认加密策略名称'),
+              ] else
+                TextField(
+                  controller: _strategyCtrl,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: '默认加密策略名称',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              const SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerRight,
                 child: widget.isDesktop
                     ? WinButton(
                         variant: WinButtonVariant.accent,
-                        label: _savingRisk ? '保存中…' : '保存风控参数',
-                        onPressed: controlsDisabled ? null : () => _saveGuardrails(pol),
+                        label: _savingRisk ? '保存中…' : '保存上限设置',
+                        onPressed: controlsDisabled ? null : () => _saveRiskLimits(pol),
                       )
                     : FilledButton(
-                        onPressed: controlsDisabled ? null : () => _saveGuardrails(pol),
-                        child: Text(_savingRisk ? '保存中…' : '保存风控参数'),
+                        onPressed: controlsDisabled ? null : () => _saveRiskLimits(pol),
+                        child: Text(_savingRisk ? '保存中…' : '保存上限设置'),
                       ),
               ),
             ],
@@ -322,14 +469,14 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
 
         final watchlistCard = _card(
           t,
-          title: '自选关注标的（代码实时核验）',
+          title: '自选关注标的',
           icon: Icons.star_outline_rounded,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                '添加后自动同步至后台行情预热、量化策略扫描、量化工作台快捷栏及个股公告推送。',
-                style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                '添加后会自动同步到后台行情监测、策略扫描、快捷栏及公告提醒。',
+                style: TextStyle(fontSize: 12, color: t.textSecondary),
               ),
               const SizedBox(height: 10),
               SymbolLookupInputCard(
@@ -390,11 +537,12 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
 
         final connectorsCard = _card(
           t,
-          title: '执行与行情通道配置',
+          title: '券商与交易所连接',
           icon: Icons.cable_rounded,
           child: QuantConnectorsDialog(
             embedded: true,
             isDesktop: widget.isDesktop,
+            reducedMotion: widget.store.reducedMotion,
             initialConnectors: widget.capital.quantConnectors,
             onSave: widget.capital.saveQuantConnector,
             onTest: (broker, body) => widget.capital.testQuantConnector(broker, body: body),
@@ -402,60 +550,58 @@ class _QuantSettingsSectionState extends State<QuantSettingsSection> {
           ),
         );
 
-        final notifCard = _card(
-          t,
-          title: '量化通知与弹窗偏好',
-          icon: Icons.notifications_active_outlined,
-          child: Column(
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('模拟盘自动成交通知', style: TextStyle(fontSize: 13)),
-                subtitle: const Text('仅弹出轻量 Toast 提示，不弹窗阻塞', style: TextStyle(fontSize: 11.5)),
-                value: widget.store.quantNotifyPaperAutoFill,
-                onChanged: (v) => widget.store.setQuantNotificationPrefs(paperAutoFill: v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('待审批意图端内强弹窗', style: TextStyle(fontSize: 13)),
-                subtitle: const Text('仅针对需要人工审批的 PENDING 意图弹出', style: TextStyle(fontSize: 11.5)),
-                value: widget.store.quantPopupPendingApproval,
-                onChanged: (v) => widget.store.setQuantNotificationPrefs(popupPendingApproval: v),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('对账偏差与熔断推送', style: TextStyle(fontSize: 13)),
-                subtitle: const Text('账户对账异常冻结或触发复盘时即时提醒', style: TextStyle(fontSize: 11.5)),
-                value: widget.store.quantNotifyReconcileAlerts,
-                onChanged: (v) => widget.store.setQuantNotificationPrefs(reconcileAlerts: v),
-              ),
-            ],
+        final notifRows = [
+          _toggleRow(
+            icon: Icons.check_circle_outline_rounded,
+            title: '模拟成交提示',
+            description: '模拟盘自动成交后仅弹出顶部轻提示，不打断当前浏览',
+            value: widget.store.quantNotifyPaperAutoFill,
+            onChanged: (v) => widget.store.setQuantNotificationPrefs(paperAutoFill: v),
           ),
-        );
+          _toggleRow(
+            icon: Icons.notifications_active_outlined,
+            title: '待确认交易单弹窗提醒',
+            description: '出现需要你手动确认的交易单时弹出确认窗口',
+            value: widget.store.quantPopupPendingApproval,
+            onChanged: (v) => widget.store.setQuantNotificationPrefs(popupPendingApproval: v),
+          ),
+          _toggleRow(
+            icon: Icons.warning_amber_rounded,
+            title: '余额异常与暂停提醒',
+            description: '账户余额核对不一致或自动暂停买入时即时提醒',
+            value: widget.store.quantNotifyReconcileAlerts,
+            onChanged: (v) => widget.store.setQuantNotificationPrefs(reconcileAlerts: v),
+          ),
+        ];
+
+        final notifCard = widget.isDesktop
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _sectionHeading(t, '交易提醒偏好'),
+                  ...notifRows,
+                ],
+              )
+            : _card(
+                t,
+                title: '交易提醒偏好',
+                icon: Icons.notifications_active_outlined,
+                child: Column(children: notifRows),
+              );
 
         if (widget.isDesktop) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(child: execCard),
-                  const SizedBox(width: 12),
-                  Expanded(child: riskCard),
-                ],
-              ),
-              const SizedBox(height: 12),
+              execCard,
+              const SizedBox(height: 18),
+              riskCard,
+              const SizedBox(height: 14),
               watchlistCard,
-              const SizedBox(height: 12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(flex: 3, child: connectorsCard),
-                  const SizedBox(width: 12),
-                  Expanded(flex: 2, child: notifCard),
-                ],
-              ),
+              const SizedBox(height: 14),
+              connectorsCard,
+              const SizedBox(height: 18),
+              notifCard,
             ],
           );
         }

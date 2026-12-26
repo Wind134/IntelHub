@@ -520,7 +520,7 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                 border: Border.all(color: t.borderSubtle),
               ),
               child: Text(
-                widget.loading ? '正在拉取历史与实时 K 线…' : '当前标的暂无 K 线样本（请检查对应采集侧车或切换示例标的）',
+                widget.loading ? '正在拉取历史与实时 K 线…' : '当前标的暂无 K 线数据（请稍后刷新或切换其他标的）',
                 style: TextStyle(fontSize: 12, color: t.textSecondary),
                 textAlign: TextAlign.center,
               ),
@@ -656,7 +656,7 @@ class _SymbolMarketQuoteCardState extends State<SymbolMarketQuoteCard> {
                         return AnimatedSwitcher(
                           duration: pillDur,
                           switchInCurve: pillCurve,
-                          switchOutCurve: Curves.easeOut,
+                          switchOutCurve: pillCurve,
                           transitionBuilder: (w, anim) {
                             if (pillDur == Duration.zero) return w;
                             return FadeTransition(

@@ -232,7 +232,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('10.00K (Paper)'), findsNothing);
-    expect(find.textContaining('1 账户影子账本'), findsOneWidget);
+    expect(find.textContaining('共 1 个模拟账户'), findsOneWidget);
     expect(find.textContaining('12.3K'), findsOneWidget);
     cap.dispose();
   });

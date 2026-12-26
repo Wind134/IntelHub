@@ -144,11 +144,10 @@ void main() {
     );
 
     expect(find.text('剩余 03:05'), findsOneWidget);
-    expect(find.text('TTL 已过期'), findsOneWidget);
-    expect(find.text('批准下单'), findsOneWidget);
-    expect(find.text('已过期'), findsOneWidget);
+    expect(find.text('已超时失效'), findsNWidgets(2));
+    expect(find.text('确认下单'), findsOneWidget);
 
-    await tester.tap(find.text('批准下单'));
+    await tester.tap(find.text('确认下单'));
     await tester.pump();
     expect(approved?.intentId, 'INT-LIVE');
   });
@@ -228,9 +227,9 @@ void main() {
         ),
       ),
     );
-    expect(find.text('A 股量化 (CN-Edge + 影子账本)'), findsOneWidget);
-    expect(find.text('美股量化 (富途共享购买力 + PDT 护栏)'), findsOneWidget);
-    expect(find.text('共振成立 · 90/100'), findsOneWidget);
+    expect(find.text('A股模拟交易'), findsOneWidget);
+    expect(find.text('美股模拟与交易（富途）'), findsOneWidget);
+    expect(find.text('信号达标 · 90/100'), findsOneWidget);
   });
 
   testWidgets('SymbolMarketQuoteCard and MarketStrategyPanel render cleanly on narrow 360dp Android viewport',
@@ -333,15 +332,15 @@ void main() {
     expect(find.text('1522.00'), findsOneWidget);
     expect(find.text('A 股主力资金轮动 · T+1 波段'), findsOneWidget);
     expect(find.text('运行中'), findsOneWidget);
-    await tester.ensureVisible(find.text('暂停(CN)'));
+    await tester.ensureVisible(find.text('停用'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('暂停(CN)'));
+    await tester.tap(find.text('停用'));
     await tester.pump();
     expect(toggled, isFalse);
 
-    await tester.ensureVisible(find.text('查看说明'));
+    await tester.ensureVisible(find.text('查看原理'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('查看说明'));
+    await tester.tap(find.text('查看原理'));
     await tester.pumpAndSettle();
     expect(find.text('详细说明内容'), findsOneWidget);
   });
@@ -432,8 +431,8 @@ void main() {
       ),
     );
 
-    expect(find.text('通道连接与平台配置'), findsOneWidget);
-    expect(find.text('富途订阅额度水位：25 / 300'), findsOneWidget);
+    expect(find.text('券商与交易所连接'), findsOneWidget);
+    expect(find.text('富途行情订阅额度：25 / 300'), findsOneWidget);
     await tester.tap(find.text('测试连接'));
     await tester.pumpAndSettle();
     expect(find.textContaining('连通成功 (12ms)'), findsOneWidget);
@@ -472,8 +471,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('ONLINE · 富途'), findsOneWidget);
-    expect(find.text('OFFLINE 未连接'), findsNothing);
+    expect(find.text('已连接 · 富途'), findsOneWidget);
+    expect(find.text('未连接'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -574,12 +573,12 @@ void main() {
 
     expect(find.textContaining('港美共享购买力'), findsOneWidget);
     expect(find.text('当前持仓 (1)'), findsOneWidget);
-    expect(find.text('近期委托与成交记录 (1)'), findsOneWidget);
+    expect(find.text('近期下单与成交记录 (1)'), findsOneWidget);
     expect(find.text('已成交'), findsOneWidget);
 
-    await tester.tap(find.text('发起平仓'));
+    await tester.tap(find.text('卖出平仓'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('提交平仓提案'));
+    await tester.tap(find.text('确认卖出'));
     await tester.pumpAndSettle();
     expect(closedPos?.symbol, 'HK:00700.HK');
     expect(closedQty, 100);
@@ -697,14 +696,14 @@ void main() {
     );
 
     expect(find.text('OpenD 网关：已连通'), findsOneWidget);
-    expect(find.text('港股行情：已就绪'), findsOneWidget);
-    expect(find.text('美股行情：降级 Yahoo'), findsOneWidget);
+    expect(find.text('港股行情：实时'), findsOneWidget);
+    expect(find.text('美股行情：备用源'), findsOneWidget);
     await tester.ensureVisible(find.text('同步港美股订阅'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('同步港美股订阅'));
     await tester.pumpAndSettle();
     expect(synced, isTrue);
-    expect(find.textContaining('同步订阅成功：已下发 2 个港美股标的'), findsOneWidget);
+    expect(find.textContaining('同步订阅成功：已订阅 2 个港美股标的'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -816,19 +815,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('待人工审批下单'), findsOneWidget);
+    expect(find.text('确认交易单'), findsOneWidget);
     expect(find.text('剩余 03:05'), findsOneWidget);
     expect(find.text('US:AAPL.US'), findsOneWidget);
 
-    await tester.tap(find.text('立即批准下单'));
+    await tester.tap(find.text('确认下单'));
     await tester.pumpAndSettle();
     expect(find.textContaining('滑点超出护栏 1.0%'), findsOneWidget);
 
     spyApi.approveError = null;
-    await tester.tap(find.text('立即批准下单'));
+    await tester.tap(find.text('确认下单'));
     await tester.pumpAndSettle();
     expect(spyApi.approvedIds, ['INT-POP-1']);
-    expect(toasts.last, contains('已批准并执行'));
+    expect(toasts.last, contains('已确认下单'));
 
     // 2. Narrow 360dp Android bottom sheet: reject action + zero overflow
     tester.view.physicalSize = const Size(360, 780);
@@ -857,10 +856,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('剩余 01:30'), findsOneWidget);
-    await tester.tap(find.text('拒绝'));
+    await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(spyApi.rejectedIds, ['INT-POP-2']);
-    expect(toasts.last, contains('已拒绝下单意图'));
+    expect(toasts.last, contains('已取消交易单'));
 
     // 3. Expired intent locks approve button
     final expiredIntent = QuantOrderIntent(
@@ -885,8 +884,7 @@ void main() {
       onShowToast: (msg, {actionLabel, onAction}) => toasts.add(msg),
     );
     await tester.pumpAndSettle();
-    expect(find.text('TTL 已过期'), findsOneWidget);
-    expect(find.text('已过期'), findsOneWidget);
+    expect(find.text('已超时失效'), findsNWidgets(2));
     await tester.tap(find.text('稍后处理'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -996,10 +994,10 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('发起平仓'));
+    await tester.tap(find.text('卖出平仓'));
     await tester.pumpAndSettle();
     expect(find.byType(BottomSheet), findsOneWidget);
-    expect(find.text('提交平仓提案'), findsOneWidget);
+    expect(find.text('确认卖出'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -1022,10 +1020,10 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('发起平仓'));
+    await tester.tap(find.text('卖出平仓'));
     await tester.pumpAndSettle();
     expect(find.byType(Dialog), findsOneWidget);
-    expect(find.text('提交平仓提案'), findsOneWidget);
+    expect(find.text('确认卖出'), findsOneWidget);
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
@@ -1121,7 +1119,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('发起平仓'));
+    await tester.tap(find.text('卖出平仓'));
     await tester.pumpAndSettle();
 
     final fields = find.byType(TextField);
@@ -1130,7 +1128,7 @@ void main() {
     await tester.enterText(fields.first, '1535.50');
     await tester.tap(fields.last);
     await tester.enterText(fields.last, '100');
-    await tester.tap(find.text('提交平仓提案'));
+    await tester.tap(find.text('确认卖出'));
     // Pump frame-by-frame across exit animation to catch any premature dispose errors.
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump(const Duration(milliseconds: 100));
@@ -1312,6 +1310,58 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(listCtrl.offset, closeTo(0.0, 2.0));
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('Quant workbench avoids banned engineering jargon strings', (tester) async {
+    final cap = CapitalStore(_SpyQuantApiClient())
+      ..quantData = QuantOverviewPayload.fromJson({
+        'sidecar_connected': false,
+        'sidecar_state': 'offline',
+      })
+      ..quantPlatform = const QuantPlatformSnapshot(
+        auditEntries: 2,
+        auditValid: true,
+        accounts: [
+          QuantAccountInfo(
+            accountId: 'cn_shadow',
+            broker: 'cn_shadow',
+            trdEnv: 'SIMULATE',
+            baseCurrency: 'RMB',
+            equity: 100000,
+            cash: 100000,
+          ),
+        ],
+      );
+    addTearDown(cap.dispose);
+
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(desktopOverride: true),
+        home: Scaffold(
+          body: CapitalQuantTab(
+            capital: cap,
+            isDesktop: true,
+            onShowToast: (_, {actionLabel, onAction}) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final renderedText = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((w) => w.data ?? w.textSpan?.toPlainText() ?? '')
+        .join('\n');
+    for (final banned in ['独立侧车', '影子账本', '风控护栏', '硬护栏', '门控', '审计链', 'Forward', '零 Token', '拟买提案']) {
+      expect(renderedText.contains(banned), isFalse, reason: 'Found banned jargon: $banned');
+    }
     expect(tester.takeException(), isNull);
   });
 }

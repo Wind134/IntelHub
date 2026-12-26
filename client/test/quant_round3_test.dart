@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intel_hub_client/core/api_client.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/quant_models.dart';
+import 'package:intel_hub_client/desktop/winui_controls.dart';
 import 'package:intel_hub_client/mobile/m3_shell.dart';
 import 'package:intel_hub_client/state/workspace_store.dart';
 import 'package:intel_hub_client/views/settings_view.dart';
@@ -308,13 +309,17 @@ void main() {
 
     await tester.tap(find.text('量化交易').first);
     await tester.pump();
-    expect(find.text('交易执行模式'), findsOneWidget);
-    expect(find.text('模拟盘自动执行'), findsOneWidget);
-    expect(find.text('硬止损自动执行'), findsOneWidget);
-    expect(find.text('实盘人工审批确认'), findsOneWidget);
-    // While quantData is null, switches must be disabled to prevent clobbering server Kill-Switch.
-    final sw = tester.widget<SwitchListTile>(find.widgetWithText(SwitchListTile, '模拟盘自动执行'));
-    expect(sw.onChanged, isNull);
+    expect(find.text('下单方式'), findsOneWidget);
+    expect(find.text('模拟盘自动下单'), findsOneWidget);
+    expect(find.text('触发止损时自动卖出'), findsOneWidget);
+    expect(find.text('实盘下单前需手动确认'), findsOneWidget);
+    // While quantData is null, desktop switches must be disabled to prevent clobbering server Kill-Switch.
+    final rowCard = find.widgetWithText(WinSettingsRowCard, '模拟盘自动下单');
+    expect(rowCard, findsOneWidget);
+    final ignore = tester.widget<IgnorePointer>(
+      find.descendant(of: rowCard, matching: find.byType(IgnorePointer)).first,
+    );
+    expect(ignore.ignoring, isTrue);
     expect(tester.takeException(), isNull);
   });
 

@@ -41,7 +41,7 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
               Icon(Icons.shield_outlined, size: 16, color: t.accent),
               const SizedBox(width: 6),
               Text(
-                '四市场实时门控与安全底座',
+                '各市场行情与交易状态',
                 style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: t.wSemiBold,
@@ -52,8 +52,8 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
               const Spacer(),
               CapitalBadge(
                 text: snapshot.auditValid
-                    ? '审计链正常 (${snapshot.auditEntries})'
-                    : '审计链待校验',
+                    ? '记录校验正常 (${snapshot.auditEntries})'
+                    : '记录待校验',
                 bg: snapshot.auditValid ? t.green.withValues(alpha: 0.14) : t.amber.withValues(alpha: 0.14),
                 fg: snapshot.auditValid ? t.green : t.amber,
               ),
@@ -61,7 +61,7 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
               if (isDesktop)
                 WinButton(
                   variant: WinButtonVariant.standard,
-                  label: '5分钟对账',
+                  label: '核对账户余额',
                   onPressed: busy ? null : onReconcile,
                 )
               else
@@ -71,7 +71,7 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   ),
-                  child: const Text('立即对账', style: TextStyle(fontSize: 12)),
+                  child: const Text('核对余额', style: TextStyle(fontSize: 12)),
                 ),
             ],
           ),
@@ -109,7 +109,7 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      '${m.market} · ${m.status}',
+                      '${_formatMarketLabel(m.market)} · ${_formatMarketStatus(m.status)}',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: t.wSemiBold,
@@ -144,13 +144,13 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'HA-SafeMode 已激活：禁止开新仓（仅允许平仓止损）。${snapshot.haSafeModeReason}',
+                      '安全保护已开启：暂停新买入（仅允许卖出止损）。${snapshot.haSafeModeReason}',
                       style: TextStyle(fontSize: 12, color: t.textPrimary),
                     ),
                   ),
                   TextButton(
                     onPressed: busy ? null : () => onToggleSafeMode(false),
-                    child: const Text('核验解除'),
+                    child: const Text('确认解除'),
                   ),
                 ],
               ),
@@ -161,6 +161,21 @@ class MarketFreshnessHeaderCard extends StatelessWidget {
     );
   }
 }
+
+String _formatMarketLabel(String market) => switch (market.toUpperCase()) {
+      'CN' => 'A股',
+      'HK' => '港股',
+      'US' => '美股',
+      'CRYPTO' => '加密',
+      _ => market,
+    };
+
+String _formatMarketStatus(String status) => switch (status.toUpperCase()) {
+      'FRESH' => '行情正常',
+      'STALE' => '行情延迟',
+      'CLOSED' => '休市中',
+      _ => status,
+    };
 
 /// Formats market freshness age so closed markets show readable durations instead of raw seconds.
 String _formatMarketAge(int ageSec, String status) {
@@ -274,7 +289,7 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '待人工审批交易意图 (5m TTL 滑点护栏)',
+                      '待确认的交易单（5 分钟内有效）',
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: t.wSemiBold,
@@ -284,7 +299,7 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
                     ),
                     if (widget.paperAutoExecute)
                       CapitalBadge(
-                        text: '模拟盘自动执行中',
+                        text: '模拟盘自动下单中',
                         bg: t.green.withValues(alpha: 0.14),
                         fg: t.green,
                       ),
@@ -292,15 +307,15 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
                 ),
               ),
               const SizedBox(width: 6),
-              CapitalBadge(text: '${widget.intents.length} 待审批'),
+              CapitalBadge(text: '${widget.intents.length} 待确认'),
             ],
           ),
           const SizedBox(height: 10),
           if (widget.intents.isEmpty)
             Text(
               widget.paperAutoExecute
-                  ? '当前暂无待人工审批实盘意图。模拟盘（SIMULATE/PAPER）策略信号与硬止损已由引擎自动校验并成交。'
-                  : '当前暂无待审批下单意图。所有 AI 候选须经共振确认、ATR 定仓与市场规则检验后才生成 Intent。',
+                  ? '当前没有需要你手动确认的实盘交易单。模拟账户的信号和止损单已自动成交。'
+                  : '当前没有需要确认的交易单。满足买入条件并通过风险检查后，新交易单会出现在这里。',
               style: TextStyle(fontSize: 12.5, color: t.textSecondary),
             )
           else
@@ -342,7 +357,7 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
                           ),
                         ),
                         CapitalBadge(
-                          text: expired ? 'TTL 已过期' : '剩余 ${_formatCountdown(remSec)}',
+                          text: expired ? '已超时失效' : '剩余 ${_formatCountdown(remSec)}',
                           bg: (expired ? t.danger : t.amber).withValues(alpha: 0.14),
                           fg: expired ? t.danger : t.amber,
                         ),
@@ -355,9 +370,9 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
                       children: [
                         Text('数量: ${it.qty}', style: TextStyle(fontSize: 12, color: t.textPrimary)),
                         Text('参考价: ${it.refPrice.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: t.textPrimary)),
-                        Text('硬止损: ${it.stopLoss.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: t.danger)),
+                        Text('止损价: ${it.stopLoss.toStringAsFixed(2)}', style: TextStyle(fontSize: 12, color: t.danger)),
                         Text('风险占比: ${it.riskPct.toStringAsFixed(2)}%', style: TextStyle(fontSize: 12, color: t.textSecondary)),
-                        Text('滑点上限: ${it.maxSlippagePct.toStringAsFixed(1)}%', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+                        Text('最大价差: ${it.maxSlippagePct.toStringAsFixed(1)}%', style: TextStyle(fontSize: 12, color: t.textSecondary)),
                       ],
                     ),
                     if (it.rationale.isNotEmpty) ...[
@@ -374,24 +389,24 @@ class _OrderIntentApprovalSectionState extends State<OrderIntentApprovalSection>
                         if (widget.isDesktop) ...[
                           WinButton(
                             variant: WinButtonVariant.subtle,
-                            label: '拒绝',
+                            label: '取消',
                             onPressed: widget.busy ? null : () => widget.onReject(it),
                           ),
                           const SizedBox(width: 8),
                           WinButton(
                             variant: WinButtonVariant.accent,
-                            label: expired ? '已过期' : '批准下单',
+                            label: expired ? '已超时失效' : '确认下单',
                             onPressed: (widget.busy || expired) ? null : () => widget.onApprove(it),
                           ),
                         ] else ...[
                           TextButton(
                             onPressed: widget.busy ? null : () => widget.onReject(it),
-                            child: const Text('拒绝'),
+                            child: const Text('取消'),
                           ),
                           const SizedBox(width: 8),
                           FilledButton(
                             onPressed: (widget.busy || expired) ? null : () => widget.onApprove(it),
-                            child: Text(expired ? '已过期' : '批准下单'),
+                            child: Text(expired ? '已超时失效' : '确认下单'),
                           ),
                         ],
                       ],
@@ -429,7 +444,7 @@ class MultiAccountLedgerCard extends StatelessWidget {
               Icon(Icons.account_balance_wallet_outlined, size: 16, color: t.accent),
               const SizedBox(width: 6),
               Text(
-                '分账户多币种影子账本 (${accounts.length})',
+                '各市场模拟账户 (${accounts.length})',
                 style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: t.wSemiBold,
@@ -475,11 +490,13 @@ class MultiAccountLedgerCard extends StatelessWidget {
                                 ),
                               ),
                               const SizedBox(width: 6),
-                              CapitalBadge(text: '${acc.broker.toUpperCase()} · ${acc.trdEnv}'),
+                              CapitalBadge(
+                                text: (acc.trdEnv.toUpperCase() == 'REAL' || acc.trdEnv.toUpperCase() == 'LIVE') ? '实盘' : '模拟',
+                              ),
                               if (acc.reconcileFrozen) ...[
                                 const SizedBox(width: 6),
                                 CapitalBadge(
-                                  text: '对账冻结',
+                                  text: '余额异常暂停',
                                   bg: t.danger.withValues(alpha: 0.14),
                                   fg: t.danger,
                                 ),
@@ -516,7 +533,7 @@ class MultiAccountLedgerCard extends StatelessWidget {
           if (eodReports.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
-              '最新零 Token 日终结算 (${eodReports.first.reportDate})',
+              '每日收益小结 (${eodReports.first.reportDate})',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: t.wSemiBold,
@@ -573,7 +590,7 @@ class ForwardWinRateCard extends StatelessWidget {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'AI 信源 Forward 真实胜率榜',
+                  '历史信号准确度统计',
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: t.wSemiBold,
@@ -596,7 +613,7 @@ class ForwardWinRateCard extends StatelessWidget {
           const SizedBox(height: 10),
           if (board.isEmpty)
             Text(
-              '尚无已结算的 Forward 样本（系统只统计冻结后真实时间流逝跑赢基准的概率）。',
+              '暂无已结算的历史样本（只统计信号发出后真实跑赢大盘的胜率）。',
               style: TextStyle(fontSize: 12, color: t.textSecondary),
             )
           else
@@ -637,7 +654,7 @@ class ForwardWinRateCard extends StatelessWidget {
           if (sigs.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
-              '最近冻结信号 (${sigs.length})',
+              '近期跟踪信号 (${sigs.length})',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: t.wSemiBold,
@@ -650,7 +667,7 @@ class ForwardWinRateCard extends StatelessWidget {
               (s) => Padding(
                 padding: const EdgeInsets.only(bottom: 4),
                 child: Text(
-                  '${s.symbol} · ${s.sourceName} · 置信${s.confidence}% · 证伪: ${s.invalidationRule}',
+                  '${s.symbol} · ${s.sourceName} · 置信${s.confidence}% · 失效条件：${s.invalidationRule}',
                   style: TextStyle(fontSize: 11.5, color: t.textSecondary),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
@@ -665,10 +682,10 @@ class ForwardWinRateCard extends StatelessWidget {
 }
 
 String formatQuantAccountTitle(QuantAccountInfo acc) => switch (acc.accountId) {
-      'cn_shadow' => 'A股影子账本',
-      'cn_qmt' => 'A股 QMT 通道',
-      'futu_sim' => '富途港美股共享盘',
-      'okx_paper' => 'OKX 加密模拟盘',
+      'cn_shadow' => 'A股模拟账户',
+      'cn_qmt' => 'A股实盘账户',
+      'futu_sim' => '富途港美股账户',
+      'okx_paper' => '加密模拟账户',
       _ => acc.accountId,
     };
 
@@ -840,12 +857,12 @@ class QuantPositionsCard extends StatelessWidget {
                         Text('现价 ${_fmtPx(p.lastPrice)}', style: TextStyle(fontSize: 11.5, color: t.textPrimary)),
                         Text('市值 ${p.marketValue.toStringAsFixed(2)}', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
                         if (p.stopLoss > 0)
-                          Text('硬止损 ${_fmtPx(p.stopLoss)}', style: TextStyle(fontSize: 11.5, color: t.amber)),
+                          Text('止损价 ${_fmtPx(p.stopLoss)}', style: TextStyle(fontSize: 11.5, color: t.amber)),
                         if (isDesktop)
                           WinButton(
                             variant: WinButtonVariant.standard,
                             height: 24,
-                            label: '发起平仓',
+                            label: '卖出平仓',
                             onPressed: busy ? null : () => _confirmClose(context, p),
                           )
                         else
@@ -855,7 +872,7 @@ class QuantPositionsCard extends StatelessWidget {
                               visualDensity: VisualDensity.compact,
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                             ),
-                            child: const Text('发起平仓', style: TextStyle(fontSize: 11.5)),
+                            child: const Text('卖出平仓', style: TextStyle(fontSize: 11.5)),
                           ),
                       ],
                     ),
@@ -934,7 +951,7 @@ class _ClosePositionModalState extends State<_ClosePositionModal> {
             ),
           ),
         Text(
-          '发起平仓提案 · ${p.symbol}',
+          '卖出平仓 · ${p.symbol}',
           style: TextStyle(
             fontSize: 15.5,
             fontWeight: t.wSemiBold,
@@ -943,19 +960,37 @@ class _ClosePositionModalState extends State<_ClosePositionModal> {
           ),
         ),
         const SizedBox(height: 8),
-        Text('账户：${p.accountId} · 当前持仓 ${p.qty}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
+        Text('账户：${p.accountId} · 当前持有 ${p.qty}', style: TextStyle(fontSize: 12, color: t.textSecondary)),
         const SizedBox(height: 10),
-        TextField(
-          controller: _pxCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(isDense: true, labelText: '参考卖出价', border: OutlineInputBorder()),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _qtyCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(isDense: true, labelText: '卖出数量', border: OutlineInputBorder()),
-        ),
+        if (widget.isDesktop) ...[
+          Text('参考卖出价', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+          const SizedBox(height: 4),
+          WinTextBox(controller: _pxCtrl, height: 32, placeholder: '参考卖出价'),
+          const SizedBox(height: 8),
+          Text('卖出数量', style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+          const SizedBox(height: 4),
+          WinTextBox(controller: _qtyCtrl, height: 32, placeholder: '卖出数量'),
+        ] else ...[
+          TextField(
+            controller: _pxCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              isDense: true,
+              labelText: '参考卖出价',
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _qtyCtrl,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+              isDense: true,
+              labelText: '卖出数量',
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ],
         const SizedBox(height: 14),
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
@@ -969,7 +1004,7 @@ class _ClosePositionModalState extends State<_ClosePositionModal> {
                   const SizedBox(width: 8),
                   WinButton(
                     variant: WinButtonVariant.accent,
-                    label: '提交平仓提案',
+                    label: '确认卖出',
                     onPressed: _submit,
                   ),
                 ]
@@ -985,7 +1020,7 @@ class _ClosePositionModalState extends State<_ClosePositionModal> {
                     flex: 2,
                     child: FilledButton(
                       onPressed: _submit,
-                      child: const Text('提交平仓提案'),
+                      child: const Text('确认卖出'),
                     ),
                   ),
                 ],
@@ -1035,7 +1070,7 @@ class QuantRecentOrdersCard extends StatelessWidget {
               Icon(Icons.receipt_long_outlined, size: 16, color: t.accent),
               const SizedBox(width: 6),
               Text(
-                '近期委托与成交记录 (${intents.length})',
+                '近期下单与成交记录 (${intents.length})',
                 style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: t.wSemiBold,
@@ -1177,7 +1212,7 @@ class QuantMarketOverviewStrip extends StatelessWidget {
                         ),
                         const Spacer(),
                         CapitalBadge(
-                          text: status,
+                          text: _formatMarketStatus(status),
                           bg: stColor.withValues(alpha: 0.14),
                           fg: stColor,
                         ),
@@ -1202,7 +1237,7 @@ class QuantMarketOverviewStrip extends StatelessWidget {
                         style: TextStyle(fontSize: 10.5, color: t.textSecondary),
                       ),
                     Text(
-                      '点击进入 ${meta.market} 共振与下单 →',
+                      '点击查看行情与策略 →',
                       style: TextStyle(fontSize: 11, color: t.accent),
                     ),
                   ],
