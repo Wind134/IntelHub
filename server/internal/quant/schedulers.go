@@ -61,10 +61,16 @@ func DefaultKnownSymbols() []KnownSymbolEntry {
 		{Canonical: "HK:03690.HK", Market: market.MarketHK, Code: "03690.HK", Aliases: []string{"美团"}},
 		{Canonical: "US:AAPL.US", Market: market.MarketUS, Code: "AAPL.US", Aliases: []string{"APPLE", "苹果"}},
 		{Canonical: "US:NVDA.US", Market: market.MarketUS, Code: "NVDA.US", Aliases: []string{"NVIDIA", "英伟达"}},
+		{Canonical: "US:TSLA.US", Market: market.MarketUS, Code: "TSLA.US", Aliases: []string{"TESLA", "特斯拉"}},
+		{Canonical: "US:MSFT.US", Market: market.MarketUS, Code: "MSFT.US", Aliases: []string{"MICROSOFT", "微软"}},
+		{Canonical: "US:GOOGL.US", Market: market.MarketUS, Code: "GOOGL.US", Aliases: []string{"GOOGLE", "ALPHABET", "谷歌"}},
+		{Canonical: "US:AMZN.US", Market: market.MarketUS, Code: "AMZN.US", Aliases: []string{"AMAZON", "亚马逊"}},
 		{Canonical: "US:SPY.US", Market: market.MarketUS, Code: "SPY.US", Aliases: []string{"标普500ETF"}},
 		{Canonical: "CRYPTO:BTC/USDT", Market: market.MarketCrypto, Code: "BTC/USDT", Aliases: []string{"BITCOIN", "比特币"}},
 		{Canonical: "CRYPTO:ETH/USDT", Market: market.MarketCrypto, Code: "ETH/USDT", Aliases: []string{"ETHEREUM", "以太坊"}},
 		{Canonical: "CRYPTO:SOL/USDT", Market: market.MarketCrypto, Code: "SOL/USDT", Aliases: []string{"SOLANA"}},
+		{Canonical: "CRYPTO:BNB/USDT", Market: market.MarketCrypto, Code: "BNB/USDT", Aliases: []string{"BNB", "币安币"}},
+		{Canonical: "CRYPTO:DOGE/USDT", Market: market.MarketCrypto, Code: "DOGE/USDT", Aliases: []string{"DOGECOIN", "狗狗币"}},
 	}
 }
 
@@ -231,13 +237,7 @@ func FreezeEventSignalWithOptions(
 	}
 	canon, mkt, ok := ExtractPrimarySymbolWithKnown(ev, known)
 	if !ok {
-		diag.Record(diag.Entry{
-			Level:  diag.LevelWarn,
-			Source: diag.SourceServer,
-			Module: "sched",
-			Code:   "FORWARD_SKIP",
-			Detail: fmt.Sprintf("no symbol extracted from high-score finance event (%s): %s", ev.SourceName, firstNonEmptyTitle(ev)),
-		})
+		log.Printf("[quant-sched] skip signal freeze (no ticker in %s): %s", ev.SourceName, firstNonEmptyTitle(ev))
 		return false
 	}
 	refPrice := 0.0
