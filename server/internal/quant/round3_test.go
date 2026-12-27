@@ -306,8 +306,12 @@ func TestEvalStrategySignal_CanonicalCatalogIDs(t *testing.T) {
 	if wnFlow == "" {
 		t.Fatalf("expected HKSouthboundCCASSFollow to demand capital flow factor")
 	}
-	if len(MarketStrategyCatalog()) != 16 {
-		t.Fatalf("expected 16 canonical strategies")
+	_, _, wnETF := evalStrategySignal("ETFRiskParityTrend", StrategyContext{Report: baseRep})
+	if wnETF == "" {
+		t.Fatalf("expected ETFRiskParityTrend to demand cross-asset ETF rotation data")
+	}
+	if len(MarketStrategyCatalog()) != 18 {
+		t.Fatalf("expected 18 canonical strategies")
 	}
 }
 

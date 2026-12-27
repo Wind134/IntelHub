@@ -48,6 +48,7 @@ type StrategyContext struct {
 	CapitalFlowNet       float64
 	HasFirsthandCatalyst bool
 	CryptoWeather        *CryptoWeatherItem
+	ETFRotation          *ETFRotationSnapshot
 	FngAvailable         bool
 	FngValue             int
 	FngChange5D          int
@@ -235,6 +236,35 @@ func evalStrategySignal(strategyID string, sc StrategyContext) (hit bool, reason
 		if nearEMA21 && rsi5 <= 38 && rep.Score >= 65 {
 			return true, fmt.Sprintf("加密情绪严选狙击低吸 (%s %.0f%%, RSI %.1f)", sc.CryptoWeather.StateLabel, sc.CryptoWeather.StateProbPct, rsi5), ""
 		}
+	case "ETFRiskParityTrend", "ETFDualMomTop2":
+		if sc.ETFRotation == nil || len(sc.ETFRotation.Strategies) == 0 {
+			return false, "", "等待跨资产ETF配置数据"
+		}
+		targetPlanID := etfStrategyRiskParity
+		label := "稳健分散"
+		if strategyID == "ETFDualMomTop2" {
+			targetPlanID = etfStrategyDualMom
+			label = "双动量精选"
+		}
+		var plan *ETFStrategyPlan
+		for i := range sc.ETFRotation.Strategies {
+			if sc.ETFRotation.Strategies[i].ID == targetPlanID {
+				plan = &sc.ETFRotation.Strategies[i]
+				break
+			}
+		}
+		if plan == nil {
+			return false, "", "等待跨资产ETF配置数据"
+		}
+		for _, a := range plan.Allocations {
+			if strings.EqualFold(a.Symbol, rep.Symbol) && a.TargetWeightPct >= 10.0 {
+				if rep.MacroTrendUp || a.IsBond || isETFBondSymbol(rep.Symbol) {
+					return true, fmt.Sprintf("跨资产%s目标配置 %.1f%% (%s)", label, a.TargetWeightPct, a.Name), ""
+				}
+				return false, "", "等待趋势确认"
+			}
+		}
+		return false, "", "当前不在目标配置名单中"
 	case "CNFlowRotationTPlus1", "HKSouthboundCCASSFollow":
 		if !sc.HasCapitalFlow {
 			return false, "", "等待资金流因子"

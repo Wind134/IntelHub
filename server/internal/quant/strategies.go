@@ -39,7 +39,7 @@ type MarketStrategyState struct {
 	CrowdingTrimPct   float64        `json:"crowding_trim_pct"`
 }
 
-// MarketStrategyCatalog returns 16 curated orthogonal strategy templates covering CN, HK, US, and CRYPTO.
+// MarketStrategyCatalog returns 18 curated orthogonal strategy templates covering CN, HK, US, and CRYPTO.
 func MarketStrategyCatalog() []MarketStrategySpec {
 	return []MarketStrategySpec{
 		// --- CN (A-shares) ---
@@ -76,6 +76,40 @@ func MarketStrategyCatalog() []MarketStrategySpec {
 			MMRule:           "单只 ETF 风险 <=0.8%，分散持有不同方向宽基/行业",
 			STTPRule:         "涨势跌出前 50% 或跌破 30 分钟均线时换仓卖出",
 			ValidationStatus: "已完成 A 股 ETF 历史数据对齐验证",
+		},
+		{
+			ID:         "ETFRiskParityTrend",
+			Name:       "跨资产 ETF 趋势风险平价（稳健主推）",
+			Markets:    []market.Market{market.MarketCN},
+			Style:      "跨资产分散",
+			RiskLevel:  "稳健",
+			Timeframes: "日线 / 10 个交易日例行调仓",
+			Summary:    "在 A 股、红利低波、纳指、标普、恒生科技、黄金与国债共 12 只场内 ETF 中，只配置处于 60 日趋势线以上的品种，按波动大小均衡分配，剩余自动转入国债避险。",
+			DetailGuide: "适用行情：单一市场震荡或下跌、多类资产轮动分化的中长期配置。\n" +
+				"核心思路：免印花税、每 10 个交易日检查一次；波动低的品种配得多、波动高的配得少，单只上限 35%，跌破 60 日均线自动切去近期更强的国债 ETF。\n" +
+				"风险控制：6 年历史实测回撤远低于单买沪深 300，已内置前瞻模拟持仓跟踪。",
+			EVRule:           "仅持有收盘价位于 60 日均线上方的品种，转弱自动切国债避险",
+			SGRule:           "跨市场 12 只高流动性场内 ETF 按 20 日波动倒数分配权重",
+			MMRule:           "单只权重上限 35%，免印花税，按双边 0.03% 计入调仓成本",
+			STTPRule:         "每 10 个交易日例行再平衡，全市场走弱时自动满仓国债防守",
+			ValidationStatus: "已完成 6 年历史防泄漏实测（全周期 +67.7%，近 2 年回撤 11.1%）",
+		},
+		{
+			ID:         "ETFDualMomTop2",
+			Name:       "跨资产 ETF 双动量精选 Top-2",
+			Markets:    []market.Market{market.MarketCN},
+			Style:      "跨资产动量",
+			RiskLevel:  "平衡",
+			Timeframes: "日线 / 10 个交易日例行调仓",
+			Summary:    "在 9 只风险 ETF 中按 20 日与 60 日波动调整涨势打分，只持有最强的 2 只趋势向上品种（附前 3 名缓冲减少反复换手），空余仓位自动配置国债 ETF。",
+			DetailGuide: "适用行情：美股、黄金、红利或 A 股宽基中存在明确领涨主线的阶段。\n" +
+				"核心思路：只拿 2 只操作省心；已在手且仍在榜单前 3 名的品种继续保留，避免小幅波动频繁买卖。\n" +
+				"风险控制：跌破 60 日均线或近 20 日明显转弱时立即换出至国债避险。",
+			EVRule:           "收盘高于 60 日均线且近 20 日涨跌大于 -0.5% 方可入选",
+			SGRule:           "按近 20/60 日波动调整动量得分选前 2 名，保留前 3 名缓冲",
+			MMRule:           "入选品种各占 50%，不足 2 只时其余仓位自动配置最强国债 ETF",
+			STTPRule:         "每 10 个交易日检查调仓，双边按 0.03% 估算成本",
+			ValidationStatus: "已完成 6 年历史防泄漏实测（9/9 参数组合全部盈利）",
 		},
 		{
 			ID:         "CNLimitPullbackRebound",

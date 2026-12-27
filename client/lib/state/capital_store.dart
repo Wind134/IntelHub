@@ -50,6 +50,10 @@ class CapitalStore extends ChangeNotifier {
   QuantStrategiesPayload? quantStrategies;
   QuantCryptoWeatherPayload? quantCryptoWeather;
   bool loadingCryptoWeather = false;
+  QuantEtfRotationPayload? quantEtfRotation;
+  bool loadingEtfRotation = false;
+  bool rebalancingEtfRotation = false;
+  String selectedEtfStrategyId = 'etf_risk_parity_trend';
   List<QuantConnectorSummary> quantConnectors = [];
   String selectedQuoteSymbol = 'CN:600519.SH';
   String selectedBarTimeframe = '5m';
@@ -381,6 +385,10 @@ class CapitalStore extends ChangeNotifier {
           DiagReporter.instance.recordWarn(module: 'capital_store', code: 'CRYPTO_WEATHER_ERR', detail: '$e');
           return quantCryptoWeather;
         }),
+        api.fetchQuantEtfRotation().then<QuantEtfRotationPayload?>((v) => v).catchError((Object e) {
+          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'ETF_ROTATION_ERR', detail: '$e');
+          return quantEtfRotation;
+        }),
       ]);
       if (_disposed) return;
       quantPlatform = results[0] as QuantPlatformSnapshot?;
@@ -389,6 +397,7 @@ class CapitalStore extends ChangeNotifier {
       quantStrategies = results[3] as QuantStrategiesPayload?;
       quantConnectors = results[4] as List<QuantConnectorSummary>;
       quantCryptoWeather = results[5] as QuantCryptoWeatherPayload?;
+      quantEtfRotation = results[6] as QuantEtfRotationPayload?;
     } catch (e) {
       DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_EXTRAS_ERR', detail: '$e');
     }
@@ -408,6 +417,49 @@ class CapitalStore extends ChangeNotifier {
     } finally {
       if (!_disposed) {
         loadingCryptoWeather = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  void setSelectedEtfStrategy(String id) {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty || selectedEtfStrategyId == trimmed) return;
+    selectedEtfStrategyId = trimmed;
+    _safeNotify();
+  }
+
+  Future<void> refreshEtfRotation({bool force = true}) async {
+    if (_disposed || loadingEtfRotation || api.baseUrl.trim().isEmpty) return;
+    loadingEtfRotation = true;
+    _safeNotify();
+    try {
+      final res = await api.fetchQuantEtfRotation(force: force);
+      if (!_disposed) {
+        quantEtfRotation = res;
+      }
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'ETF_ROTATION_ERR', detail: '$e');
+    } finally {
+      if (!_disposed) {
+        loadingEtfRotation = false;
+        _safeNotify();
+      }
+    }
+  }
+
+  Future<void> rebalanceEtfRotation({String strategy = ''}) async {
+    if (_disposed || rebalancingEtfRotation || api.baseUrl.trim().isEmpty) return;
+    rebalancingEtfRotation = true;
+    _safeNotify();
+    try {
+      final res = await api.rebalanceQuantEtfRotation(strategy: strategy);
+      if (!_disposed) {
+        quantEtfRotation = res;
+      }
+    } finally {
+      if (!_disposed) {
+        rebalancingEtfRotation = false;
         _safeNotify();
       }
     }

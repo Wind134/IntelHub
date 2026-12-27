@@ -74,6 +74,7 @@ type Server struct {
 	barFeeder            *quant.BarFeeder
 	strategyRunner       *quant.StrategyRunner
 	cryptoWeather        *quant.CryptoWeatherService
+	etfRotation          *quant.ETFRotationService
 	quantConnectors      *quant.ConnectorManager
 	symbolLookup         *quant.SymbolLookupService
 	onStockWatchChanged  func(context.Context)
@@ -197,6 +198,11 @@ func (s *Server) SetStrategyRunner(r *quant.StrategyRunner) {
 // SetCryptoWeatherService attaches the 4H crypto regime weatherglass & sentiment service.
 func (s *Server) SetCryptoWeatherService(svc *quant.CryptoWeatherService) {
 	s.cryptoWeather = svc
+}
+
+// SetETFRotationService attaches the cross-asset A-share ETF rotation & paper-tracking service.
+func (s *Server) SetETFRotationService(svc *quant.ETFRotationService) {
+	s.etfRotation = svc
 }
 
 // SetQuantConnectors attaches the encrypted dynamic connector config manager.
@@ -812,6 +818,8 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/quant/reconcile", s.auth(s.handleQuantReconcile))
 		mux.HandleFunc("GET /api/v1/quant/strategies", s.auth(s.handleGetQuantStrategies))
 		mux.HandleFunc("GET /api/v1/quant/crypto-weather", s.auth(s.handleQuantCryptoWeather))
+		mux.HandleFunc("GET /api/v1/quant/etf-rotation", s.auth(s.handleQuantETFRotation))
+		mux.HandleFunc("POST /api/v1/quant/etf-rotation/rebalance", s.auth(s.handleQuantETFRotationRebalance))
 		mux.HandleFunc("PATCH /api/v1/quant/strategies", s.auth(s.handleSetQuantStrategy))
 		mux.HandleFunc("POST /api/v1/quant/strategies/toggle", s.auth(s.handleToggleQuantStrategy))
 		mux.HandleFunc("GET /api/v1/quant/connectors", s.auth(s.handleListQuantConnectors))
@@ -2626,6 +2634,47 @@ func (s *Server) handleQuantCryptoWeather(w http.ResponseWriter, r *http.Request
 	wctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.cryptoWeather.Snapshot(wctx, force))
+}
+
+func (s *Server) handleQuantETFRotation(w http.ResponseWriter, r *http.Request) {
+	if s.etfRotation == nil {
+		writeJSON(w, http.StatusOK, quant.ETFRotationSnapshot{
+			TotalCount: len(quant.ETFUniverse()),
+			Strategies: []quant.ETFStrategyPlan{},
+			Assets:     []quant.ETFAssetStatus{},
+		})
+		return
+	}
+	q := r.URL.Query().Get("refresh")
+	force := q == "1" || strings.EqualFold(q, "true") || r.URL.Query().Get("force") == "1"
+	wctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.etfRotation.Snapshot(wctx, force))
+}
+
+func (s *Server) handleQuantETFRotationRebalance(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.IsStandby() || (s.store != nil && s.store.IsReadOnly()) {
+		writeJSON(w, http.StatusLocked, map[string]string{"error": "当前为备用只读节点，暂不支持同步模拟持仓"})
+		return
+	}
+	if s.etfRotation == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "跨资产 ETF 轮动服务尚未就绪"})
+		return
+	}
+	var req struct {
+		Strategy string `json:"strategy"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
+	}
+	wctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	snap, err := s.etfRotation.RebalancePaperNow(wctx, req.Strategy)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (s *Server) handleListQuantConnectors(w http.ResponseWriter, r *http.Request) {

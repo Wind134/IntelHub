@@ -5,6 +5,17 @@ const Map<String, String> kQuantPresetSymbolNames = <String, String>{
   'CN:600519.SH': '贵州茅台',
   'CN:300750.SZ': '宁德时代',
   'CN:510300.SH': '沪深300ETF',
+  'CN:510500.SH': '中证500ETF',
+  'CN:159915.SZ': '创业板ETF',
+  'CN:588000.SH': '科创50ETF',
+  'CN:512890.SH': '红利低波ETF',
+  'CN:513100.SH': '纳指100ETF',
+  'CN:513500.SH': '标普500ETF',
+  'CN:513180.SH': '恒生科技ETF',
+  'CN:518880.SH': '黄金ETF',
+  'CN:511010.SH': '5年国债ETF',
+  'CN:511260.SH': '10年国债ETF',
+  'CN:511090.SH': '30年国债ETF',
   'HK:00700.HK': '腾讯控股',
   'HK:09988.HK': '阿里巴巴-W',
   'HK:03690.HK': '美团-W',
@@ -1409,6 +1420,296 @@ class QuantCryptoWeatherPayload {
         items: ((j['items'] as List?) ?? const [])
             .whereType<Map>()
             .map((e) => QuantCryptoWeatherItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class QuantEtfAllocationItem {
+  final String symbol;
+  final String code;
+  final String name;
+  final String category;
+  final bool isBond;
+  final double targetWeightPct;
+  final double currentWeightPct;
+  final double price;
+  final double ret20dPct;
+  final double ret60dPct;
+  final bool aboveMa60;
+
+  const QuantEtfAllocationItem({
+    required this.symbol,
+    this.code = '',
+    this.name = '',
+    this.category = '',
+    this.isBond = false,
+    this.targetWeightPct = 0,
+    this.currentWeightPct = 0,
+    this.price = 0,
+    this.ret20dPct = 0,
+    this.ret60dPct = 0,
+    this.aboveMa60 = false,
+  });
+
+  factory QuantEtfAllocationItem.fromJson(Map<String, dynamic> j) => QuantEtfAllocationItem(
+        symbol: (j['symbol'] as String?) ?? '',
+        code: (j['code'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        category: (j['category'] as String?) ?? '',
+        isBond: (j['is_bond'] as bool?) ?? false,
+        targetWeightPct: (j['target_weight_pct'] as num?)?.toDouble() ?? 0,
+        currentWeightPct: (j['current_weight_pct'] as num?)?.toDouble() ?? 0,
+        price: (j['price'] as num?)?.toDouble() ?? 0,
+        ret20dPct: (j['ret_20d_pct'] as num?)?.toDouble() ?? 0,
+        ret60dPct: (j['ret_60d_pct'] as num?)?.toDouble() ?? 0,
+        aboveMa60: (j['above_ma60'] as bool?) ?? false,
+      );
+}
+
+class QuantEtfRebalanceDiff {
+  final String symbol;
+  final String name;
+  final double fromPct;
+  final double toPct;
+  final double deltaPct;
+  final String actionLabel;
+
+  const QuantEtfRebalanceDiff({
+    required this.symbol,
+    this.name = '',
+    this.fromPct = 0,
+    this.toPct = 0,
+    this.deltaPct = 0,
+    this.actionLabel = '',
+  });
+
+  factory QuantEtfRebalanceDiff.fromJson(Map<String, dynamic> j) => QuantEtfRebalanceDiff(
+        symbol: (j['symbol'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        fromPct: (j['from_pct'] as num?)?.toDouble() ?? 0,
+        toPct: (j['to_pct'] as num?)?.toDouble() ?? 0,
+        deltaPct: (j['delta_pct'] as num?)?.toDouble() ?? 0,
+        actionLabel: (j['action_label'] as String?) ?? '',
+      );
+}
+
+class QuantEtfPaperPoint {
+  final String date;
+  final double nav;
+  final double retPct;
+
+  const QuantEtfPaperPoint({
+    required this.date,
+    this.nav = 1.0,
+    this.retPct = 0,
+  });
+
+  factory QuantEtfPaperPoint.fromJson(Map<String, dynamic> j) => QuantEtfPaperPoint(
+        date: (j['date'] as String?) ?? '',
+        nav: (j['nav'] as num?)?.toDouble() ?? 1.0,
+        retPct: (j['ret_pct'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class QuantEtfRebalanceLog {
+  final String date;
+  final String summary;
+  final double turnoverPct;
+  final double feePct;
+
+  const QuantEtfRebalanceLog({
+    required this.date,
+    this.summary = '',
+    this.turnoverPct = 0,
+    this.feePct = 0,
+  });
+
+  factory QuantEtfRebalanceLog.fromJson(Map<String, dynamic> j) => QuantEtfRebalanceLog(
+        date: (j['date'] as String?) ?? '',
+        summary: (j['summary'] as String?) ?? '',
+        turnoverPct: (j['turnover_pct'] as num?)?.toDouble() ?? 0,
+        feePct: (j['fee_pct'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class QuantEtfPaperTrack {
+  final double initialCapital;
+  final double currentValue;
+  final double nav;
+  final double totalRetPct;
+  final double maxDdPct;
+  final String startedDate;
+  final String lastMarkDate;
+  final String lastRebalDate;
+  final int rebalCount;
+  final int tradingDaysSinceRebal;
+  final int nextRebalInDays;
+  final List<QuantEtfPaperPoint> history;
+  final List<QuantEtfRebalanceLog> rebalanceLog;
+
+  const QuantEtfPaperTrack({
+    this.initialCapital = 100000,
+    this.currentValue = 100000,
+    this.nav = 1.0,
+    this.totalRetPct = 0,
+    this.maxDdPct = 0,
+    this.startedDate = '',
+    this.lastMarkDate = '',
+    this.lastRebalDate = '',
+    this.rebalCount = 0,
+    this.tradingDaysSinceRebal = 0,
+    this.nextRebalInDays = 10,
+    this.history = const [],
+    this.rebalanceLog = const [],
+  });
+
+  factory QuantEtfPaperTrack.fromJson(Map<String, dynamic> j) => QuantEtfPaperTrack(
+        initialCapital: (j['initial_capital'] as num?)?.toDouble() ?? 100000,
+        currentValue: (j['current_value'] as num?)?.toDouble() ?? 100000,
+        nav: (j['nav'] as num?)?.toDouble() ?? 1.0,
+        totalRetPct: (j['total_ret_pct'] as num?)?.toDouble() ?? 0,
+        maxDdPct: (j['max_dd_pct'] as num?)?.toDouble() ?? 0,
+        startedDate: (j['started_date'] as String?) ?? '',
+        lastMarkDate: (j['last_mark_date'] as String?) ?? '',
+        lastRebalDate: (j['last_rebal_date'] as String?) ?? '',
+        rebalCount: (j['rebal_count'] as num?)?.toInt() ?? 0,
+        tradingDaysSinceRebal: (j['trading_days_since_rebal'] as num?)?.toInt() ?? 0,
+        nextRebalInDays: (j['next_rebal_in_days'] as num?)?.toInt() ?? 10,
+        history: ((j['history'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantEtfPaperPoint.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        rebalanceLog: ((j['rebalance_log'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantEtfRebalanceLog.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
+class QuantEtfStrategyPlan {
+  final String id;
+  final String name;
+  final String tagline;
+  final String statusNote;
+  final String riskTone;
+  final double bondWeightPct;
+  final List<QuantEtfAllocationItem> allocations;
+  final List<QuantEtfRebalanceDiff> rebalanceDiffs;
+  final QuantEtfPaperTrack paper;
+
+  const QuantEtfStrategyPlan({
+    required this.id,
+    this.name = '',
+    this.tagline = '',
+    this.statusNote = '',
+    this.riskTone = 'calm',
+    this.bondWeightPct = 0,
+    this.allocations = const [],
+    this.rebalanceDiffs = const [],
+    this.paper = const QuantEtfPaperTrack(),
+  });
+
+  factory QuantEtfStrategyPlan.fromJson(Map<String, dynamic> j) => QuantEtfStrategyPlan(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        tagline: (j['tagline'] as String?) ?? '',
+        statusNote: (j['status_note'] as String?) ?? '',
+        riskTone: (j['risk_tone'] as String?) ?? 'calm',
+        bondWeightPct: (j['bond_weight_pct'] as num?)?.toDouble() ?? 0,
+        allocations: ((j['allocations'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantEtfAllocationItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        rebalanceDiffs: ((j['rebalance_diffs'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantEtfRebalanceDiff.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        paper: j['paper'] is Map
+            ? QuantEtfPaperTrack.fromJson(Map<String, dynamic>.from(j['paper'] as Map))
+            : const QuantEtfPaperTrack(),
+      );
+}
+
+class QuantEtfAssetStatus {
+  final String symbol;
+  final String code;
+  final String name;
+  final String category;
+  final bool isBond;
+  final double price;
+  final double change1dPct;
+  final double ret20dPct;
+  final double ret60dPct;
+  final double vol20dPct;
+  final bool aboveMa60;
+  final double score;
+  final String lastDate;
+  final String source;
+
+  const QuantEtfAssetStatus({
+    required this.symbol,
+    this.code = '',
+    this.name = '',
+    this.category = '',
+    this.isBond = false,
+    this.price = 0,
+    this.change1dPct = 0,
+    this.ret20dPct = 0,
+    this.ret60dPct = 0,
+    this.vol20dPct = 0,
+    this.aboveMa60 = false,
+    this.score = 0,
+    this.lastDate = '',
+    this.source = '',
+  });
+
+  factory QuantEtfAssetStatus.fromJson(Map<String, dynamic> j) => QuantEtfAssetStatus(
+        symbol: (j['symbol'] as String?) ?? '',
+        code: (j['code'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        category: (j['category'] as String?) ?? '',
+        isBond: (j['is_bond'] as bool?) ?? false,
+        price: (j['price'] as num?)?.toDouble() ?? 0,
+        change1dPct: (j['change_1d_pct'] as num?)?.toDouble() ?? 0,
+        ret20dPct: (j['ret_20d_pct'] as num?)?.toDouble() ?? 0,
+        ret60dPct: (j['ret_60d_pct'] as num?)?.toDouble() ?? 0,
+        vol20dPct: (j['vol_20d_pct'] as num?)?.toDouble() ?? 0,
+        aboveMa60: (j['above_ma60'] as bool?) ?? false,
+        score: (j['score'] as num?)?.toDouble() ?? 0,
+        lastDate: (j['last_date'] as String?) ?? '',
+        source: (j['source'] as String?) ?? '',
+      );
+}
+
+class QuantEtfRotationPayload {
+  final int updatedAt;
+  final String asOfDate;
+  final int readyCount;
+  final int totalCount;
+  final List<QuantEtfStrategyPlan> strategies;
+  final List<QuantEtfAssetStatus> assets;
+
+  const QuantEtfRotationPayload({
+    this.updatedAt = 0,
+    this.asOfDate = '',
+    this.readyCount = 0,
+    this.totalCount = 12,
+    this.strategies = const [],
+    this.assets = const [],
+  });
+
+  factory QuantEtfRotationPayload.fromJson(Map<String, dynamic> j) => QuantEtfRotationPayload(
+        updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
+        asOfDate: (j['as_of_date'] as String?) ?? '',
+        readyCount: (j['ready_count'] as num?)?.toInt() ?? 0,
+        totalCount: (j['total_count'] as num?)?.toInt() ?? 12,
+        strategies: ((j['strategies'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantEtfStrategyPlan.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        assets: ((j['assets'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantEtfAssetStatus.fromJson(Map<String, dynamic>.from(e)))
             .toList(),
       );
 }
