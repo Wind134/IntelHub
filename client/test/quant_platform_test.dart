@@ -1443,4 +1443,12 @@ class _SpyQuantApiClient extends IntelApiClient {
 
   @override
   Future<List<QuantConnectorSummary>> fetchQuantConnectors() async => const [];
+
+  @override
+  Future<QuantCryptoWeatherPayload> fetchQuantCryptoWeather({bool force = false}) async =>
+      const QuantCryptoWeatherPayload();
+
+  @override
+  Future<QuantEtfRotationPayload> fetchQuantEtfRotation({bool force = false}) async =>
+      const QuantEtfRotationPayload();
 }

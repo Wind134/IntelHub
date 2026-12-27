@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,6 +8,7 @@ import 'package:intel_hub_client/core/api_client.dart';
 import 'package:intel_hub_client/core/app_theme.dart';
 import 'package:intel_hub_client/core/capital_models.dart';
 import 'package:intel_hub_client/core/models.dart';
+import 'package:intel_hub_client/core/quant_models.dart';
 import 'package:intel_hub_client/desktop/winui_detail_pane.dart';
 import 'package:intel_hub_client/state/capital_store.dart';
 import 'package:intel_hub_client/state/workspace_store.dart';
@@ -35,6 +38,79 @@ class _FakeCapitalApi extends IntelApiClient {
       'items': const [],
       'trend': const [],
     });
+  }
+}
+
+class _FakeQuantPollingApi extends IntelApiClient {
+  _FakeQuantPollingApi() : super(baseUrl: 'https://mock.local', apiToken: 'tok');
+
+  Completer<void>? overviewGate;
+  int overviewCalls = 0;
+  int platformCalls = 0;
+  int signalsCalls = 0;
+  int eodCalls = 0;
+  int strategiesCalls = 0;
+  int connectorsCalls = 0;
+  int cryptoWeatherCalls = 0;
+  int etfRotationCalls = 0;
+
+  @override
+  Future<QuantOverviewPayload> fetchQuantOverview() async {
+    overviewCalls++;
+    if (overviewGate != null) {
+      await overviewGate!.future;
+    }
+    return QuantOverviewPayload.fromJson({
+      'policy': const {},
+      'profit': const {},
+      'open_trades': const [],
+      'closed_trades': const [],
+      'logs': const [],
+      'signals': const [],
+      'strategies': const [],
+    });
+  }
+
+  @override
+  Future<QuantPlatformSnapshot> fetchQuantPlatform() async {
+    platformCalls++;
+    return QuantPlatformSnapshot.fromJson(const {});
+  }
+
+  @override
+  Future<QuantSignalsPayload> fetchQuantSignals({int horizon = 5}) async {
+    signalsCalls++;
+    return QuantSignalsPayload.fromJson({'horizon_days': horizon});
+  }
+
+  @override
+  Future<List<QuantEodReport>> fetchQuantEod() async {
+    eodCalls++;
+    return const [];
+  }
+
+  @override
+  Future<QuantStrategiesPayload> fetchQuantStrategies({String? market}) async {
+    strategiesCalls++;
+    return QuantStrategiesPayload.fromJson(const {});
+  }
+
+  @override
+  Future<List<QuantConnectorSummary>> fetchQuantConnectors() async {
+    connectorsCalls++;
+    return const [];
+  }
+
+  @override
+  Future<QuantCryptoWeatherPayload> fetchQuantCryptoWeather({bool force = false}) async {
+    cryptoWeatherCalls++;
+    return QuantCryptoWeatherPayload.fromJson(const {});
+  }
+
+  @override
+  Future<QuantEtfRotationPayload> fetchQuantEtfRotation({bool force = false}) async {
+    etfRotationCalls++;
+    return QuantEtfRotationPayload.fromJson(const {});
   }
 }
 
@@ -148,5 +224,40 @@ void main() {
     expect(store.aiDrawerHeight, greaterThan(400.0));
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getDouble('desktop_ai_drawer_height'), closeTo(store.aiDrawerHeight, 0.2));
+  });
+
+  test('CapitalStore.refreshQuantSilent guards re-entrancy and throttles slow extras', () async {
+    final api = _FakeQuantPollingApi();
+    final cap = CapitalStore(api);
+
+    // 1) Re-entrancy guard: overlapping calls while in-flight must be dropped.
+    api.overviewGate = Completer<void>();
+    final first = cap.refreshQuantSilent();
+    final overlapping = cap.refreshQuantSilent();
+    await Future<void>.delayed(Duration.zero);
+    expect(api.overviewCalls, 1);
+    api.overviewGate!.complete();
+    api.overviewGate = null;
+    await Future.wait([first, overlapping]);
+
+    expect(api.overviewCalls, 1);
+    expect(api.platformCalls, 1);
+    expect(api.signalsCalls, 1);
+    expect(api.eodCalls, 1);
+    expect(api.strategiesCalls, 1);
+    expect(api.connectorsCalls, 1);
+    expect(api.cryptoWeatherCalls, 1);
+    expect(api.etfRotationCalls, 1);
+
+    // 2) Second silent refresh within 2 minutes only polls overview + platform.
+    await cap.refreshQuantSilent();
+    expect(api.overviewCalls, 2);
+    expect(api.platformCalls, 2);
+    expect(api.signalsCalls, 1);
+    expect(api.eodCalls, 1);
+    expect(api.strategiesCalls, 1);
+    expect(api.connectorsCalls, 1);
+    expect(api.cryptoWeatherCalls, 1);
+    expect(api.etfRotationCalls, 1);
   });
 }

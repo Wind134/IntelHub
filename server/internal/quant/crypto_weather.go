@@ -222,7 +222,7 @@ func (s *CryptoWeatherService) triggerAsyncRefresh() {
 			s.refreshing = false
 			s.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = s.Snapshot(ctx, false)
 	}()
@@ -263,13 +263,28 @@ func (s *CryptoWeatherService) Snapshot(ctx context.Context, forceRefresh bool) 
 		news = s.newsFn(ctx)
 	}
 	symbols := s.targetSymbols(ctx)
-	items := make([]CryptoWeatherItem, 0, len(symbols))
-	for _, sym := range symbols {
-		bars, source := s.getBars4H(ctx, sym, now, forceRefresh)
-		warning := DetectCoinNegativeWarning(sym, news, now.Unix())
-		item := EvaluateCryptoWeatherItem(sym, bars, source, fng.available, fng.value, fng.change5D, warning)
-		items = append(items, item)
+	items := make([]CryptoWeatherItem, len(symbols))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, sym := range symbols {
+		wg.Add(1)
+		go func(idx int, target string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				items[idx] = EvaluateCryptoWeatherItem(target, nil, "", fng.available, fng.value, fng.change5D, "")
+				return
+			}
+			fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			bars, source := s.getBars4H(fctx, target, now, forceRefresh)
+			cancel()
+			warning := DetectCoinNegativeWarning(target, news, now.Unix())
+			items[idx] = EvaluateCryptoWeatherItem(target, bars, source, fng.available, fng.value, fng.change5D, warning)
+		}(i, sym)
 	}
+	wg.Wait()
 
 	snap := CryptoWeatherSnapshot{
 		UpdatedAt:     now.Unix(),

@@ -2631,6 +2631,12 @@ func (s *Server) handleQuantCryptoWeather(w http.ResponseWriter, r *http.Request
 	}
 	q := r.URL.Query().Get("force")
 	force := q == "1" || strings.EqualFold(q, "true")
+	if !force {
+		if snap, ok := s.cryptoWeather.CachedSnapshot(); ok {
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+	}
 	wctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.cryptoWeather.Snapshot(wctx, force))
@@ -2647,6 +2653,12 @@ func (s *Server) handleQuantETFRotation(w http.ResponseWriter, r *http.Request) 
 	}
 	q := r.URL.Query().Get("refresh")
 	force := q == "1" || strings.EqualFold(q, "true") || r.URL.Query().Get("force") == "1"
+	if !force {
+		if snap, ok := s.etfRotation.CachedSnapshot(); ok {
+			writeJSON(w, http.StatusOK, snap)
+			return
+		}
+	}
 	wctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	writeJSON(w, http.StatusOK, s.etfRotation.Snapshot(wctx, force))

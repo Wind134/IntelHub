@@ -549,19 +549,32 @@ func runServe(args []string) {
 		barFeeder.Start(ctx)
 		strategyRunner.Start(ctx)
 		go func() {
-			wctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-			_ = etfRotationSvc.Snapshot(wctx, false)
-			cancel()
-			ticker := time.NewTicker(30 * time.Minute)
+			var wg sync.WaitGroup
+			warmSnapshots := func(parent context.Context) {
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					cctx, cancel := context.WithTimeout(parent, 20*time.Second)
+					_ = cryptoWeatherSvc.Snapshot(cctx, false)
+					cancel()
+				}()
+				go func() {
+					defer wg.Done()
+					ectx, cancel := context.WithTimeout(parent, 25*time.Second)
+					_ = etfRotationSvc.Snapshot(ectx, false)
+					cancel()
+				}()
+				wg.Wait()
+			}
+			warmSnapshots(ctx)
+			ticker := time.NewTicker(12 * time.Minute)
 			defer ticker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					rctx, rcancel := context.WithTimeout(ctx, 25*time.Second)
-					_ = etfRotationSvc.Snapshot(rctx, false)
-					rcancel()
+					warmSnapshots(ctx)
 				}
 			}
 		}()
