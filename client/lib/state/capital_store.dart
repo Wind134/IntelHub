@@ -89,6 +89,10 @@ class CapitalStore extends ChangeNotifier {
   bool loadedOnce = false;
   bool loading = false;
   bool _silentRefreshing = false;
+  bool _quantSilentRefreshing = false;
+  DateTime? _lastSlowQuantExtrasAt;
+  int _consecutiveSilentQuantFailures = 0;
+  static const Duration _slowQuantExtrasInterval = Duration(minutes: 2);
   DateTime? lastCapitalSyncAt;
   static const Duration _capitalAutoRefreshStaleAfter = Duration(minutes: 5);
   int _quantMutationCount = 0;
@@ -358,39 +362,67 @@ class CapitalStore extends ChangeNotifier {
     }
   }
 
-  Future<void> _syncQuantPlatformExtras() async {
+  Future<List<String>> _syncQuantPlatformExtras({
+    bool includeSlow = true,
+    bool silent = false,
+  }) async {
+    final failed = <String>[];
+    final shouldFetchSlow = includeSlow ||
+        _lastSlowQuantExtrasAt == null ||
+        DateTime.now().difference(_lastSlowQuantExtrasAt!) >= _slowQuantExtrasInterval ||
+        quantStrategies == null ||
+        quantCryptoWeather == null ||
+        quantEtfRotation == null;
+
+    void reportErr(String code, String tag, Object e) {
+      failed.add(tag);
+      if (!silent) {
+        DiagReporter.instance.recordWarn(module: 'capital_store', code: code, detail: '$e');
+      }
+    }
+
     try {
+      final platformFuture = api.fetchQuantPlatform().then<QuantPlatformSnapshot?>((v) => v).catchError((Object e) {
+        reportErr('QUANT_PLATFORM_ERR', 'platform', e);
+        return quantPlatform;
+      });
+      if (!shouldFetchSlow) {
+        final plat = await platformFuture;
+        if (!_disposed) {
+          quantPlatform = plat;
+        }
+        return failed;
+      }
+
+      final slowStartFailed = failed.length;
       final results = await Future.wait([
-        api.fetchQuantPlatform().then<QuantPlatformSnapshot?>((v) => v).catchError((Object e) {
-          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_PLATFORM_ERR', detail: '$e');
-          return quantPlatform;
-        }),
+        platformFuture,
         api.fetchQuantSignals(horizon: signalHorizonDays).then<QuantSignalsPayload?>((v) => v).catchError((Object e) {
-          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_SIGNALS_ERR', detail: '$e');
+          reportErr('QUANT_SIGNALS_ERR', 'signals', e);
           return quantSignals;
         }),
         api.fetchQuantEod().catchError((Object e) {
-          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_EOD_ERR', detail: '$e');
+          reportErr('QUANT_EOD_ERR', 'eod', e);
           return quantEodReports;
         }),
         api.fetchQuantStrategies().then<QuantStrategiesPayload?>((v) => v).catchError((Object e) {
-          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_STRATEGIES_ERR', detail: '$e');
+          reportErr('QUANT_STRATEGIES_ERR', 'strategies', e);
           return quantStrategies;
         }),
         api.fetchQuantConnectors().catchError((Object e) {
-          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_CONNECTORS_ERR', detail: '$e');
+          reportErr('QUANT_CONNECTORS_ERR', 'connectors', e);
           return quantConnectors;
         }),
         api.fetchQuantCryptoWeather().then<QuantCryptoWeatherPayload?>((v) => v).catchError((Object e) {
-          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'CRYPTO_WEATHER_ERR', detail: '$e');
+          reportErr('CRYPTO_WEATHER_ERR', 'crypto_weather', e);
           return quantCryptoWeather;
         }),
         api.fetchQuantEtfRotation().then<QuantEtfRotationPayload?>((v) => v).catchError((Object e) {
-          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'ETF_ROTATION_ERR', detail: '$e');
+          reportErr('ETF_ROTATION_ERR', 'etf_rotation', e);
           return quantEtfRotation;
         }),
       ]);
-      if (_disposed) return;
+      if (_disposed) return failed;
       quantPlatform = results[0] as QuantPlatformSnapshot?;
       quantSignals = results[1] as QuantSignalsPayload?;
       quantEodReports = results[2] as List<QuantEodReport>;
@@ -398,9 +430,13 @@ class CapitalStore extends ChangeNotifier {
       quantConnectors = results[4] as List<QuantConnectorSummary>;
       quantCryptoWeather = results[5] as QuantCryptoWeatherPayload?;
       quantEtfRotation = results[6] as QuantEtfRotationPayload?;
+      if (failed.length == slowStartFailed) {
+        _lastSlowQuantExtrasAt = DateTime.now();
+      }
     } catch (e) {
-      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_EXTRAS_ERR', detail: '$e');
+      reportErr('QUANT_EXTRAS_ERR', 'extras', e);
     }
+    return failed;
   }
 
   Future<void> refreshCryptoWeather({bool force = true}) async {
@@ -466,16 +502,38 @@ class CapitalStore extends ChangeNotifier {
   }
 
   Future<void> refreshQuantSilent() async {
-    if (_disposed || mutatingQuant || api.baseUrl.trim().isEmpty) return;
+    if (_disposed || mutatingQuant || _quantSilentRefreshing || api.baseUrl.trim().isEmpty) return;
+    _quantSilentRefreshing = true;
     try {
       final res = await api.fetchQuantOverview();
       if (_disposed) return;
       quantData = res;
       lastQuantSyncAt = DateTime.now();
-      await _syncQuantPlatformExtras();
+      final failed = await _syncQuantPlatformExtras(includeSlow: false, silent: true);
+      if (failed.isEmpty) {
+        _consecutiveSilentQuantFailures = 0;
+      } else {
+        _consecutiveSilentQuantFailures++;
+        if (_consecutiveSilentQuantFailures >= 2) {
+          DiagReporter.instance.recordWarn(
+            module: 'capital_store',
+            code: 'QUANT_SILENT_SYNC_ERR',
+            detail: 'consecutive=$_consecutiveSilentQuantFailures failed=${failed.join(',')}',
+          );
+        }
+      }
       _safeNotify();
     } catch (e) {
-      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_REFRESH_ERR', detail: '$e');
+      _consecutiveSilentQuantFailures++;
+      if (_consecutiveSilentQuantFailures >= 2) {
+        DiagReporter.instance.recordWarn(
+          module: 'capital_store',
+          code: 'QUANT_REFRESH_ERR',
+          detail: 'consecutive=$_consecutiveSilentQuantFailures $e',
+        );
+      }
+    } finally {
+      _quantSilentRefreshing = false;
     }
   }
 

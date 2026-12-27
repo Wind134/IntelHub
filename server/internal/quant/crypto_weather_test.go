@@ -352,3 +352,70 @@ func TestCryptoWeatherService_SnapshotBinanceAndOKXFallback(t *testing.T) {
 		t.Fatalf("expected CachedSnapshot to return populated snapshot")
 	}
 }
+
+func TestCryptoWeatherService_ConcurrentOrderAndStaleCache(t *testing.T) {
+	now := time.Date(2026, 12, 26, 16, 0, 0, 0, time.UTC)
+	baseMS := now.Add(-120 * 4 * time.Hour).UnixMilli()
+	makeRows := func(basePx float64) [][]any {
+		rows := make([][]any, 0, 80)
+		px := basePx
+		for i := 0; i < 80; i++ {
+			openMS := baseMS + int64(i*4*3600*1000)
+			closeMS := openMS + 4*3600*1000 - 1
+			px *= 1.002
+			rows = append(rows, []any{openMS, px, px * 1.01, px * 0.99, px, 100.0, closeMS, 0, 0, 60.0})
+		}
+		return rows
+	}
+
+	bnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sym := r.URL.Query().Get("symbol")
+		if sym == "BTCUSDT" {
+			time.Sleep(40 * time.Millisecond) // intentionally slower than ETH/SOL to verify deterministic ordering
+		}
+		_ = json.NewEncoder(w).Encode(makeRows(100))
+	}))
+	defer bnSrv.Close()
+
+	fngSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]string{{"value": "50", "timestamp": "1798329600"}},
+		})
+	}))
+	defer fngSrv.Close()
+
+	svc := NewCryptoWeatherService(nil, nil)
+	svc.SetEndpoints(bnSrv.URL, bnSrv.URL, fngSrv.URL)
+	svc.SetClock(func() time.Time { return now })
+
+	snap := svc.Snapshot(context.Background(), true)
+	if len(snap.Items) != 3 {
+		t.Fatalf("expected 3 items, got %d", len(snap.Items))
+	}
+	wantOrder := []string{"CRYPTO:BTC/USDT", "CRYPTO:ETH/USDT", "CRYPTO:SOL/USDT"}
+	for i, want := range wantOrder {
+		if snap.Items[i].Symbol != want {
+			t.Fatalf("expected item[%d]=%s, got %s", i, want, snap.Items[i].Symbol)
+		}
+	}
+
+	// Advance clock beyond 15m TTL: CachedSnapshot must return stale data immediately and trigger async refresh.
+	prevUpdated := snap.UpdatedAt
+	nextNow := now.Add(20 * time.Minute)
+	svc.SetClock(func() time.Time { return nextNow })
+	start := time.Now()
+	cached, ok := svc.CachedSnapshot()
+	elapsed := time.Since(start)
+	if !ok || cached.UpdatedAt != prevUpdated || elapsed > 30*time.Millisecond {
+		t.Fatalf("expected immediate stale cache hit, ok=%v updated=%d elapsed=%v", ok, cached.UpdatedAt, elapsed)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		refreshed, rok := svc.CachedSnapshot()
+		if rok && refreshed.UpdatedAt == nextNow.Unix() {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected background refresh to update cache timestamp to %d", nextNow.Unix())
+}

@@ -404,4 +404,31 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	if rrETFRebal.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 on etf-rotation/rebalance without service, got %d %s", rrETFRebal.Code, rrETFRebal.Body.String())
 	}
+
+	// Cached stale-while-revalidate: handlers must return cached snapshot immediately when !force
+	cwSvc := quant.NewCryptoWeatherService(nil, nil)
+	cwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"value":"45","timestamp":"1798329600"}]}`))
+	}))
+	defer cwSrv.Close()
+	cwSvc.SetEndpoints(cwSrv.URL, cwSrv.URL, cwSrv.URL)
+	_ = cwSvc.Snapshot(context.Background(), true)
+	srv.SetCryptoWeatherService(cwSvc)
+
+	etfSvc := quant.NewETFRotationService(st)
+	etfSvc.SetEndpoints(cwSrv.URL, cwSrv.URL, cwSrv.URL)
+	_ = etfSvc.Snapshot(context.Background(), true)
+	srv.SetETFRotationService(etfSvc)
+
+	// Shut down mock upstream to prove !force serves purely from cache without blocking.
+	cwSrv.Close()
+
+	rrCWCache := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/crypto-weather", token, nil)
+	if rrCWCache.Code != http.StatusOK {
+		t.Fatalf("expected cached 200 on crypto-weather, got %d", rrCWCache.Code)
+	}
+	rrETFCache := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/etf-rotation", token, nil)
+	if rrETFCache.Code != http.StatusOK {
+		t.Fatalf("expected cached 200 on etf-rotation, got %d", rrETFCache.Code)
+	}
 }
