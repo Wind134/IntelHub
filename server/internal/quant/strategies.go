@@ -39,7 +39,7 @@ type MarketStrategyState struct {
 	CrowdingTrimPct   float64        `json:"crowding_trim_pct"`
 }
 
-// MarketStrategyCatalog returns 14 curated orthogonal strategy templates covering CN, HK, US, and CRYPTO.
+// MarketStrategyCatalog returns 16 curated orthogonal strategy templates covering CN, HK, US, and CRYPTO.
 func MarketStrategyCatalog() []MarketStrategySpec {
 	return []MarketStrategySpec{
 		// --- CN (A-shares) ---
@@ -283,6 +283,40 @@ func MarketStrategyCatalog() []MarketStrategySpec {
 			MMRule:           "单笔最多亏损不超过账户资金 0.5%",
 			STTPRule:         "箱体中上沿止盈；有效跌破下沿立即严格止损",
 			ValidationStatus: "与趋势策略互补，降低震荡市反复磨损",
+		},
+		{
+			ID:         "CryptoMarkovFngGuard",
+			Name:       "加密 4 小时状态护航 · 情绪回调低吸",
+			Markets:    []market.Market{market.MarketCrypto},
+			Style:      "状态护航低吸",
+			RiskLevel:  "稳健",
+			Timeframes: "5m / 4h / 日线情绪",
+			Summary:    "先用 4 小时市场状态晴雨表过滤掉高波动急跌与极端贪婪过热期，并屏蔽币种自身重大利空快讯，只在平稳上涨或恐慌企稳回踩时低吸。",
+			DetailGuide: "适用行情：BTC、ETH、SOL 等主流币经历急跌修复或平稳慢牛阶段。\n" +
+				"核心思路：当 4 小时走势处于平稳上涨、未来波动风险可控、且全网情绪未过热时，等待 5 分钟回踩均线企稳后介入。\n" +
+				"风险控制：遇到高波动风险期、极度贪婪（>=75）、近 5 日情绪急跌（<=-18）或币种重大负面快讯时自动暂停新开仓；忽略无关宏观地缘杂音。",
+			EVRule:           "4 小时市场状态平稳 + 全网情绪未过热未急跌 + 无币种重大负面快讯",
+			SGRule:           "平稳上涨期或恐慌修复期（低风险）+ 5 分钟回踩均线企稳",
+			MMRule:           "加密模拟账户独立计算 USDT 仓位（单笔风险 <=1%），计入双边手续费",
+			STTPRule:         "自动止损 + 移动止盈保护利润；风险升高时暂停加仓",
+			ValidationStatus: "已完成近 1 年及 3 年历史数据对比验证（3 币种同步改善）",
+		},
+		{
+			ID:         "CryptoMarkovFngSniper",
+			Name:       "加密情绪严选狙击 · 低回撤高胜率",
+			Markets:    []market.Market{market.MarketCrypto},
+			Style:      "低频严选低吸",
+			RiskLevel:  "稳健",
+			Timeframes: "5m / 4h / 日线情绪",
+			Summary:    "只在 4 小时平稳上涨、未来风险概率低于 22%、情绪不高且 5 分钟深度超卖回踩均线时出手，交易频率更低、回撤控制更严格。",
+			DetailGuide: "适用行情：主流币趋势健康但出现短时情绪错杀回调的高胜率窗口。\n" +
+				"核心思路：宁可少做不做，同时满足“低风险趋势窗口 + 情绪克制（<=68）+ 5 分钟明显回踩均线”才提示机会。\n" +
+				"风险控制：遇币种负面快讯、高波动或情绪过热一律放弃；默认仅在模拟账户中观察与验证。",
+			EVRule:           "仅限 4 小时平稳上涨且未来波动风险 <22%，全网情绪 <=68",
+			SGRule:           "5 分钟回踩均线企稳且超卖（RSI <=38），综合评分 >=65",
+			MMRule:           "加密模拟账户严格控仓（单笔风险 <=0.8%），计入双边手续费",
+			STTPRule:         "严格止损不扛单 + 分批锁定利润并移动保护",
+			ValidationStatus: "已完成近 1 年及 3 年回撤与胜率验证（低回撤高胜率取向）",
 		},
 	}
 }

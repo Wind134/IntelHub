@@ -73,6 +73,7 @@ type Server struct {
 	quantReconciler      *quant.Reconciler
 	barFeeder            *quant.BarFeeder
 	strategyRunner       *quant.StrategyRunner
+	cryptoWeather        *quant.CryptoWeatherService
 	quantConnectors      *quant.ConnectorManager
 	symbolLookup         *quant.SymbolLookupService
 	onStockWatchChanged  func(context.Context)
@@ -191,6 +192,11 @@ func (s *Server) SetBarFeeder(f *quant.BarFeeder) {
 // SetStrategyRunner attaches the periodic background StrategyRunner for telemetry exposure.
 func (s *Server) SetStrategyRunner(r *quant.StrategyRunner) {
 	s.strategyRunner = r
+}
+
+// SetCryptoWeatherService attaches the 4H crypto regime weatherglass & sentiment service.
+func (s *Server) SetCryptoWeatherService(svc *quant.CryptoWeatherService) {
+	s.cryptoWeather = svc
 }
 
 // SetQuantConnectors attaches the encrypted dynamic connector config manager.
@@ -805,6 +811,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /api/v1/quant/eod/run", s.auth(s.handleRunQuantEOD))
 		mux.HandleFunc("POST /api/v1/quant/reconcile", s.auth(s.handleQuantReconcile))
 		mux.HandleFunc("GET /api/v1/quant/strategies", s.auth(s.handleGetQuantStrategies))
+		mux.HandleFunc("GET /api/v1/quant/crypto-weather", s.auth(s.handleQuantCryptoWeather))
 		mux.HandleFunc("PATCH /api/v1/quant/strategies", s.auth(s.handleSetQuantStrategy))
 		mux.HandleFunc("POST /api/v1/quant/strategies/toggle", s.auth(s.handleToggleQuantStrategy))
 		mux.HandleFunc("GET /api/v1/quant/connectors", s.auth(s.handleListQuantConnectors))
@@ -2607,6 +2614,18 @@ func (s *Server) handleGetQuantStrategies(w http.ResponseWriter, r *http.Request
 		resp["runner"] = s.strategyRunner.Status()
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleQuantCryptoWeather(w http.ResponseWriter, r *http.Request) {
+	if s.cryptoWeather == nil {
+		writeJSON(w, http.StatusOK, quant.CryptoWeatherSnapshot{Items: []quant.CryptoWeatherItem{}})
+		return
+	}
+	q := r.URL.Query().Get("force")
+	force := q == "1" || strings.EqualFold(q, "true")
+	wctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.cryptoWeather.Snapshot(wctx, force))
 }
 
 func (s *Server) handleListQuantConnectors(w http.ResponseWriter, r *http.Request) {

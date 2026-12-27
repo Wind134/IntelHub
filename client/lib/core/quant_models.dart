@@ -1332,5 +1332,86 @@ class QuantStrategiesPayload {
       );
 }
 
+class QuantCryptoWeatherItem {
+  final String symbol;
+  final String displayName;
+  final double price;
+  final double change4HPct;
+  final String state; // TREND_UP | CHOP_RANGE | HIGH_RISK | WARMING_UP
+  final String stateLabel;
+  final double stateProbPct;
+  final double nextRiskProbPct;
+  final bool buyAllowed;
+  final String actionTip;
+  final String newsWarning;
+  final int barCloseTimeMs;
+  final String source;
+
+  const QuantCryptoWeatherItem({
+    required this.symbol,
+    this.displayName = '',
+    this.price = 0,
+    this.change4HPct = 0,
+    this.state = 'WARMING_UP',
+    this.stateLabel = '数据准备中',
+    this.stateProbPct = 0,
+    this.nextRiskProbPct = 0,
+    this.buyAllowed = false,
+    this.actionTip = '',
+    this.newsWarning = '',
+    this.barCloseTimeMs = 0,
+    this.source = '',
+  });
+
+  factory QuantCryptoWeatherItem.fromJson(Map<String, dynamic> j) => QuantCryptoWeatherItem(
+        symbol: (j['symbol'] as String?) ?? '',
+        displayName: (j['display_name'] as String?) ?? '',
+        price: (j['price'] as num?)?.toDouble() ?? 0,
+        change4HPct: (j['change_4h_pct'] as num?)?.toDouble() ?? 0,
+        state: (j['state'] as String?) ?? 'WARMING_UP',
+        stateLabel: (j['state_label'] as String?) ?? '数据准备中',
+        stateProbPct: (j['state_prob_pct'] as num?)?.toDouble() ?? 0,
+        nextRiskProbPct: (j['next_risk_prob_pct'] as num?)?.toDouble() ?? 0,
+        buyAllowed: (j['buy_allowed'] as bool?) ?? false,
+        actionTip: (j['action_tip'] as String?) ?? '',
+        newsWarning: (j['news_warning'] as String?) ?? '',
+        barCloseTimeMs: (j['bar_close_time_ms'] as num?)?.toInt() ?? 0,
+        source: (j['source'] as String?) ?? '',
+      );
+}
+
+class QuantCryptoWeatherPayload {
+  final int updatedAt;
+  final bool fngAvailable;
+  final int fngValue;
+  final String fngLabel;
+  final int fngChange5D;
+  final String fngStatusNote;
+  final List<QuantCryptoWeatherItem> items;
+
+  const QuantCryptoWeatherPayload({
+    this.updatedAt = 0,
+    this.fngAvailable = false,
+    this.fngValue = 0,
+    this.fngLabel = '',
+    this.fngChange5D = 0,
+    this.fngStatusNote = '',
+    this.items = const [],
+  });
+
+  factory QuantCryptoWeatherPayload.fromJson(Map<String, dynamic> j) => QuantCryptoWeatherPayload(
+        updatedAt: (j['updated_at'] as num?)?.toInt() ?? 0,
+        fngAvailable: (j['fng_available'] as bool?) ?? false,
+        fngValue: (j['fng_value'] as num?)?.toInt() ?? 0,
+        fngLabel: (j['fng_label'] as String?) ?? '',
+        fngChange5D: (j['fng_change_5d'] as num?)?.toInt() ?? 0,
+        fngStatusNote: (j['fng_status_note'] as String?) ?? '',
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => QuantCryptoWeatherItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+      );
+}
+
 
 

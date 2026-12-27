@@ -374,4 +374,17 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	if rrConnTest.Code != http.StatusOK {
 		t.Fatalf("expected 200 testing futu connector, got %d %s", rrConnTest.Code, rrConnTest.Body.String())
 	}
+
+	// Crypto 4H Market State Weatherglass endpoint returns valid JSON even before service attaches
+	rrWeatherEmpty := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/crypto-weather", token, nil)
+	if rrWeatherEmpty.Code != http.StatusOK {
+		t.Fatalf("expected 200 on crypto-weather without service, got %d %s", rrWeatherEmpty.Code, rrWeatherEmpty.Body.String())
+	}
+	var weatherSnap quant.CryptoWeatherSnapshot
+	if err := json.Unmarshal(rrWeatherEmpty.Body.Bytes(), &weatherSnap); err != nil {
+		t.Fatalf("decode crypto-weather snapshot: %v", err)
+	}
+	if weatherSnap.Items == nil {
+		t.Fatalf("expected non-nil items array in crypto-weather response")
+	}
 }

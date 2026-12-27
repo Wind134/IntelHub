@@ -48,6 +48,8 @@ class CapitalStore extends ChangeNotifier {
   QuantResonanceReport? lastResonance;
   bool loadingResonance = false;
   QuantStrategiesPayload? quantStrategies;
+  QuantCryptoWeatherPayload? quantCryptoWeather;
+  bool loadingCryptoWeather = false;
   List<QuantConnectorSummary> quantConnectors = [];
   String selectedQuoteSymbol = 'CN:600519.SH';
   String selectedBarTimeframe = '5m';
@@ -375,6 +377,10 @@ class CapitalStore extends ChangeNotifier {
           DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_CONNECTORS_ERR', detail: '$e');
           return quantConnectors;
         }),
+        api.fetchQuantCryptoWeather().then<QuantCryptoWeatherPayload?>((v) => v).catchError((Object e) {
+          DiagReporter.instance.recordWarn(module: 'capital_store', code: 'CRYPTO_WEATHER_ERR', detail: '$e');
+          return quantCryptoWeather;
+        }),
       ]);
       if (_disposed) return;
       quantPlatform = results[0] as QuantPlatformSnapshot?;
@@ -382,8 +388,28 @@ class CapitalStore extends ChangeNotifier {
       quantEodReports = results[2] as List<QuantEodReport>;
       quantStrategies = results[3] as QuantStrategiesPayload?;
       quantConnectors = results[4] as List<QuantConnectorSummary>;
+      quantCryptoWeather = results[5] as QuantCryptoWeatherPayload?;
     } catch (e) {
       DiagReporter.instance.recordWarn(module: 'capital_store', code: 'QUANT_EXTRAS_ERR', detail: '$e');
+    }
+  }
+
+  Future<void> refreshCryptoWeather({bool force = true}) async {
+    if (_disposed || loadingCryptoWeather || api.baseUrl.trim().isEmpty) return;
+    loadingCryptoWeather = true;
+    _safeNotify();
+    try {
+      final res = await api.fetchQuantCryptoWeather(force: force);
+      if (!_disposed) {
+        quantCryptoWeather = res;
+      }
+    } catch (e) {
+      DiagReporter.instance.recordWarn(module: 'capital_store', code: 'CRYPTO_WEATHER_ERR', detail: '$e');
+    } finally {
+      if (!_disposed) {
+        loadingCryptoWeather = false;
+        _safeNotify();
+      }
     }
   }
 
