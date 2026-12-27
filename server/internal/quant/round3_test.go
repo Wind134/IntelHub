@@ -306,8 +306,8 @@ func TestEvalStrategySignal_CanonicalCatalogIDs(t *testing.T) {
 	if wnFlow == "" {
 		t.Fatalf("expected HKSouthboundCCASSFollow to demand capital flow factor")
 	}
-	if len(MarketStrategyCatalog()) != 14 {
-		t.Fatalf("expected 14 canonical strategies")
+	if len(MarketStrategyCatalog()) != 16 {
+		t.Fatalf("expected 16 canonical strategies")
 	}
 }
 

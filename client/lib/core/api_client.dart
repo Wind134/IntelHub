@@ -1005,6 +1005,15 @@ class IntelApiClient {
     );
   }
 
+  Future<QuantCryptoWeatherPayload> fetchQuantCryptoWeather({bool force = false}) async {
+    return QuantCryptoWeatherPayload.fromJson(
+      await _capitalGet(
+        '/api/v1/quant/crypto-weather',
+        query: force ? const {'force': '1'} : null,
+      ),
+    );
+  }
+
   Future<QuantMarketStrategyState> activateMarketStrategy(String market, String strategyId) async {
     final resp = await _http
         .patch(

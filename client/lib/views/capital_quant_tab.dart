@@ -12,6 +12,7 @@ import '../design/motion_physics.dart';
 import '../state/capital_store.dart';
 import '../widgets/quant_approval_popup.dart';
 import '../widgets/quant_connectors_dialog.dart';
+import '../widgets/quant_crypto_weather_card.dart';
 import '../widgets/quant_market_quote_card.dart';
 import '../widgets/quant_platform_cards.dart';
 import '../widgets/quant_strategy_panel.dart';
@@ -844,6 +845,18 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
       onSelectHorizon: (d) => unawaited(cap.setSignalHorizon(d)),
     );
     final showCryptoSidecar = selectedMkt == 'ALL' || selectedMkt == 'CRYPTO';
+    final cryptoWeather = cap.quantCryptoWeather;
+    final cryptoWeatherCard =
+        (showCryptoSidecar && cryptoWeather != null && cryptoWeather.items.isNotEmpty)
+            ? QuantCryptoWeatherCard(
+                payload: cryptoWeather,
+                isDesktop: widget.isDesktop,
+                loading: cap.loadingCryptoWeather,
+                selectedSymbol: cap.selectedQuoteSymbol,
+                onSelectSymbol: (sym) => cap.setQuantMarket('CRYPTO', initialSymbol: sym),
+                onRefresh: () => unawaited(cap.refreshCryptoWeather(force: true)),
+              )
+            : null;
 
     Widget wrapMarketSwitch(Widget child) => AnimatedSwitcher(
           duration: switchDur,
@@ -931,6 +944,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+                                if (cryptoWeatherCard != null) ...[cryptoWeatherCard, const SizedBox(height: 10)],
                                 forwardCard,
                                 const SizedBox(height: 10),
                                 marketStrategyPanel,
@@ -979,6 +993,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
                 if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
                 if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+                if (cryptoWeatherCard != null) ...[cryptoWeatherCard, const SizedBox(height: 10)],
                 if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
                 if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],
                 if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],

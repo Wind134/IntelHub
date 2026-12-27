@@ -47,6 +47,10 @@ type StrategyContext struct {
 	HasCapitalFlow       bool
 	CapitalFlowNet       float64
 	HasFirsthandCatalyst bool
+	CryptoWeather        *CryptoWeatherItem
+	FngAvailable         bool
+	FngValue             int
+	FngChange5D          int
 }
 
 // FactorProvider supplies external capital-flow, crypto funding, and firsthand event factors for a symbol.
@@ -205,6 +209,31 @@ func evalStrategySignal(strategyID string, sc StrategyContext) (hit bool, reason
 		}
 		if rep.ADX > 0 && rep.ADX < 18 && rep.LatestClose <= bbLow*1.006 {
 			return true, fmt.Sprintf("%s 震荡下轨网格 (ADX %.1f)", strategyID, rep.ADX), ""
+		}
+	case "CryptoMarkovFngGuard":
+		if sc.CryptoWeather == nil || sc.CryptoWeather.State == weatherCodeWarmingUp {
+			return false, "", "等待4小时市场状态数据"
+		}
+		if !sc.CryptoWeather.BuyAllowed {
+			return false, "", "市场状态或情绪防守中"
+		}
+		calmDip := sc.CryptoWeather.State == weatherCodeTrendUp ||
+			(sc.FngAvailable && sc.FngValue <= 25 && sc.CryptoWeather.NextRiskProbPct < 25)
+		if calmDip && (rep.MacroTrendUp || nearEMA21) && (rsi5 <= 45 || rep.MicroSetupReady) {
+			return true, fmt.Sprintf("加密4小时状态护航低吸 (%s %.0f%%, RSI %.1f)", sc.CryptoWeather.StateLabel, sc.CryptoWeather.StateProbPct, rsi5), ""
+		}
+	case "CryptoMarkovFngSniper":
+		if sc.CryptoWeather == nil || sc.CryptoWeather.State == weatherCodeWarmingUp {
+			return false, "", "等待4小时市场状态数据"
+		}
+		if !sc.CryptoWeather.BuyAllowed || sc.CryptoWeather.State != weatherCodeTrendUp || sc.CryptoWeather.NextRiskProbPct >= 22 {
+			return false, "", "严选等待低风险趋势窗口"
+		}
+		if sc.FngAvailable && sc.FngValue > 68 {
+			return false, "", "情绪偏高暂不狙击"
+		}
+		if nearEMA21 && rsi5 <= 38 && rep.Score >= 65 {
+			return true, fmt.Sprintf("加密情绪严选狙击低吸 (%s %.0f%%, RSI %.1f)", sc.CryptoWeather.StateLabel, sc.CryptoWeather.StateProbPct, rsi5), ""
 		}
 	case "CNFlowRotationTPlus1", "HKSouthboundCCASSFollow":
 		if !sc.HasCapitalFlow {

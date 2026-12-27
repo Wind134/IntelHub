@@ -261,3 +261,147 @@ def fetch_crypto_30m_dataset(
         force_refresh=force_refresh,
         include_funding=True,
     )
+
+
+def fetch_yahoo_daily(
+    symbol: str,
+    range_str: str = "3y",
+    cache_dir: str | None = None,
+    force_refresh: bool = False,
+) -> List[Dict[str, Any]]:
+    """Fetch daily macro closes (e.g. SPY, ^VIX, DX-Y.NYB) from Yahoo chart endpoint."""
+    safe = symbol.replace("^", "IDX_").replace(".", "_").replace("-", "_").replace("/", "_")
+    cache_path = os.path.join(cache_dir, f"macro_{safe}_{range_str}.json") if cache_dir else None
+    if cache_path and not force_refresh and os.path.exists(cache_path):
+        with open(cache_path, "r", encoding="utf-8") as fh:
+            cached = json.load(fh)
+        if isinstance(cached, list) and len(cached) >= 100:
+            return cached
+
+    enc = urllib.parse.quote(symbol, safe="")
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{enc}?interval=1d&range={urllib.parse.quote(range_str)}"
+    payload = _http_get_json(url, timeout=15.0, retries=2)
+    result = ((payload or {}).get("chart") or {}).get("result") or []
+    if not result:
+        raise RuntimeError(f"yahoo returned no chart data for {symbol}")
+    timestamps = result[0].get("timestamp") or []
+    closes = (((result[0].get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+    rows: List[Dict[str, Any]] = []
+    for ts, cl in zip(timestamps, closes):
+        if ts is None or cl is None:
+            continue
+        val = float(cl)
+        if val > 0:
+            rows.append({"ts_ms": int(ts) * 1000, "close": val})
+    rows.sort(key=lambda r: r["ts_ms"])
+    if cache_path:
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8") as fh:
+            json.dump(rows, fh, ensure_ascii=False)
+    return rows
+
+
+def align_macro_to_4h_causal(
+    bars_4h: List[Dict[str, Any]],
+    macro_rows: List[Dict[str, Any]],
+    settle_lag_ms: int = 24 * 3600 * 1000,
+) -> List[Dict[str, float] | None]:
+    """Align daily macro observations to 4H crypto bars strictly after settle_lag_ms.
+
+    Each returned item contains {close, ret_5d_pct, above_ema20} or None before first valid day.
+    """
+    ordered = sorted(macro_rows, key=lambda r: int(r["ts_ms"]))
+    if not ordered:
+        return [None] * len(bars_4h)
+
+    # Pre-compute causal daily EMA20 and 5-day return on macro series alone.
+    k = 2.0 / 21.0
+    ema = float(ordered[0]["close"])
+    snaps: List[Dict[str, float]] = []
+    for i, r in enumerate(ordered):
+        c = float(r["close"])
+        ema = c * k + ema * (1.0 - k) if i > 0 else c
+        ret5 = ((c / float(ordered[i - 5]["close"])) - 1.0) * 100.0 if i >= 5 else 0.0
+        snaps.append({
+            "close": c,
+            "ret_5d_pct": ret5,
+            "above_ema20": 1.0 if c >= ema else 0.0,
+        })
+
+    out: List[Dict[str, float] | None] = []
+    mi = 0
+    latest: Dict[str, float] | None = None
+    for b in bars_4h:
+        open_ms = int(b["open_time_ms"])
+        while mi < len(ordered) and int(ordered[mi]["ts_ms"]) + settle_lag_ms <= open_ms:
+            latest = snaps[mi]
+            mi += 1
+        out.append(dict(latest) if latest is not None else None)
+    return out
+
+
+def fetch_crypto_fng(
+    limit: int = 1200,
+    cache_dir: str | None = None,
+    force_refresh: bool = False,
+) -> List[Dict[str, Any]]:
+    """Fetch daily Crypto Fear & Greed Index (0..100) from alternative.me."""
+    cache_path = os.path.join(cache_dir, f"macro_crypto_fng_{limit}.json") if cache_dir else None
+    if cache_path and not force_refresh and os.path.exists(cache_path):
+        with open(cache_path, "r", encoding="utf-8") as fh:
+            cached = json.load(fh)
+        if isinstance(cached, list) and len(cached) >= 300:
+            return cached
+
+    url = f"https://api.alternative.me/fng/?limit={int(limit)}&format=json"
+    payload = _http_get_json(url, timeout=15.0, retries=2)
+    raw = (payload or {}).get("data") or []
+    rows: List[Dict[str, Any]] = []
+    for item in raw:
+        try:
+            rows.append({
+                "ts_ms": int(item["timestamp"]) * 1000,
+                "value": float(item["value"]),
+                "label": str(item.get("value_classification") or ""),
+            })
+        except (KeyError, ValueError, TypeError):
+            continue
+    rows.sort(key=lambda r: r["ts_ms"])
+    if cache_path and rows:
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8") as fh:
+            json.dump(rows, fh, ensure_ascii=False)
+    return rows
+
+
+def align_fng_to_bars_causal(
+    bars: List[Dict[str, Any]],
+    fng_rows: List[Dict[str, Any]],
+    settle_lag_ms: int = 24 * 3600 * 1000,
+) -> List[Dict[str, float] | None]:
+    """Align daily Fear & Greed rows strictly after settle_lag_ms (no look-ahead)."""
+    ordered = sorted(fng_rows, key=lambda r: int(r["ts_ms"]))
+    if not ordered:
+        return [None] * len(bars)
+
+    snaps: List[Dict[str, float]] = []
+    for i, r in enumerate(ordered):
+        win = [float(ordered[j]["value"]) for j in range(max(0, i - 6), i + 1)]
+        ma7 = sum(win) / len(win)
+        chg5 = float(r["value"]) - float(ordered[i - 5]["value"]) if i >= 5 else 0.0
+        snaps.append({
+            "value": float(r["value"]),
+            "ma7": ma7,
+            "chg_5d": chg5,
+        })
+
+    out: List[Dict[str, float] | None] = []
+    fi = 0
+    latest: Dict[str, float] | None = None
+    for b in bars:
+        open_ms = int(b["open_time_ms"])
+        while fi < len(ordered) and int(ordered[fi]["ts_ms"]) + settle_lag_ms <= open_ms:
+            latest = snaps[fi]
+            fi += 1
+        out.append(dict(latest) if latest is not None else None)
+    return out

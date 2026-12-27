@@ -384,6 +384,32 @@ func runServe(args []string) {
 	barFeeder.SetExtraSymbolsProvider(extraQuantSyms)
 	quantConnectors.SetSymbolsProvider(barFeeder.ActiveSymbols)
 	srv.SetBarFeeder(barFeeder)
+	cryptoWeatherSvc := quant.NewCryptoWeatherService(extraQuantSyms, func(nctx context.Context) []quant.WeatherNewsItem {
+		if st == nil {
+			return nil
+		}
+		cutoff := time.Now().Add(-12 * time.Hour).Unix()
+		evs, err := st.ListEvents(nctx, model.EventFilter{FromTS: cutoff, MinScore: 7, Limit: 60})
+		if err != nil {
+			return nil
+		}
+		out := make([]quant.WeatherNewsItem, 0, len(evs))
+		for _, ev := range evs {
+			title := strings.TrimSpace(ev.ZhTitle)
+			if title == "" {
+				title = strings.TrimSpace(ev.RawTitle)
+			}
+			out = append(out, quant.WeatherNewsItem{
+				Title:       title,
+				Summary:     ev.Summary,
+				Score:       ev.Score,
+				PublishedAt: ev.PublishedAt,
+				CreatedAt:   ev.CreatedAt,
+			})
+		}
+		return out
+	})
+	srv.SetCryptoWeatherService(cryptoWeatherSvc)
 	strategyRunner := quant.NewStrategyRunner(quantGw, quant.DefaultRunnerInterval, func(it ledger.OrderIntent) {
 		srv.BroadcastQuantIntent(it)
 	})
@@ -404,6 +430,20 @@ func runServe(args []string) {
 		catalystBlobs   []string
 	)
 	strategyRunner.SetFactorProvider(func(fctx context.Context, symbol string, mkt market.Market, sctx *quant.StrategyContext) {
+		if mkt == market.MarketCrypto && cryptoWeatherSvc != nil {
+			if ws, ok := cryptoWeatherSvc.CachedSnapshot(); ok {
+				sctx.FngAvailable = ws.FngAvailable
+				sctx.FngValue = ws.FngValue
+				sctx.FngChange5D = ws.FngChange5D
+				for i := range ws.Items {
+					if strings.EqualFold(ws.Items[i].Symbol, symbol) {
+						cp := ws.Items[i]
+						sctx.CryptoWeather = &cp
+						break
+					}
+				}
+			}
+		}
 		if mkt == market.MarketCrypto && capRepo != nil {
 			if snaps, err := capRepo.ListCryptoSnapshots(fctx); err == nil {
 				parts := strings.Split(strings.TrimPrefix(symbol, "CRYPTO:"), "/")
