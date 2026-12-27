@@ -198,7 +198,7 @@ class _OtaUpdateDialogState extends State<_OtaUpdateDialog> {
               borderRadius: BorderRadius.circular(8),
               border: Border.all(color: t.borderControl),
             ),
-            clipBehavior: Clip.antiAlias,
+            clipBehavior: Clip.hardEdge,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,

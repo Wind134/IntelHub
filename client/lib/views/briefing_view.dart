@@ -133,16 +133,16 @@ class _BriefingViewState extends State<BriefingView> {
     final months = _recentMonths();
     final activeMonth = months.contains(store.digestMonthFilter) ? store.digestMonthFilter : '';
 
-    final listPanel = Container(
-      decoration: widget.isDesktop
-          ? BoxDecoration(
-              color: t.layerBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: t.borderSubtle),
-            )
-          : null,
-      clipBehavior: widget.isDesktop ? Clip.antiAlias : Clip.none,
-      child: Column(
+    final listPanel = RepaintBoundary(
+      child: Container(
+        decoration: widget.isDesktop
+            ? BoxDecoration(
+                color: t.layerBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.borderSubtle),
+              )
+            : null,
+        child: Column(
         children: [
           Container(
             padding: EdgeInsets.fromLTRB(widget.isDesktop ? 14 : 16, 12, widget.isDesktop ? 12 : 16, 10),
@@ -228,19 +228,19 @@ class _BriefingViewState extends State<BriefingView> {
                           final selected = widget.isDesktop && store.selectedDigest?.id == d.id;
                           final preview = _digestPreview(d);
                           final cardRadius = BorderRadius.circular(widget.isDesktop ? 8 : 18);
-                          return Stack(
-                            children: [
-                              Container(
-                                decoration: BoxDecoration(
-                                  color: selected ? t.selectedBg : t.cardBg,
-                                  borderRadius: cardRadius,
-                                  border: selected
-                                      ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
-                                      : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
-                                  boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: Material(
+                          return RepaintBoundary(
+                            child: Stack(
+                              children: [
+                                Container(
+                                  decoration: BoxDecoration(
+                                    color: selected ? t.selectedBg : t.cardBg,
+                                    borderRadius: cardRadius,
+                                    border: selected
+                                        ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
+                                        : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
+                                    boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
+                                  ),
+                                  child: Material(
                                   type: MaterialType.transparency,
                                   child: InkWell(
                                     borderRadius: cardRadius,
@@ -336,11 +336,13 @@ class _BriefingViewState extends State<BriefingView> {
                                   ),
                                 ),
                             ],
+                          ),
                           );
                         },
                       ),
           ),
         ],
+      ),
       ),
     );
 

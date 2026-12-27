@@ -114,7 +114,6 @@ class _M3SwipeEventCardState extends State<M3SwipeEventCard> with SingleTickerPr
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: t.borderSubtle, width: 1),
           ),
-          clipBehavior: Clip.antiAlias,
           child: Stack(
             children: [
               if (isHigh)
@@ -225,16 +224,20 @@ class _M3SwipeEventCardState extends State<M3SwipeEventCard> with SingleTickerPr
       ),
     );
 
-    if (!widget.swipeEnabled) return cardContent;
+    if (!widget.swipeEnabled) {
+      return RepaintBoundary(child: cardContent);
+    }
 
     final animDuration = MotionPhysics.resolve(
       const Duration(milliseconds: 190),
       reducedMotion: widget.reducedMotion,
     );
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
-      child: Stack(
+    final Widget swipeBody = _dragX == 0
+        ? cardContent
+        : ClipRRect(
+            borderRadius: BorderRadius.circular(18),
+            child: Stack(
         children: [
           // Right swipe background (Bookmark)
           if (_dragX > 0)
@@ -302,17 +305,21 @@ class _M3SwipeEventCardState extends State<M3SwipeEventCard> with SingleTickerPr
             ),
 
           // Foreground draggable card
-          GestureDetector(
-            onHorizontalDragUpdate: _onDragUpdate,
-            onHorizontalDragEnd: _onDragEnd,
-            child: AnimatedContainer(
-              duration: _dragX == 0 || _dragX == -_leftOpenWidth ? animDuration : Duration.zero,
-              curve: MotionPhysics.m3Emphasized,
-              transform: Matrix4.translationValues(_dragX, 0, 0),
-              child: cardContent,
-            ),
+          AnimatedContainer(
+            duration: _dragX == 0 || _dragX == -_leftOpenWidth ? animDuration : Duration.zero,
+            curve: MotionPhysics.m3Emphasized,
+            transform: Matrix4.translationValues(_dragX, 0, 0),
+            child: cardContent,
           ),
         ],
+      ),
+    );
+
+    return RepaintBoundary(
+      child: GestureDetector(
+        onHorizontalDragUpdate: _onDragUpdate,
+        onHorizontalDragEnd: _onDragEnd,
+        child: swipeBody,
       ),
     );
   }

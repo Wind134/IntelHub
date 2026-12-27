@@ -350,15 +350,12 @@ class _M3LivePageState extends State<M3LivePage> {
                 duration: store.reducedMotion ? Duration.zero : const Duration(milliseconds: 220),
                 switchInCurve: MotionPhysics.m3Emphasized,
                 switchOutCurve: Curves.easeInCubic,
+                layoutBuilder: (currentChild, _) => currentChild ?? const SizedBox.shrink(),
                 transitionBuilder: (child, anim) {
-                  if (store.reducedMotion) return child;
-                  final entering = child.key == ValueKey<IntelFeedMode>(store.intelFeedMode);
+                  if (store.reducedMotion) return RepaintBoundary(child: child);
                   final fromRight = store.intelFeedMode == IntelFeedMode.firsthand;
-                  final beginOffset = entering
-                      ? Offset(fromRight ? 0.06 : -0.06, 0)
-                      : Offset(fromRight ? -0.06 : 0.06, 0);
-                  return FadeTransition(
-                    opacity: anim,
+                  final beginOffset = Offset(fromRight ? 0.05 : -0.05, 0);
+                  return RepaintBoundary(
                     child: SlideTransition(
                       position: Tween<Offset>(begin: beginOffset, end: Offset.zero).animate(anim),
                       child: child,

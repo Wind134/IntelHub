@@ -682,7 +682,7 @@ class _WinOptionPickerDialogState<T> extends State<_WinOptionPickerDialog<T>> {
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: t.borderControl),
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.hardEdge,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1034,7 +1034,7 @@ Future<T?> showWinContentDialog<T>({
                 ),
               ],
             ),
-            clipBehavior: Clip.antiAlias,
+            clipBehavior: Clip.hardEdge,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1128,40 +1128,42 @@ class _WinLivePulseDotState extends State<WinLivePulseDot> with SingleTickerProv
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: 12,
-      height: 12,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          if (widget.animate)
-            AnimatedBuilder(
-              animation: _ctrl,
-              builder: (_, __) {
-                final scale = 0.8 + _ctrl.value * 1.1;
-                final opacity = (1.0 - _ctrl.value) * 0.7;
-                return Transform.scale(
-                  scale: scale,
-                  child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: widget.color.withValues(alpha: opacity.clamp(0.0, 1.0)),
-                        width: 1.4,
+    return RepaintBoundary(
+      child: SizedBox(
+        width: 12,
+        height: 12,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            if (widget.animate)
+              AnimatedBuilder(
+                animation: _ctrl,
+                builder: (_, __) {
+                  final scale = 0.8 + _ctrl.value * 1.1;
+                  final opacity = (1.0 - _ctrl.value) * 0.7;
+                  return Transform.scale(
+                    scale: scale,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: widget.color.withValues(alpha: opacity.clamp(0.0, 1.0)),
+                          width: 1.4,
+                        ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
             ),
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

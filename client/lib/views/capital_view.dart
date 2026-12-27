@@ -513,11 +513,13 @@ class CapitalPanelCard extends StatelessWidget {
       ),
       child: child,
     );
-    if (onTap == null) return box;
-    return InkWell(
-      borderRadius: BorderRadius.circular(t.cardRadius),
-      onTap: onTap,
-      child: box,
+    if (onTap == null) return RepaintBoundary(child: box);
+    return RepaintBoundary(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(t.cardRadius),
+        onTap: onTap,
+        child: box,
+      ),
     );
   }
 }

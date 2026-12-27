@@ -88,11 +88,13 @@ class _FluidScrollAreaState extends State<FluidScrollArea> with SingleTickerProv
         : ((elapsed - _lastTick).inMicroseconds / 1000000.0).clamp(0.001, 0.05);
     _lastTick = elapsed;
 
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    final invDpr = dpr > 0 ? 1.0 / dpr : 1.0;
     final clampedTarget = _targetOffset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
     _targetOffset = clampedTarget;
     final diff = clampedTarget - pos.pixels;
 
-    if (diff.abs() < 0.35) {
+    if (diff.abs() < 0.5 * invDpr) {
       if ((pos.pixels - clampedTarget).abs() > 0.01) {
         widget.controller.jumpTo(clampedTarget);
       }
@@ -100,10 +102,14 @@ class _FluidScrollAreaState extends State<FluidScrollArea> with SingleTickerProv
       return;
     }
 
-    // 帧率无关指数衰减（11.5 阻尼保持跟手并避免尾段拖沓与突然飞跃）
+    // 帧率无关指数衰减并对齐物理像素网格，避免 Windows ANGLE D3D11 亚像素接缝伪影
     final factor = 1.0 - math.exp(-11.5 * dt);
-    final next = (pos.pixels + diff * factor).clamp(pos.minScrollExtent, pos.maxScrollExtent);
-    widget.controller.jumpTo(next);
+    final rawNext = (pos.pixels + diff * factor).clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    final snappedNext = dpr > 0 ? (rawNext * dpr).roundToDouble() / dpr : rawNext;
+    final next = snappedNext.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if ((next - pos.pixels).abs() >= 0.25 * invDpr) {
+      widget.controller.jumpTo(next);
+    }
   }
 
   void _handlePointerSignal(PointerSignalEvent event, bool fluidEnabled) {
