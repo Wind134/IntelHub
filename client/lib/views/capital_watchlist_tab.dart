@@ -388,7 +388,7 @@ class _WinWatchlistAddDialogState extends State<_WinWatchlistAddDialog> {
               ),
             ],
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.hardEdge,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -579,7 +579,7 @@ class _M3WatchlistAddSheetState extends State<_M3WatchlistAddSheet> {
             borderRadius: BorderRadius.circular(24),
             border: Border.all(color: t.borderSubtle),
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.hardEdge,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
             child: Column(

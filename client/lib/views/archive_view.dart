@@ -149,7 +149,7 @@ class _ArchiveViewState extends State<ArchiveView> {
                   ),
                 ],
               ),
-              clipBehavior: Clip.antiAlias,
+              clipBehavior: Clip.hardEdge,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -257,16 +257,16 @@ class _ArchiveViewState extends State<ArchiveView> {
     final store = widget.store;
     final list = store.visibleArchiveEvents;
 
-    final listColumn = Container(
-      decoration: widget.isDesktop
-          ? BoxDecoration(
-              color: t.layerBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: t.borderSubtle),
-            )
-          : null,
-      clipBehavior: widget.isDesktop ? Clip.antiAlias : Clip.none,
-      child: Column(
+    final listColumn = RepaintBoundary(
+      child: Container(
+        decoration: widget.isDesktop
+            ? BoxDecoration(
+                color: t.layerBg,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.borderSubtle),
+              )
+            : null,
+        child: Column(
         children: [
           _buildSearchAndFilters(t),
           Expanded(
@@ -286,6 +286,7 @@ class _ArchiveViewState extends State<ArchiveView> {
                     : _buildResultsList(list, t),
           ),
         ],
+      ),
       ),
     );
 
@@ -537,19 +538,19 @@ class _ArchiveViewState extends State<ArchiveView> {
         final isRead = store.isRead(ev.id);
 
         final cardRadius = BorderRadius.circular(widget.isDesktop ? 8 : 18);
-        return Stack(
-          children: [
-            Container(
-              decoration: BoxDecoration(
-                color: selected ? t.selectedBg : t.cardBg,
-                borderRadius: cardRadius,
-                border: selected
-                    ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
-                    : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
-                boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: Material(
+        return RepaintBoundary(
+          child: Stack(
+            children: [
+              Container(
+                decoration: BoxDecoration(
+                  color: selected ? t.selectedBg : t.cardBg,
+                  borderRadius: cardRadius,
+                  border: selected
+                      ? Border.all(color: t.accent.withValues(alpha: 0.16), width: 1)
+                      : (widget.isDesktop ? t.cardBorder() : Border.all(color: t.borderSubtle)),
+                  boxShadow: widget.isDesktop ? t.cardShadows(selected: selected) : null,
+                ),
+                child: Material(
                 type: MaterialType.transparency,
                 child: InkWell(
                   borderRadius: cardRadius,
@@ -632,6 +633,7 @@ class _ArchiveViewState extends State<ArchiveView> {
                 ),
               ),
           ],
+          ),
         );
       },
     );

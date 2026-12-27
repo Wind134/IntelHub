@@ -249,7 +249,7 @@ class _SettingsViewState extends State<SettingsView> {
                 borderRadius: BorderRadius.circular(widget.isDesktop ? 8 : 22),
                 border: Border.all(color: t.borderControl),
               ),
-              clipBehavior: Clip.antiAlias,
+              clipBehavior: Clip.hardEdge,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -563,7 +563,7 @@ class _SettingsViewState extends State<SettingsView> {
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(color: t.borderControl),
                 ),
-                clipBehavior: Clip.antiAlias,
+                clipBehavior: Clip.hardEdge,
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3302,7 +3302,7 @@ class _SystemFontPickerDialogState extends State<_SystemFontPickerDialog> {
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: t.borderControl),
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.hardEdge,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [

@@ -235,7 +235,7 @@ class _WinStockWatchlistDialog extends StatelessWidget {
               ),
             ],
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.hardEdge,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -320,7 +320,7 @@ class _M3StockWatchlistSheet extends StatelessWidget {
             borderRadius: BorderRadius.circular(24),
             border: Border.all(color: t.borderSubtle),
           ),
-          clipBehavior: Clip.antiAlias,
+          clipBehavior: Clip.hardEdge,
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 10, 18, 20),
             child: Column(

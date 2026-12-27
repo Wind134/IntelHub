@@ -36,6 +36,7 @@ class MainActivity : FlutterActivity() {
     private val secureChannelName = "io.intelhub.client/secure"
     private val keyAlias = "informationhub_local_vault_key_v1"
     private var currentRefreshRate: Float = 60.0f
+    private var lastVotedFrameRate: Float = -1f
     private var highRefreshEnabled: Boolean = true
     private var hookedSurfaceView: SurfaceView? = null
 
@@ -69,11 +70,13 @@ class MainActivity : FlutterActivity() {
 
     private fun applySurfaceFrameRate(surface: Surface?, targetHz: Float) {
         if (surface == null || !surface.isValid) return
+        if (lastVotedFrameRate == targetHz) return
+        lastVotedFrameRate = targetHz
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             surface.setFrameRate(
                 targetHz,
                 Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                Surface.CHANGE_FRAME_RATE_ALWAYS
+                Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
             )
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             surface.setFrameRate(targetHz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
@@ -87,6 +90,7 @@ class MainActivity : FlutterActivity() {
             hookedSurfaceView = sv
             sv.holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
+                    lastVotedFrameRate = -1f
                     applySurfaceFrameRate(holder.surface, if (highRefreshEnabled) currentRefreshRate else 0f)
                 }
 

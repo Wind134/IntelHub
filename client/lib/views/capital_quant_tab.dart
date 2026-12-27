@@ -858,28 +858,23 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
               )
             : null;
 
-    Widget wrapMarketSwitch(Widget child) => AnimatedSwitcher(
-          duration: switchDur,
-          switchInCurve: switchCurve,
-          switchOutCurve: switchCurve,
-          layoutBuilder: (currentChild, previousChildren) => Stack(
-            alignment: Alignment.topCenter,
-            children: [
-              ...previousChildren,
-              if (currentChild != null) currentChild,
-            ],
+    Widget wrapMarketSwitch(Widget child) => ClipRect(
+          child: AnimatedSwitcher(
+            duration: switchDur,
+            switchInCurve: switchCurve,
+            switchOutCurve: switchCurve,
+            layoutBuilder: (currentChild, _) => currentChild ?? const SizedBox.shrink(),
+            transitionBuilder: (w, anim) {
+              if (switchDur == Duration.zero) return RepaintBoundary(child: w);
+              return RepaintBoundary(
+                child: SlideTransition(
+                  position: Tween<Offset>(begin: const Offset(0, 0.018), end: Offset.zero).animate(anim),
+                  child: w,
+                ),
+              );
+            },
+            child: child,
           ),
-          transitionBuilder: (w, anim) {
-            if (switchDur == Duration.zero) return w;
-            return FadeTransition(
-              opacity: anim,
-              child: SlideTransition(
-                position: Tween<Offset>(begin: const Offset(0, 0.015), end: Offset.zero).animate(anim),
-                child: w,
-              ),
-            );
-          },
-          child: child,
         );
 
     if (widget.isDesktop) {
