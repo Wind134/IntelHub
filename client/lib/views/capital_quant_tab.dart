@@ -13,6 +13,7 @@ import '../state/capital_store.dart';
 import '../widgets/quant_approval_popup.dart';
 import '../widgets/quant_connectors_dialog.dart';
 import '../widgets/quant_crypto_weather_card.dart';
+import '../widgets/quant_etf_rotation_card.dart';
 import '../widgets/quant_market_quote_card.dart';
 import '../widgets/quant_platform_cards.dart';
 import '../widgets/quant_strategy_panel.dart';
@@ -857,6 +858,30 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 onRefresh: () => unawaited(cap.refreshCryptoWeather(force: true)),
               )
             : null;
+    final showEtfRotation = selectedMkt == 'ALL' || selectedMkt == 'CN';
+    final etfRotation = cap.quantEtfRotation;
+    final etfRotationCard =
+        (showEtfRotation && etfRotation != null && etfRotation.strategies.isNotEmpty)
+            ? QuantEtfRotationCard(
+                payload: etfRotation,
+                selectedStrategyId: cap.selectedEtfStrategyId,
+                isDesktop: widget.isDesktop,
+                loading: cap.loadingEtfRotation,
+                rebalancing: cap.rebalancingEtfRotation,
+                selectedSymbol: cap.selectedQuoteSymbol,
+                onSelectStrategy: cap.setSelectedEtfStrategy,
+                onSelectSymbol: (sym) => cap.setQuantMarket('CN', initialSymbol: sym),
+                onRefresh: () => unawaited(cap.refreshEtfRotation(force: true)),
+                onSyncPaper: (id) => unawaited(() async {
+                  try {
+                    await cap.rebalanceEtfRotation(strategy: id);
+                    if (mounted) widget.onShowToast('已按最新配置更新模拟持仓');
+                  } catch (e) {
+                    if (mounted) widget.onShowToast('同步模拟持仓失败：$e');
+                  }
+                }()),
+              )
+            : null;
 
     Widget wrapMarketSwitch(Widget child) => ClipRect(
           child: AnimatedSwitcher(
@@ -939,6 +964,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 if (freshnessCard != null) ...[freshnessCard, const SizedBox(height: 10)],
+                                if (etfRotationCard != null) ...[etfRotationCard, const SizedBox(height: 10)],
                                 if (cryptoWeatherCard != null) ...[cryptoWeatherCard, const SizedBox(height: 10)],
                                 forwardCard,
                                 const SizedBox(height: 10),
@@ -988,6 +1014,7 @@ class _CapitalQuantTabState extends State<CapitalQuantTab> {
                 if (overviewStrip != null) ...[overviewStrip, const SizedBox(height: 8)],
                 if (marketWorkspace != null) ...[marketWorkspace, const SizedBox(height: 10)],
                 if (quoteCard != null) ...[quoteCard, const SizedBox(height: 10)],
+                if (etfRotationCard != null) ...[etfRotationCard, const SizedBox(height: 10)],
                 if (cryptoWeatherCard != null) ...[cryptoWeatherCard, const SizedBox(height: 10)],
                 if (selectedMkt != 'ALL' && positionsCard != null) ...[positionsCard, const SizedBox(height: 10)],
                 if (selectedMkt == 'ALL') ...[kpiRow, const SizedBox(height: 10)],

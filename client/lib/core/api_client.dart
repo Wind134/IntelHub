@@ -1014,6 +1014,31 @@ class IntelApiClient {
     );
   }
 
+  Future<QuantEtfRotationPayload> fetchQuantEtfRotation({bool force = false}) async {
+    return QuantEtfRotationPayload.fromJson(
+      await _capitalGet(
+        '/api/v1/quant/etf-rotation',
+        query: force ? const {'refresh': '1'} : null,
+      ),
+    );
+  }
+
+  Future<QuantEtfRotationPayload> rebalanceQuantEtfRotation({String strategy = ''}) async {
+    final resp = await _http
+        .post(
+          Uri.parse('$_cleanBase/api/v1/quant/etf-rotation/rebalance'),
+          headers: _headers,
+          body: jsonEncode({
+            if (strategy.trim().isNotEmpty) 'strategy': strategy.trim(),
+          }),
+        )
+        .timeout(const Duration(seconds: 20));
+    if (resp.statusCode != 200) {
+      throw HttpException(_extractErrorMessage(resp));
+    }
+    return QuantEtfRotationPayload.fromJson(_decodeJsonObject(resp));
+  }
+
   Future<QuantMarketStrategyState> activateMarketStrategy(String market, String strategyId) async {
     final resp = await _http
         .patch(

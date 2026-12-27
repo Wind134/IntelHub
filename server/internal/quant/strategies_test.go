@@ -12,8 +12,8 @@ import (
 
 func TestMarketStrategyCatalogAndConcurrentActivation(t *testing.T) {
 	cat := MarketStrategyCatalog()
-	if len(cat) != 16 {
-		t.Fatalf("expected 16 curated strategy templates, got %d", len(cat))
+	if len(cat) != 18 {
+		t.Fatalf("expected 18 curated strategy templates, got %d", len(cat))
 	}
 
 	st, err := store.Open(filepath.Join(t.TempDir(), "strat.db"))

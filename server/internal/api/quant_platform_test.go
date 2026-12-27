@@ -387,4 +387,21 @@ func TestMarketIngestionAndFreshnessIsolation(t *testing.T) {
 	if weatherSnap.Items == nil {
 		t.Fatalf("expected non-nil items array in crypto-weather response")
 	}
+
+	// Cross-asset ETF rotation endpoint returns valid JSON even before service attaches
+	rrETFEmpty := doJSONReq(t, h, http.MethodGet, "/api/v1/quant/etf-rotation", token, nil)
+	if rrETFEmpty.Code != http.StatusOK {
+		t.Fatalf("expected 200 on etf-rotation without service, got %d %s", rrETFEmpty.Code, rrETFEmpty.Body.String())
+	}
+	var etfSnap quant.ETFRotationSnapshot
+	if err := json.Unmarshal(rrETFEmpty.Body.Bytes(), &etfSnap); err != nil {
+		t.Fatalf("decode etf-rotation snapshot: %v", err)
+	}
+	if etfSnap.TotalCount != 12 || etfSnap.Strategies == nil || etfSnap.Assets == nil {
+		t.Fatalf("unexpected empty etf-rotation snapshot: %+v", etfSnap)
+	}
+	rrETFRebal := doJSONReq(t, h, http.MethodPost, "/api/v1/quant/etf-rotation/rebalance", token, map[string]any{})
+	if rrETFRebal.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on etf-rotation/rebalance without service, got %d %s", rrETFRebal.Code, rrETFRebal.Body.String())
+	}
 }

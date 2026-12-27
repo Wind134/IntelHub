@@ -410,6 +410,9 @@ func runServe(args []string) {
 		return out
 	})
 	srv.SetCryptoWeatherService(cryptoWeatherSvc)
+	etfRotationSvc := quant.NewETFRotationService(st)
+	etfRotationSvc.SetTushareToken(cfg.Server.TushareToken)
+	srv.SetETFRotationService(etfRotationSvc)
 	strategyRunner := quant.NewStrategyRunner(quantGw, quant.DefaultRunnerInterval, func(it ledger.OrderIntent) {
 		srv.BroadcastQuantIntent(it)
 	})
@@ -456,6 +459,12 @@ func runServe(args []string) {
 						break
 					}
 				}
+			}
+		}
+		if mkt == market.MarketCN && etfRotationSvc != nil {
+			if es, ok := etfRotationSvc.CachedSnapshot(); ok {
+				cp := es
+				sctx.ETFRotation = &cp
 			}
 		}
 		if mkt == market.MarketCN && capRepo != nil {
@@ -539,6 +548,23 @@ func runServe(args []string) {
 		reconciler.Start(ctx)
 		barFeeder.Start(ctx)
 		strategyRunner.Start(ctx)
+		go func() {
+			wctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			_ = etfRotationSvc.Snapshot(wctx, false)
+			cancel()
+			ticker := time.NewTicker(30 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					rctx, rcancel := context.WithTimeout(ctx, 25*time.Second)
+					_ = etfRotationSvc.Snapshot(rctx, false)
+					rcancel()
+				}
+			}
+		}()
 		quant.StartClosedLoopSchedulers(ctx, quantGw, loadDailyBars, func(rep ledger.EODReport) {
 			ev := &model.IntelEvent{
 				EventCode:      fmt.Sprintf("EOD-PM-%s-%s", rep.AccountID, rep.ReportDate),
